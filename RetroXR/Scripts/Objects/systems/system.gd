@@ -30,7 +30,7 @@ static func has_primitive_model(sysid: String) -> bool:
 const LIBRETRO_API: PackedStringArray = [
 	"SetRtcPath", "SetSramRegionPath", "SetTransferPak", "SetTransferPakClock",
 	"SetControllerPortDevice", "HasControllerScreens", "GetControllerAudioVoiceId",
-	"GetCoreDebugInfo",
+	"GetCoreDebugInfo", "SetSaveRegionPath", "SetSaveRegionData", "ClearSaveRegion",
 ]
 static var _stale_libretro: PackedStringArray = PackedStringArray()
 static var _libretro_api_checked := false
@@ -293,6 +293,8 @@ var _channels: Array[VideoChannel] = []
 ## freeing it -- lifted out into SystemVideoLead. The channels stay HERE: they are
 ## the one record the picture and sound routing both read.
 var _video_lead: SystemVideoLead = null
+## The fixed RF lead of a console wired to one (SystemRfLead).
+var _rf_lead: SystemRfLead = null
 
 
 ## The video-out channels, for SystemVideoLead. The same array, not a copy.
@@ -501,6 +503,10 @@ func _init() -> void:
 	_video_lead.name = "SystemVideoLead"
 	add_child(_video_lead)
 	_video_lead.setup(self)
+	_rf_lead = SystemRfLead.new()
+	_rf_lead.name = "SystemRfLead"
+	add_child(_rf_lead)
+	_rf_lead.setup(self)
 	_expansions = SystemExpansions.new()
 	_expansions.name = "SystemExpansions"
 	add_child(_expansions)
@@ -559,6 +565,9 @@ func _ready() -> void:
 	# nothing plays until a lead is run to the set, as it did on the real thing.
 	if _model.uses_av_ports():
 		_av.build()
+		# A console wired to its RF lead (a 2600's, a 5200's): the lead's console end
+		# goes in the RfOut just built.
+		_rf_lead.spawn()
 		# A headphone jack beside the sockets, on the model that has one (the Genesis
 		# Model 1's PHONES); build_phones asks the model.
 		_av.build_phones.call_deferred()
@@ -760,6 +769,12 @@ func _collect_meshes(node: Node, out: Array[MeshInstance3D]) -> void:
 func _load_system_model() -> void:
 	# One lookup. `model_id` names a row in SystemModelRegistry; empty means "this
 	# platform's default", which resolve() handles.
+	var current := SystemModelRegistry.current_id(model_id)
+	if current != model_id:
+		# A retired model: the machine becomes the row that replaced it, so what
+		# else keys off model_id (its power profile, its next save) agrees.
+		print("[RetroSystem] model '%s' is retired; this %s is now '%s'" % [model_id, systemid, current])
+		model_id = current
 	var row := SystemModelRegistry.resolve(model_id, systemid)
 	_model = SystemModelRegistry.instantiate(row)
 	# Never leave _model null. Every configure_*/on_*/play_* call below assumes it
@@ -1560,6 +1575,7 @@ func _exit_tree() -> void:
 	for i in _channels.size():
 		_remove_touch_surface(i)
 	_video_lead.free_cables()
+	_rf_lead.free_lead()
 	super._exit_tree()
 
 
@@ -2039,6 +2055,9 @@ func power_on() -> void:
 	# the core cannot read, so without this the machine sits powered on and black.
 	if not _resolve_content(resolved_core):
 		return
+	# After the content is resolved, so an archive's ROM has been unpacked and
+	# its header can be read for which language the game listens in.
+	_warn_vru_speech(resolved_core)
 
 	# With the override on the BIOS options are the player's, so they are written
 	# once as a default and then left alone -- a machine still boots to its BIOS
@@ -4492,6 +4511,21 @@ func restore_cable_connection(tv: RetroTV, channel: int = 0, tv_input: int = 0) 
 	_video_lead.restore_connection(tv, channel, tv_input)
 
 
+## The fixed RF lead (RetroSystemModel.captive_rf_lead), or null.
+func rf_lead() -> CaptiveRfLead:
+	return _rf_lead.lead()
+
+
+## Where its phono end is seated, {"device", "port"}, or {}.
+func rf_lead_seat() -> Dictionary:
+	return _rf_lead.seat()
+
+
+## Put the fixed RF lead's phono end back in `device`'s socket `port_name`.
+func restore_rf_lead(device: Node, port_name: String) -> void:
+	_rf_lead.restore(device, port_name)
+
+
 ## Restore a cartridge→slot insertion after loading from a save file. Slot/tray
 ## loaders seat the disc immediately through MediaSlot/MediaTray (no ride, filter
 ## bypassed); plain cartridge systems snap it through the zone as before.
@@ -5040,6 +5074,32 @@ func _screen_toast() -> AchievementToast:
 	if not is_instance_valid(_screen_toast_card):
 		_screen_toast_card = AchievementToast.attach(anchor)
 	return _screen_toast_card if is_instance_valid(_screen_toast_card) else null
+
+
+## Say so when a Voice Recognition Unit is in a socket and the speech it needs is
+## not installed. The core opens Vosk at run time and a missing library or model
+## only costs the recognition -- the game boots and never understands you, which
+## reads as a broken unit -- so this warns and lets the machine start.
+func _warn_vru_speech(core: String) -> void:
+	var has_vru := false
+	for ctrl: Variant in get_port_controllers():
+		if ctrl is N64Vru:
+			has_vru = true
+			break
+	if not has_vru:
+		return
+	var crc := N64SaveDb.header_crc_key(CartRomInfo.read_bytes(rom_path, N64SaveDb.HEADER_BYTES))
+	var gap := SystemAssetCatalog.vru_speech_gap(core,
+		CoreDownloadManager.default_system_dir(core), crc)
+	if gap.is_empty():
+		print("[VRU] %s: speech installed for game %s on %s" % [name, crc if not crc.is_empty() else "?", core])
+		return
+	push_warning("[VRU] %s: %s -- %s (core=%s game=%s)"
+		% [name, str(gap["title"]), str(gap["text"]), core, crc])
+	var toast := _machine_toast()
+	if toast != null:
+		toast.show_notice(_display_name(), str(gap["title"]), str(gap["text"]),
+			AchievementToast.ACCENT_NOTICE)
 
 
 ## The notification card over the hardware itself, made on demand.

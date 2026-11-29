@@ -34,7 +34,8 @@ extends VBoxContainer
 ## Emitted only on real user selection, never from set_options()/select_id().
 signal item_selected(id: Variant)
 
-const COLOR_TITLE := Color(0.9, 0.9, 1.0)
+static var COLOR_TITLE: Color:
+	get: return MenuStyle.COLOR_TITLE
 
 ## Only one dropdown may be expanded at a time, across every panel. A Control
 ## rather than a VRDropdown because a VRPriorityDropdown takes the same slot:
@@ -142,6 +143,20 @@ func _build(label_text: String, toggle_min_size: Vector2) -> void:
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────
+
+## Fit a row of a settings group: the name on the left as every row's is, and a
+## box only as wide as what it says. The default box is 220 px by 52 whatever
+## it holds, which three rows down a narrow group is a column of slabs.
+func inline() -> void:
+	if _label == null or _toggle == null:
+		return
+	var row := _label.get_parent() as Control
+	row.custom_minimum_size.y = 0
+	_label.add_theme_font_size_override("font_size", MenuStyle.MENU_NAME_SIZE)
+	_toggle.custom_minimum_size = Vector2(0, MenuTheme.metric(&"dropdown_height"))
+	_toggle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_toggle.add_theme_font_size_override("font_size", MenuTheme.metric(&"dropdown_font"))
+
 
 ## Rebuild the option list. Does not emit item_selected.
 func set_options(options: Array, current_id: Variant) -> void:

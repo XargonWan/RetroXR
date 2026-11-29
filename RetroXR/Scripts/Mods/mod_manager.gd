@@ -74,7 +74,12 @@ func _ready() -> void:
 	# the About plate's version and target lines, which a report quoting a log needs.
 	print("[Boot] RetroXR %s (%s)" % [BuildInfo.describe(), BuildInfo.target_line()])
 	_hooks = ModHooks.new(get_tree())
+	_take_bake_folder()
 	_load_state()
+	if not _bake_folder.is_empty():
+		for fname: String in DirAccess.get_files_at(_bake_folder):
+			if _is_container(fname):
+				_enabled[fname.get_basename()] = true
 	# A test suite boots with no mods. What the player has installed is not what a
 	# suite checks: a modded PS2 has no stand-in shelf, and its shell's ILinkPort
 	# marker hid the socket, so two suites failed on one machine and passed on CI.
@@ -95,6 +100,20 @@ func load_data_root() -> void:
 	_load_enabled()
 	_ready_done = true
 	mods_ready.emit()
+
+
+## `-- --bake-mods=<folder>` (DevTools/mods/bake_previews): this run has exactly the
+## packs in that folder, all on, and neither reads nor writes the player's choices.
+var _bake_folder := ""
+
+
+func _take_bake_folder() -> void:
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--bake-mods="):
+			_bake_folder = arg.trim_prefix("--bake-mods=")
+			mods_root_override = _bake_folder
+			state_path_override = "user://mods_bake_state.json"
+			print("[mods] a preview bake: only the packs in %s" % _bake_folder)
 
 
 ## Whether this run is one of the suites in res://Tests/ (the scene on the command
@@ -155,13 +174,73 @@ func _read_container(path: String) -> Dictionary:
 		reader.close()
 		return {"reason": reason}
 	var rec := _record_for(manifest, path, files)
-	# The thumbnail is read here, with the container open and nothing mounted.
-	# That is the whole point: the page shows art for a mod that is disabled and
-	# has never been loaded, which is exactly when the player is deciding whether
-	# to trust it.
-	rec.thumbnail = _read_thumbnail(reader, manifest)
+	# The thumbnail is NOT read here: it is read from the closed container when the
+	# Mods page shows the mod (thumbnail_of), so a disabled mod that has never been
+	# loaded still has its art when the player decides whether to trust it. Read at
+	# boot, every installed mod's was a texture the whole session for a page most
+	# never open: 679 MB of video memory at 1280x720 for 251 packs, 170 MB at 640x360.
 	reader.close()
 	return {"rec": rec}
+
+
+## ── Thumbnails, on demand ─────────────────────────────────────────────────────
+
+## Mods waiting for their thumbnail (id -> callbacks), and those whose thumbnail was
+## made for the page (id -> true), to be let go with it (release_thumbnails).
+var _thumb_wait: Dictionary = {}
+var _thumb_made: Dictionary = {}
+
+
+## `rec`'s thumbnail: the one it has, else null now and `then.call(texture)` once it
+## has been read from its container on a worker (decoded, shrunk and compressed there).
+func thumbnail_of(rec: ModRecord, then: Callable) -> Texture2D:
+	if rec.thumbnail != null:
+		return rec.thumbnail
+	if rec.path.is_empty() or rec.manifest == null:
+		return null
+	if _thumb_wait.has(rec.id):
+		(_thumb_wait[rec.id] as Array).append(then)
+		return null
+	_thumb_wait[rec.id] = [then]
+	var id := rec.id
+	var path := rec.path
+	var manifest := rec.manifest
+	BackgroundTask.start(func() -> void:
+		var img: Image = null
+		var reader := ModPackReader.open(path)
+		if reader.error.is_empty():
+			img = _read_thumbnail_image(reader, manifest)
+			reader.close()
+		_thumb_landed.call_deferred(id, img), false, "mod thumbnail read")
+	return null
+
+
+func _thumb_landed(id: String, img: Image) -> void:
+	var waiting: Array = _thumb_wait.get(id, [])
+	_thumb_wait.erase(id)
+	var rec: ModRecord = _mods.get(id)
+	if rec == null or img == null:
+		return
+	if rec.thumbnail == null:
+		rec.thumbnail = ImageTexture.create_from_image(img)
+		_thumb_made[id] = true
+	for then: Variant in waiting:
+		if (then as Callable).is_valid():
+			(then as Callable).call(rec.thumbnail)
+
+
+## Let go of every thumbnail made for the page (it closed, or the menu did). A mod's
+## own picture from an install this session is kept: it was never read on demand.
+func release_thumbnails() -> void:
+	var gone := 0
+	for id: String in _thumb_made:
+		var rec: ModRecord = _mods.get(id)
+		if rec != null and rec.thumbnail != null:
+			rec.thumbnail = null
+			gone += 1
+	_thumb_made.clear()
+	if gone > 0:
+		print("[mods] %d thumbnails let go with the Mods page" % gone)
 
 
 ## Pick up packs that arrived after boot -- dropped in by hand, pushed over adb,
@@ -232,11 +311,6 @@ static func _manifest_from(reader: ModPackReader, files: PackedStringArray) -> M
 	return null
 
 
-func _read_thumbnail(reader: ModPackReader, manifest: ModManifest) -> Texture2D:
-	var img := _read_thumbnail_image(reader, manifest)
-	return ImageTexture.create_from_image(img) if img != null else null
-
-
 ## The decode half of _read_thumbnail, safe on any thread: no texture is made.
 static func _read_thumbnail_image(reader: ModPackReader, manifest: ModManifest) -> Image:
 	var path := manifest.own_root() + ModManifest.THUMBNAIL_NAME
@@ -248,7 +322,39 @@ static func _read_thumbnail_image(reader: ModPackReader, manifest: ModManifest) 
 	var img := Image.new()
 	if img.load_png_from_buffer(data) != OK:
 		return null
+	_shrink_and_compress_thumbnail(img)
 	return img
+
+
+static func _shrink_and_compress_thumbnail(img: Image) -> void:
+	# Kept at the size the Mods page draws it (THUMBNAIL_KEEP_WIDTH), never the pack's:
+	# every installed mod's is read at boot and held as a texture, and at 1280x720 the
+	# 251 xenu packs' were 679 MB of video memory on a desk (Tools/godot_vram.py), the
+	# largest thing in it, for pictures most players never open the page to see.
+	while img.get_width() >= THUMBNAIL_KEEP_WIDTH * 2:
+		img.shrink_x2()
+	# And compressed as the GPU holds it, 6x smaller than RGB8: ETC2 on a Quest (the
+	# patched engine carries the encoder), S3TC on a desk. Where there is no encoder
+	# the picture stays as it is, and says so once.
+	# Chosen by what the GPU takes (RenderingServer), not the build's feature tags: a
+	# desk's editor reports "etc2" too, and ETC2 a desktop GPU cannot use is unpacked
+	# again on upload, saving nothing.
+	var mode := -1
+	if RenderingServer.has_os_feature("etc2"):
+		mode = Image.COMPRESS_ETC2
+	elif RenderingServer.has_os_feature("s3tc"):
+		mode = Image.COMPRESS_S3TC
+	if mode >= 0 and img.compress(mode) != OK and not _thumb_compress_warned:
+		_thumb_compress_warned = true
+		print("[mods] thumbnails cannot be compressed here (mode %d): kept uncompressed" % mode)
+
+
+static var _thumb_compress_warned := false
+
+
+## The widest a mod's thumbnail is kept: the Mods page draws it 320 wide at most (the
+## detail page; a tile is 304), and the menu is laid out at twice its logical size.
+const THUMBNAIL_KEEP_WIDTH := 640
 
 
 func _record_for(manifest: ModManifest, path: String,
@@ -1465,14 +1571,40 @@ static func status_text(status: ModRecord.Status) -> String:
 ## mod is told so rather than sent it: the mod browser fetches from mod.io, where
 ## a pack has been through that site's scan and this game's moderation, and one
 ## player's copy handed straight to another has been through neither.
+##
+## A mod that only adds to the menu (a theme, a page of its settings) is left
+## out: it changes nothing two players share (ModApi.menu_only).
 func fingerprint() -> PackedStringArray:
 	var out := PackedStringArray()
 	for rec: ModRecord in _mods.values():
-		if not rec.loaded:
+		if not rec.loaded or _menu_only(rec):
 			continue
 		out.append("%s@%s" % [rec.manifest.id, rec.manifest.version])
 	out.sort()
 	return out
+
+
+## What the running mods change of the game's own things, for the menu's shipped
+## copies and pictures (MenuThumbBaker.mods_touching): the classes and connectors
+## they hook {name: {mod: true}}, the ids they override {id: mod}, the shipped
+## files they replace {path: mod}, and each running mod's "id@version".
+func touch_index() -> Dictionary:
+	var shadowed := {}
+	var versions := {}
+	for rec: ModRecord in _mods.values():
+		if not rec.loaded or rec.manifest == null:
+			continue
+		versions[rec.manifest.id] = "%s@%s" % [rec.manifest.id, rec.manifest.version]
+		for path: String in rec.manifest.shadowing_claims():
+			shadowed[path] = rec.manifest.id
+	return {"classes": _hooks.watch_owners() if _hooks != null else {}, "ids": ModApi.touched_ids,
+		"shadowed": shadowed, "versions": versions}
+
+
+## A running mod the session's mod check passes over. One with no api (being
+## removed, its registrations already withdrawn) is counted, as before.
+static func _menu_only(rec: ModRecord) -> bool:
+	return rec.api != null and rec.api.menu_only()
 
 
 ## fingerprint() with what a refused peer needs to act on it: each running mod
@@ -1482,7 +1614,7 @@ func fingerprint() -> PackedStringArray:
 func session_detail() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for rec: ModRecord in _mods.values():
-		if rec.loaded:
+		if rec.loaded and not _menu_only(rec):
 			out.append(_detail_of(rec))
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a["id"]) < str(b["id"]))
 	return out

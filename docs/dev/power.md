@@ -27,7 +27,7 @@ because nothing in it could ever be plugged in. The Arcade Room and the bedroom 
 | `CaptiveMainsCord` | `Scripts/Objects/cables/power/captive_mains_cord.gd` | A deck's or the amplifier's own cord from its `PowerCordExit`, plug in the region's two-pin (or, grounded, three-pin) shape. Child of the current scene, freed with its host, never `spawned`. |
 | `ApplianceMains` | `Scripts/Objects/power/appliance_mains.gd` | `hook_up(host)` gives a deck or the amplifier its PowerInput and its own cord; `hook_up_inlet(host, search, "c8"/"c14")` gives a set (C8) its inlet where the model's cord would leave; `follow(deck, set_input)` for a built-in deck. |
 | `PowerBrickCatalog` / `PowerBrick` | `Scripts/Data/catalogs/power_brick_catalog.gd`, `Scripts/Objects/power/power_brick.gd`, `Scenes/Objects/power/power_brick.tscn` | Every AC adapter as a primitive built from its row: wall wart, in-line, inlet, dock (N64), battery pack (DMG-03), battery case (DMG-05, its own C-cell bay). Its leads take the row's `cord`: the real part's colour, read off the RetroXR-models item's `*_Cord` material (black for most; the Wii's and 3DS's light gray, the PSone's blue-gray; the DMG-03's is black by its research notes, though its plug is gray). |
-| `BatteryBay` | `Scripts/Objects/power/battery_bay.gd` | A primitive handheld's compartment from its `bay` row, CUT INTO the body (2026-11-01): the body's box becomes the same box with a pocket in its back (`pocketed_box`), the cells inside, contacts, `BatteryAA<n>` seats (CellSlots) and a lift-off cover per compartment (CoverSlots) flush with the back, in the shell's colour. A seated cover is aimed at by a box of its own width standing `POINTER_REACH` (7 mm) out of the back, past the console's grab box (body + 5 mm), or the desktop ray and the laser took the console instead (`DevTools/room/battery_bay_probe`, which checks both). |
+| `BatteryBay` | `Scripts/Objects/power/battery_bay.gd` | A primitive handheld's compartment from its `bay` row, CUT INTO the body (2026-11-01): the body's box becomes the same box with a pocket in its back (`pocketed_box`), the cells inside, contacts, `BatteryAA<n>` seats (CellSlots) and a lift-off cover per compartment (CoverSlots) flush with the back, in the shell's colour. A seated cover is aimed at by a box of its own width standing `POINTER_REACH` (7 mm) out of the back, past the console's grab box (body + 5 mm), or the desktop ray and the laser took the console instead (`DevTools/room/battery_bay_probe`, which checks both). **A GRIP takes a seated cover off from anywhere over it** (2026-11-24, every CoverSlots slot whose cover is at most 15 cm a side: `CoverSlots.set_hand_reach`, a snap-zone `reach_box` of the cover plus 12 mm beside it and 5 cm out of its face while its object is in a hand, 2.5 cm while it is loose, never behind it). Before, only the slot's 2.5 cm ball round the cover's MIDDLE counted, and the grip point is the middle of a closed fist, so the Wii Remote's 8 cm cover came off to almost no grip and every other one took the remote (`cover_slots_tests --only=grip`). Headset feel OWED. |
 | `Subwoofer` / `RockerSwitch` | `Scripts/Objects/audio/subwoofer.gd`, `Scripts/Objects/widgets/rocker_switch.gd` | The RETRO XR subwoofer's own cord (`ApplianceMains.hook_up` from its model's `PowerCordExit`) and its LATCHING rocker: a `VRLever` that rests only at its ends (snaps to the nearer when let go), pushed by a fingertip on either half (push only: drawing the finger back does not pull it), toggled by a press of the ray, saved and synced as a lever. `is_sounding()` = rocker ON and the supply live; SpeakerRig obeys it (surround.md). Starts ON. |
 | `PowerMenuRows` | `Scripts/UI/panels/power_menu_rows.gd` | The Power section of a device's System tab: status, supply line, Show Power Cord. |
 | `VbPowerUnit` | `Scripts/Objects/power/vb_power_unit.gd`, `Scenes/Objects/power/vb_battery_pack.tscn`, `vb_ac_tap.tscn` | The Virtual Boy's VUE-007 battery pack (six AA behind an end lid) and VUE-011 AC adapter tap (a DC jack), each a primitive of the pack's measured outline that clips onto the controller's `PackMount`. |
@@ -131,10 +131,23 @@ because nothing in it could ever be plugged in. The Arcade Room and the bedroom 
   unit run off its console returns null and gets none) had a `PowerInput` and no
   `power_input()`, so their menus said nothing about it (2026-11-08). A new powered
   object needs the method too: `power_tests menus/`.
+- **The Satellaview set** (2026-11-28): the unit takes the Super NES's fat plug in its own DC IN
+  (PowerProfiles `satellaview`: `plug` "snes_dc_plug", `brick` "shvc032_ac_adapter", the SHVC-032 desk
+  brick) and has a DC OUT (`dc_out`): `PowerOutlet` under a `DcOutlet`, which answers `mains_live_at`
+  with whether the unit's DC IN has power. The SHVC-033 relay is a brick of form `relay`: its body is its
+  5.5 x 2.1 plug, it has no mains side, and seated in a console's DC IN it is live while the DC OUT of an
+  expansion under that console is, with nothing else in it (`PowerBrick.relay_outlet`). Binding or
+  unbinding a unit announces `MainsPower.changed`. The unit's BS IN is a `signal_jacks` socket (the
+  expansion row's `{name: {connector, at}}`), taking the AV selector lead's `satellaview_bs` pin; the
+  row's `power_out_jack` places the DC OUT. The AV selector (SHVC-030, `SatellaviewSelector`) has the
+  SHVC-032's DC IN and passes it on down its twin lead (`SatellaviewAvLead`, its far plugs captive in the box):
+  the lead's DC plug asks the lead, the lead the captive socket, the socket the box. Its TV cable is a plain
+  composite lead captive in three hidden OUT jacks; `av_through_map` gives them the front trio (the Super
+  Famicom's) while it has power and a live machine there, else the back's. Tests: `satellaview_set_tests`.
 - **Expansions with a supply of their own** (2026-11-02, `ExpansionPower`): the 32X
   takes its own MK-2103 in its ADAPTOR jack, beside the Genesis's. PowerProfiles keys
   such a unit by its expansion id (`sega_32x`: `inlet` "dc", `takes` "EIAJ-03", `brick`);
-  a unit with no row runs off its console (Satellaview, 64DD, Super Game Boy). The jack,
+  a unit with no row runs off its console (64DD, Super Game Boy). The jack,
   `PowerInlet` on the unit, goes in the shell's own marker (a `SystemPower.MODEL_INLETS`
   name, RetroXR-models' newer 32X export has `DCInPort`), else the row's `power_jack` (a
   point in the shell's GLB frame: the shipped scanned shell predates its marker), else

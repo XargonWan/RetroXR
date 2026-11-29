@@ -219,6 +219,7 @@ func _build(vr_mode: bool) -> void:
 	# The headset's counterpart to the row above, which the mobile backend cannot
 	# take. Never both: render scale is Forward+, this is the headset.
 	if QualityManager.supports_eye_buffer_scale():
+		MenuStyle.section(vbox, "Headset")
 		var eye_opt := VRDropdown.create("Eye Buffer",
 			[["85%", 0.85], ["100%", 1.0],
 			 ["123%", QualityManager.EYE_BUFFER_PANEL], ["140%", 1.4],
@@ -253,10 +254,8 @@ func _build(vr_mode: bool) -> void:
 			+ "repeats and reprojects frames instead. Watch the performance overlay's frame row "
 			+ "after changing it."))
 
-	# Foveation shades the edges of each eye at a fraction of the centre's rate.
-	# Driven through the viewport's VRS rather than XR_FB foveation, which on this
-	# stack is either inert or a flat brown screen — QualityManager's enum has the
-	# measurements.
+	# Foveation shades the edges of each eye at a fraction of the centre's rate, by
+	# the headset's own density map or by RetroXR's (QualityManager.FoveationMethod).
 	if QualityManager.supports_foveation():
 		var fov_opt := VRDropdown.create("Foveation",
 			[["Off", QualityManager.Foveation.OFF],
@@ -269,32 +268,66 @@ func _build(vr_mode: bool) -> void:
 			QualityManager.set_foveation_level(int(id)))
 		vbox.add_child(fov_opt)
 
+		var method_opt := VRDropdown.create("Foveation Method",
+			[["Meta", QualityManager.FoveationMethod.META],
+			 ["Godot", QualityManager.FoveationMethod.GODOT]],
+			int(QualityManager.foveation_method), 2, Vector2(110, 52), 20)
+		vbox.add_child(method_opt)
+		var method_note := MenuStyle.hint("")
+		vbox.add_child(method_note)
+		var show_method_note := func() -> void:
+			method_note.text = ("Meta: the headset's own foveation. Godot: RetroXR's own map, which "
+				+ "can flash black on a Quest 3.")
+			if QualityManager.foveation_method_needs_restart():
+				method_note.text += (" Meta's takes effect when the Eye Buffer next changes or "
+					+ "RetroXR restarts.")
+		method_opt.item_selected.connect(func(id: Variant) -> void:
+			QualityManager.set_foveation_method(int(id))
+			show_method_note.call())
+		show_method_note.call()
+
 		vbox.add_child(MenuStyle.hint("Spends fewer pixels at the edges of each eye, where the "
 			+ "lens throws detail away anyway, and hands the saving to the centre — worth about "
 			+ "a third of the frame, which is what pays for a bigger Eye Buffer. While it is on, "
 			+ "the hover outline around an object is hidden by anything in front of it instead "
 			+ "of showing through."))
 
-	# Requests to the runtime, not clock speeds — and nothing reads back, since
-	# Godot binds the setters and no getter. The rows show what was asked for.
-	if QualityManager.supports_perf_levels():
-		var cpu_opt := VRDropdown.create("CPU Level", _perf_level_options(),
-			int(QualityManager.cpu_level), 4, Vector2(150, 52), 20)
-		cpu_opt.item_selected.connect(func(id: Variant) -> void:
-			QualityManager.set_cpu_level(int(id)))
-		vbox.add_child(cpu_opt)
+	# The quality governor: a headset only (a desktop has none to switch).
+	if QualityManager.supports_auto_adjust():
+		var auto_row := HBoxContainer.new()
+		auto_row.add_theme_constant_override("separation", 12)
+		vbox.add_child(auto_row)
 
-		var gpu_opt := VRDropdown.create("GPU Level", _perf_level_options(),
-			int(QualityManager.gpu_level), 4, Vector2(150, 52), 20)
-		gpu_opt.item_selected.connect(func(id: Variant) -> void:
-			QualityManager.set_gpu_level(int(id)))
-		vbox.add_child(gpu_opt)
+		var auto_lbl := Label.new()
+		auto_lbl.text = "Auto Adjust Graphics"
+		auto_lbl.add_theme_font_size_override("font_size", 22)
+		auto_lbl.add_theme_color_override("font_color", MenuStyle.COLOR_TITLE)
+		auto_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		auto_row.add_child(auto_lbl)
 
-		vbox.add_child(MenuStyle.hint("What the headset is told to expect of this room, which it "
-			+ "answers with clock speed inside its heat budget. Sustained High is the working "
-			+ "default. Boost asks to run past that budget — it holds for a while, then the "
-			+ "headset throttles and gets hot."))
+		auto_row.add_child(VRToggle.create(QualityManager.auto_adjust, func(on: bool) -> void:
+			QualityManager.set_auto_adjust(on)))
 
+		vbox.add_child(MenuStyle.hint("Lowers quality a step at a time in a room too heavy to hold "
+			+ "the refresh rate: small far-off parts first, then Eye Buffer and Anti-Aliasing. "
+			+ "Your own settings are kept, and lighter rooms use them in full. Off, every room "
+			+ "is drawn exactly as set here, however slowly."))
+		# What it is doing in this room right now, read twice a second while the page shows.
+		var live := MenuStyle.label("", 20, MenuStyle.COLOR_LICENSE)
+		live.name = "GovernorLive"
+		live.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vbox.add_child(live)
+		var tick := Timer.new()
+		tick.wait_time = 0.5
+		tick.autostart = true
+		live.add_child(tick)
+		var show_live := func() -> void:
+			if live.is_visible_in_tree():
+				live.text = governor_line(QualityManager.governor_status())
+		tick.timeout.connect(show_live)
+		show_live.call()
+
+	MenuStyle.section(vbox, "Detail")
 	_msaa_opt = VRDropdown.create("Anti-Aliasing",
 		[["Off", Viewport.MSAA_DISABLED], ["2×", Viewport.MSAA_2X],
 		 ["4×", Viewport.MSAA_4X], ["8×", Viewport.MSAA_8X]],
@@ -363,6 +396,7 @@ func _build(vr_mode: bool) -> void:
 	# The rooms are authored with glow on, so this is a row that changes the look
 	# rather than only the cost — but it is the single most expensive thing in a
 	# frame here, so the choice belongs to the player.
+	MenuStyle.section(vbox, "Light")
 	var glow_row := HBoxContainer.new()
 	glow_row.add_theme_constant_override("separation", 10)
 	glow_row.custom_minimum_size = Vector2(0, 68)
@@ -411,6 +445,15 @@ func _build(vr_mode: bool) -> void:
 		+ "they reach, so on a headset it starts off; the desktop keeps it."))
 
 	vbox.add_child(HSeparator.new())
+	MenuStyle.section(vbox, "Menu")
+	_toggle_row(vbox, "Live 3D on Tiles", AppPrefs.menu_live_3d, func(on: bool) -> void:
+		AppPrefs.menu_live_3d = on
+		AppPrefs.save_prefs()
+		print("[Graphics] live 3D on tiles: ", on))
+	vbox.add_child(MenuStyle.hint("The game itself stands in front of its tile, with real depth, "
+		+ "and the one you point at lifts and turns. Each is built once, a moment after its "
+		+ "tile first comes on screen. Off shows the flat label or cover and builds nothing."))
+	MenuSettingGrid.arrange(vbox)
 
 
 ## A label and a switch on one row, as Glow and Screen Light are built.
@@ -418,6 +461,7 @@ func _toggle_row(vbox: VBoxContainer, text: String, on: bool, cb: Callable) -> V
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	row.custom_minimum_size = Vector2(0, 68)
+	MenuSettingGrid.mark(row)
 	vbox.add_child(row)
 	var lbl := Label.new()
 	lbl.text = text
@@ -445,18 +489,44 @@ func _on_window_settled(key: String) -> void:
 		_win_opt.select_id(DesktopWindow.current_mode())
 
 
-## The same four levels for both domains, in the order the OpenXR enum declares
-## them.
-func _perf_level_options() -> Array:
-	return [["Power Save", QualityManager.PerfLevel.POWER_SAVINGS],
-		["Low", QualityManager.PerfLevel.SUSTAINED_LOW],
-		["High", QualityManager.PerfLevel.SUSTAINED_HIGH],
-		["Boost", QualityManager.PerfLevel.BOOST]]
-
-
 ## Push QualityManager's current values back into the rows, so choosing a preset
 ## moves them and moving one of them shows Custom. select_id() does not re-emit,
 ## so this cannot loop back into the handlers that call it.
+## The governor's live line under its switch (QualityManager.governor_status()): what this room is drawn at now.
+static func governor_line(st: Dictionary) -> String:
+	if st.is_empty():
+		return ""
+	if not bool(st.get("on", false)):
+		return "Now: off. This room is drawn exactly as set."
+	var fps := float(st.get("fps", -1.0))
+	var rate := float(st.get("rate", -1.0))
+	var gpu := float(st.get("gpu", -1.0))
+	var speed := (" %.0f fps of %.0f%s." % [fps, rate, ", GPU %.1f ms" % gpu if gpu > 0.0 else ""]
+		if fps >= 0.0 and rate > 0.0 else "")
+	match str(st.get("state", "")):
+		"loading":
+			return "Now: waiting for the loading screen to finish. Nothing is judged behind it."
+		"arriving":
+			return "Now: waiting for this room to finish arriving before judging it."
+	var level := int(st.get("level", 0))
+	if level == 0:
+		return "Now: your settings in full.%s" % speed
+	var msaa_names := ["Off", "2×", "4×", "8×"]
+	var parts := PackedStringArray()
+	var eye := float(st.get("eye", 1.0))
+	var eye_set := float(st.get("eye_set", 1.0))
+	if eye < eye_set - 0.001:
+		parts.append("Eye Buffer %.2f× (yours %.2f×)" % [eye, eye_set])
+	var msaa := int(st.get("msaa", 0))
+	var msaa_set := int(st.get("msaa_set", 0))
+	if msaa != msaa_set:
+		parts.append("Anti-Aliasing %s (yours %s)" % [msaa_names[clampi(msaa, 0, 3)], msaa_names[clampi(msaa_set, 0, 3)]])
+	if float(st.get("cull", -1.0)) > 0.0:
+		parts.append("small far-off parts hidden (%.0f)" % float(st["cull"]))
+	return "Now: step %d of %d%s: %s.%s" % [level, int(st.get("steps", 0)),
+		" (the lowest)" if level >= int(st.get("steps", 0)) else "", ", ".join(parts), speed]
+
+
 func _sync_rows() -> void:
 	if _preset_opt:
 		_preset_opt.select_id(int(QualityManager.preset))

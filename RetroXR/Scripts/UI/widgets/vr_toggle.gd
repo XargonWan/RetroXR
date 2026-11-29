@@ -10,18 +10,33 @@
 class_name VRToggle
 extends Button
 
-const _W      := 104.0   # track width
-const _H      := 46.0    # track height
-const _KNOB_W := 50.0    # knob width (covers ~half the track)
 const _MARGIN := 3.0     # inset of the knob from the track edge
-const _RADIUS := 8       # track/knob corner radius
 
-const _ON_BG      := Color(0.20, 0.52, 0.92)   # classic blue
-const _ON_BORDER  := Color(0.11, 0.32, 0.62)
-const _OFF_BG     := Color(0.85, 0.86, 0.88)   # light gray
-const _OFF_BORDER := Color(0.54, 0.55, 0.59)
-const _KNOB_BG    := Color(0.96, 0.965, 0.975)
-const _KNOB_BORDER := Color(0.50, 0.51, 0.55)
+# The switch's size is the menu theme's: RetroXR Classic's is the skeuomorphic
+# slider this file describes, ON / OFF written in its track; RetroXR Dark's is a
+# small pill with a round knob and no words, because three to a row the big one
+# was the loudest thing on the page.
+static var _W: float:        # track width
+	get: return float(MenuTheme.metric(&"switch_width"))
+static var _H: float:        # track height
+	get: return float(MenuTheme.metric(&"switch_height"))
+static var _KNOB_W: float:   # knob width
+	get: return float(MenuTheme.metric(&"switch_knob"))
+static var _RADIUS: int:     # track/knob corner radius
+	get: return MenuTheme.metric(&"switch_radius")
+
+static var _ON_BG: Color: # classic blue
+	get: return MenuTheme.color(&"switch_on")
+static var _ON_BORDER: Color:
+	get: return MenuTheme.color(&"switch_on_border")
+static var _OFF_BG: Color: # light gray
+	get: return MenuTheme.color(&"switch_off")
+static var _OFF_BORDER: Color:
+	get: return MenuTheme.color(&"switch_off_border")
+static var _KNOB_BG: Color:
+	get: return MenuTheme.color(&"switch_knob")
+static var _KNOB_BORDER: Color:
+	get: return MenuTheme.color(&"switch_knob_border")
 
 var _knob: Panel
 var _gloss: Panel
@@ -60,6 +75,7 @@ func _setup(initial_on: bool) -> void:
 	_label.add_theme_font_size_override("font_size", 18)
 	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_label.visible = MenuTheme.flag(&"switch_captions")
 	add_child(_label)
 
 	# Raised knob — anchored so it always fills the track height (minus a small
@@ -92,6 +108,7 @@ func _setup(initial_on: bool) -> void:
 	for k in ["corner_radius_top_left", "corner_radius_top_right"]:
 		gs.set(k, _RADIUS - 3)
 	_gloss.add_theme_stylebox_override("panel", gs)
+	_gloss.visible = MenuTheme.flag(&"switch_captions")
 	_knob.add_child(_gloss)
 
 	_refresh(initial_on)

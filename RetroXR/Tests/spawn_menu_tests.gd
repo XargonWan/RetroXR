@@ -33,6 +33,8 @@ func _ready() -> void:
 	await _group_cartridges()
 	_group_counts()
 	_group_tokens()
+	await _group_menu_grab()
+	await _group_typing_hidden()
 	_group_parse_token()
 	await _group_colors()
 	_group_formats()
@@ -50,6 +52,7 @@ func _ready() -> void:
 	_group_art_lookup()
 	await _group_idle()
 	await _group_tiles()
+	await _group_makers()
 	await _group_local_counts()
 	_group_frame_cap()
 	await _group_trash()
@@ -57,6 +60,15 @@ func _ready() -> void:
 	await _group_objects()
 	await _group_locate()
 	await _group_media_list()
+	await _group_case_rows()
+	_group_copy()
+	_group_shipped()
+	_group_previews()
+	await _group_copy_fonts()
+	_group_name_regions()
+	_group_variant_meta()
+	await _group_review()
+	await _group_wanted()
 
 	for n: Node in _spawned:
 		if is_instance_valid(n):
@@ -70,6 +82,539 @@ func _ready() -> void:
 ## outside the --only group is neither run nor counted.
 func _wanted(what: String) -> bool:
 	return _only.is_empty() or what.begins_with(_only)
+
+# ── copy/ — a tile's thing from a saved copy of what it draws ─────────────────
+
+## MenuThumbBaker.make_twin: every drawn mesh where it stands in the thing's
+## frame, nothing that runs or collides, nothing hidden, no rope or top_level
+## part (a tile hides those), and it survives being saved as a scene.
+func _group_copy() -> void:
+	var thing := RigidBody3D.new()
+	var box := BoxMesh.new()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.8, 0.1, 0.1)
+	var arm := Node3D.new()
+	arm.position = Vector3(0.1, 0.2, 0.0)
+	arm.rotation = Vector3(0.0, 0.5, 0.0)
+	thing.add_child(arm)
+	var shown := MeshInstance3D.new()
+	shown.mesh = box
+	shown.material_override = mat
+	shown.position = Vector3(0.0, 0.05, 0.0)
+	arm.add_child(shown)
+	shown.add_child(CollisionShape3D.new())
+	var hidden_branch := Node3D.new()
+	hidden_branch.visible = false
+	thing.add_child(hidden_branch)
+	var unseen := MeshInstance3D.new()
+	unseen.mesh = box
+	hidden_branch.add_child(unseen)
+	var loose := MeshInstance3D.new()
+	loose.mesh = box
+	loose.top_level = true
+	thing.add_child(loose)
+	var empty := MeshInstance3D.new()
+	thing.add_child(empty)
+	var shape := CollisionShape3D.new()
+	thing.add_child(shape)
+	var label := Label3D.new()
+	label.text = "copy"
+	label.position = Vector3(0.0, 0.3, 0.0)
+	thing.add_child(label)
+	var copy := MenuThumbBaker.make_twin(thing)
+	_ok(copy != null and copy.get_child_count() == 2,
+		"copy/the drawn mesh and the label are copied; the hidden, top_level and empty ones and the shape are not",
+		str(copy.get_children() if copy != null else []))
+	if copy == null or copy.get_child_count() != 2:
+		thing.free()
+		return
+	var part := copy.get_child(0) as MeshInstance3D
+	var label_copy := copy.get_child(1) as Label3D
+	_ok(part != null and part.transform.is_equal_approx(arm.transform * shown.transform) and part.mesh == box
+			and part.material_override == mat,
+		"copy/a part stands where it stood in the thing's frame, with its own mesh and material")
+	_ok(part != null and part.get_child_count() == 0 and part.get_script() == null and part.owner == copy,
+		"copy/nothing under a part (its shape is gone), no script, and owned by the copy")
+	_ok(label_copy != null and label_copy.text == "copy" and label_copy.position.is_equal_approx(label.position),
+		"copy/a label keeps its text and place")
+	var packed := PackedScene.new()
+	_ok(packed.pack(copy) == OK, "copy/it packs as a scene")
+	var again := packed.instantiate() as Node3D
+	_ok(again != null and again.get_child_count() == 2 and (again.get_child(0) as MeshInstance3D).mesh != null,
+		"copy/and comes back from the scene with its parts")
+	if again != null:
+		again.free()
+	copy.free()
+	thing.free()
+	_ok(MenuThumbBaker._twin_name("thing:abc") == MenuThumbBaker._twin_name("abc")
+			and MenuThumbBaker._twin_name("abc") != MenuThumbBaker._twin_name("abd"),
+		"copy/a tile's thing and its picture share a copy, and another key has its own")
+
+
+# ── flags/ — a game with nothing scraped wears the region its file name says ──
+
+# ── review/ — what a review of the shipped copies found ─────────────────────
+
+func _group_review() -> void:
+	# A kind proved slow still takes its SHIPPED copy: the check came first, and a
+	# shipped NES controller was failed for the run without its scene being read.
+	MenuThumbBaker.curtain_only = 1
+	MenuThumbBaker.curtain_up = 0
+	var baker := MenuThumbBaker.new()
+	add_child(baker)
+	var taken: Array = []
+	baker.add_taker(func(_job: Dictionary, thing: Node3D) -> bool:
+		taken.append(thing)
+		return true)
+	var token := "nes_controller"
+	var kind := int(SpawnCatalog.parse_token(token)["kind"])
+	baker._costs["token|%d" % kind] = [4, 4]
+	var key := "thing:" + baker._token_key(token)
+	var shipped := MenuThumbBaker.has_shipped_copy(token)
+	_ok(shipped, "review/the NES controller ships a copy")
+	if shipped:
+		var done := [false]
+		var run := func() -> void:
+			await baker._bake({"key": key, "rom_path": "token:" + token, "systemid": "", "label": "",
+				"as_case": false, "token": token, "only_thing": true})
+			done[0] = true
+		run.call()
+		for i in 300:
+			if done[0]:
+				break
+			await get_tree().process_frame
+		_ok(done[0] and taken.size() == 1 and not baker._failed.has(key),
+			"review/a slow kind still stands its shipped copy", "taken %d, failed %s" % [taken.size(), baker._failed.has(key)])
+		for t: Variant in taken:
+			if is_instance_valid(t):
+				(t as Node).queue_free()
+	# The outlet region is in a token's key, and a key kept from another region is
+	# not handed out (a UK tile took a Japanese strip's copy).
+	var saved_region := AppPrefs.mains_region
+	AppPrefs.mains_region = "jpn"
+	var japan := baker._token_key("power_strip")
+	AppPrefs.mains_region = "ukv"
+	var uk := baker._token_key("power_strip")
+	AppPrefs.mains_region = saved_region
+	_ok(japan != uk, "review/a token's key follows the outlet region")
+	MenuThumbBaker.curtain_only = -1
+	MenuThumbBaker.curtain_up = -1
+	baker.queue_free()
+	# A game's art changed: the stage lets go of the cartridge it held for it.
+	var stage := MenuTileStage.new()
+	add_child(stage)
+	var cart := Node3D.new()
+	stage.add_child(cart)
+	var held_key := MenuTileStage.key_of("C:/roms/n64/Mario Kart 64 (USA).z64", false)
+	stage._things[held_key] = {"thing": cart, "box": AABB(), "kind": "cartridge"}
+	stage._things["C:/roms/n64/Other (USA).z64|false"] = {"thing": null, "box": AABB(), "kind": "cartridge"}
+	stage._baker = MenuThumbBaker.new()
+	stage.forget_rom("Mario Kart 64 (USA).z64")
+	_ok(not stage._things.has(held_key) and cart.is_queued_for_deletion()
+			and stage._things.has("C:/roms/n64/Other (USA).z64|false"),
+		"review/a scraped label lets go of that game's held cartridge, and only that one")
+	stage._baker.free()
+	stage.queue_free()
+	await get_tree().process_frame
+
+
+func _group_variant_meta() -> void:
+	# A thing with a model_variant of its own is given its color there AND as the
+	# meta a mod's dress reads (docs/modding.md): with the property alone, an
+	# orange GunCon came out gray.
+	var owned := GDScript.new()
+	owned.source_code = "extends Node3D
+var model_variant := \"\"
+"
+	owned.reload()
+	var gun := Node3D.new()
+	gun.set_script(owned)
+	SystemModelRegistry.set_variant_of(gun, "us_orange")
+	_ok(str(gun.get("model_variant")) == "us_orange" and str(gun.get_meta("model_variant", "")) == "us_orange",
+		"variants/a thing with its own model_variant gets the meta too")
+	SystemModelRegistry.set_variant_of(gun, "")
+	_ok(not gun.has_meta("model_variant"), "variants/and as it comes, none")
+	gun.free()
+	var plain := Node3D.new()
+	SystemModelRegistry.set_variant_of(plain, "jp_black")
+	_ok(SystemModelRegistry.variant_of(plain) == "jp_black", "variants/a plain thing keeps it as the meta")
+	plain.free()
+
+
+func _group_name_regions() -> void:
+	_ok(MenuIcons.regions_in_name("Crash Bandicoot 3 (Japan).chd") == PackedStringArray(["japan"]),
+		"flags/a Japanese file is Japan")
+	_ok(MenuIcons.regions_in_name("Final Fantasy VII (USA) (Disc 2).chd") == PackedStringArray(["usa"]),
+		"flags/the region group, not the disc's")
+	_ok(MenuIcons.regions_in_name("Game (USA, Europe) (En,Fr,De).zip") == PackedStringArray(["usa", "europe"]),
+		"flags/every region in the first group naming any")
+	_ok(MenuIcons.regions_in_name("Game (En,Fr,De).zip").is_empty(),
+		"flags/a languages group is not France and Germany")
+	_ok(MenuIcons.regions_in_name("Game (Disc 1).chd").is_empty(), "flags/a name with no region says none")
+	_ok(not MenuIcons.region_flags(MenuIcons.regions_in_name("Game (Japan).chd")).is_empty(),
+		"flags/and the region it says has a flag")
+
+
+# ── shipped/ — the game ships its things' copies, each mesh and texture once ─
+
+## MenuCopyShipper: two copies drawing the same mesh refer to ONE file of it,
+## a painted texture with no file of its own is written as a part too, and a
+## copy read back draws what it drew. Written to a scratch folder in user://.
+func _group_shipped() -> void:
+	var scratch := "user://menu_ship_test"
+	var dir := ProjectSettings.globalize_path(scratch)
+	DirAccess.make_dir_recursive_absolute(dir.path_join("parts"))
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.add_vertex(Vector3.ZERO)
+	st.add_vertex(Vector3.RIGHT)
+	st.add_vertex(Vector3.UP)
+	var mesh := st.commit()
+	var img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.2, 0.6, 0.9))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mesh.surface_set_material(0, mat)
+	var copies: Array[Node3D] = []
+	for i in 2:
+		var root := Node3D.new()
+		var part := MeshInstance3D.new()
+		part.mesh = mesh
+		root.add_child(part)
+		part.owner = root
+		copies.append(root)
+	var shipper := MenuCopyShipper.new()
+	shipper.parts = scratch.path_join("parts")
+	var a_ok := shipper.ship(copies[0], scratch.path_join("a.scn")) == OK
+	var b_ok := shipper.ship(copies[1], scratch.path_join("b.scn")) == OK
+	var files := DirAccess.get_files_at(dir.path_join("parts"))
+	_ok(a_ok and b_ok and files.size() == 2 and shipper.wrote_parts == 2,
+		"shipped/two copies of one mesh write it once, and its painted texture once", str(files))
+	var back := (ResourceLoader.load(scratch.path_join("b.scn"), "", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene)
+	var made := back.instantiate() if back != null else null
+	var drawn := made.get_child(0) as MeshInstance3D if made != null and made.get_child_count() > 0 else null
+	_ok(drawn != null and drawn.mesh != null and drawn.mesh.resource_path.begins_with(scratch.path_join("parts"))
+			and drawn.mesh.get_surface_count() == 1,
+		"shipped/a copy read back draws the mesh from its part file")
+	var tex := (drawn.mesh.surface_get_material(0) as StandardMaterial3D).albedo_texture if drawn != null else null
+	_ok(tex is PortableCompressedTexture2D and tex.get_width() == 8,
+		"shipped/a painted texture comes back from its part, the size it was")
+	if made != null:
+		made.free()
+	for c in copies:
+		c.free()
+	for sub in ["parts", ""]:
+		for f in DirAccess.get_files_at(dir.path_join(sub)):
+			DirAccess.remove_absolute(dir.path_join(sub).path_join(f))
+	DirAccess.remove_absolute(dir.path_join("parts"))
+	DirAccess.remove_absolute(dir)
+	# A mod that changes a shipped thing's look takes its shipped copy and picture
+	# away: by a hook on one of its classes, an id its token names, or a file it
+	# loads. Its copy of this machine is keyed by those mods alone.
+	var saved_manifest := MenuThumbBaker._manifest
+	var saved_read := MenuThumbBaker._manifest_read
+	MenuThumbBaker._manifest = {
+		"nes_controller": {"c": PackedStringArray(["Node3D", "NesController"]), "l": PackedStringArray(["res://pad.glb"])},
+		"as:usa:power_brick:nes_ac_adapter": {"c": PackedStringArray(["Node3D"]), "l": PackedStringArray()},
+		"table": {"c": PackedStringArray(["Node3D", "Table"]), "l": PackedStringArray(["res://table.glb"])}}
+	MenuThumbBaker._manifest_read = true
+	MenuThumbBaker.touch_override = {"classes": {"NesController": {"xenu.nespad": true}},
+		"ids": {"nes_ac_adapter": "xenu.bricks"}, "shadowed": {"res://table.glb": "xenu.files"},
+		"versions": {"xenu.nespad": "xenu.nespad@1.2.0", "xenu.bricks": "xenu.bricks@0.1.0"}}
+	_ok(MenuThumbBaker.mods_touching("nes_controller") == PackedStringArray(["xenu.nespad@1.2.0"]),
+		"shipped/a mod hooking one of a thing's classes changes it", str(MenuThumbBaker.mods_touching("nes_controller")))
+	_ok(MenuThumbBaker.mods_touching("as:usa:power_brick:nes_ac_adapter") == PackedStringArray(["xenu.bricks@0.1.0"]),
+		"shipped/a mod overriding an id its token names changes it")
+	_ok(MenuThumbBaker.mods_touching("table") == PackedStringArray(["xenu.files"]),
+		"shipped/a mod replacing a file it loads changes it")
+	_ok(MenuThumbBaker.mods_touching("power_strip").is_empty(),
+		"shipped/a thing no mod touches keeps its shipped copy")
+	MenuThumbBaker.touch_override = {"classes": {"RetroSystem": {"xenu.other": true}}, "ids": {}, "shadowed": {},
+		"versions": {"xenu.other": "xenu.other@1.0.0"}}
+	_ok(MenuThumbBaker.mods_touching("nes_controller").is_empty(),
+		"shipped/a mod hooking another class leaves it alone")
+	var keyer := MenuThumbBaker.new()
+	var alone := keyer._token_key("nes_controller")
+	MenuThumbBaker.touch_override = {"classes": {"RetroSystem": {"xenu.other": true}, "Table": {"xenu.more": true}},
+		"ids": {}, "shadowed": {}, "versions": {}}
+	_ok(keyer._token_key("nes_controller") == alone,
+		"shipped/a mod that does not touch a thing leaves its copy's key as it was")
+	MenuThumbBaker.touch_override = {"classes": {"NesController": {"xenu.nespad": true}}, "ids": {}, "shadowed": {},
+		"versions": {}}
+	_ok(keyer._token_key("nes_controller") != alone, "shipped/one that touches it gives it a key of its own")
+	keyer.free()
+	var thing := Node3D.new()
+	var named := MenuThumbBaker.hook_names(thing)
+	_ok(named.has("Node3D") and named.has("Node") and named.has("Object"),
+		"shipped/a thing is written down by its engine classes too")
+	thing.free()
+	# A thing whose look takes the outlet region is built here when the player's is
+	# not the one it was shipped for; a token naming its own region never is.
+	var saved_region := MenuThumbBaker._manifest_region
+	MenuThumbBaker.touch_override = {"classes": {}, "ids": {}, "shadowed": {}, "versions": {}}
+	MenuThumbBaker._manifest["power_strip"] = {"c": PackedStringArray(), "l": PackedStringArray(), "r": true}
+	MenuThumbBaker._manifest["as:jpn:power_brick:hvc_ac_adapter"] = {"c": PackedStringArray(), "l": PackedStringArray(), "r": true}
+	MenuThumbBaker._manifest_region = AppPrefs.mains_region
+	_ok(not MenuThumbBaker.region_bound("power_strip"), "shipped/a region-bound thing in its own region is shipped")
+	MenuThumbBaker._manifest_region = "not-" + AppPrefs.mains_region
+	_ok(MenuThumbBaker.region_bound("power_strip") and MenuThumbBaker.needs_own_build("power_strip"),
+		"shipped/in another region it is built here")
+	_ok(not MenuThumbBaker.region_bound("as:jpn:power_brick:hvc_ac_adapter"),
+		"shipped/a token naming its own region is not region-bound")
+	_ok(not MenuThumbBaker.region_bound("table"), "shipped/a thing that never reads the region is not")
+	MenuThumbBaker._manifest_region = saved_region
+	var reader := Node3D.new()
+	var region_script := GDScript.new()
+	region_script.source_code = "extends Node3D
+func f() -> String:
+	return AppPrefs.mains_region
+"
+	region_script.reload()
+	var inner := Node3D.new()
+	inner.set_script(region_script)
+	reader.add_child(inner)
+	_ok(MenuThumbBaker.reads_region(reader), "shipped/a thing with a script reading the region is found")
+	inner.set_script(null)
+	_ok(not MenuThumbBaker.reads_region(reader), "shipped/and one without is not")
+	reader.free()
+	MenuThumbBaker.touch_override = null
+	MenuThumbBaker._manifest = saved_manifest
+	MenuThumbBaker._manifest_read = saved_read
+	MenuThumbBaker._touch_stamp = "-"
+	MenuThumbBaker._touching.clear()
+	_ok(MenuThumbBaker.shipped_copy_path("power_strip").begins_with(MenuThumbBaker.SHIPPED_COPIES)
+			and MenuThumbBaker.shipped_copy_path("power_strip").ends_with(".scn")
+			and MenuThumbBaker.shipped_copy_path("power_strip") != MenuThumbBaker.shipped_copy_path("power_strip2"),
+		"shipped/a token's copy is filed under its own name")
+
+
+# ── fonts/ — a copy carries no live font ─────────────────────────────────────
+
+## A copy is packed and saved on a worker thread. A label in TransportGlyphs' font
+## (a variation over the engine's built-in font, which has no file) was saved with
+## that live font in it, its glyph cache read on the worker while the main thread
+## drew with it: a Quest crashed in Label3D's glyph copy (2026-11-29).
+func _group_copy_fonts() -> void:
+	var thing := Node3D.new()
+	var label := Label3D.new()
+	label.text = TransportGlyphs.glyph("play") + " Play"
+	label.font = TransportGlyphs.font()
+	thing.add_child(label)
+	var twin := MenuThumbBaker.make_twin(thing)
+	var copied := twin.get_child(0) as Label3D if twin != null and twin.get_child_count() > 0 else null
+	var font := copied.font as FontVariation if copied != null else null
+	_ok(font != null and font.base_font == null,
+		"fonts/a copy's label keeps its variation, with no live base font", str(copied.font if copied else null))
+	_ok(font != null and font.fallbacks.size() == (TransportGlyphs.font() as FontVariation).fallbacks.size(),
+		"fonts/and its symbol fallbacks, which have files")
+	_ok(label.font == TransportGlyphs.font() and (label.font as FontVariation).base_font == ThemeDB.fallback_font,
+		"fonts/the thing's own label is left as it was")
+	var packed := PackedScene.new()
+	var file := "user://copy_font_test.scn"
+	var ok := packed.pack(twin) == OK and ResourceSaver.save(packed, file) == OK
+	var size := FileAccess.get_file_as_bytes(file).size()
+	_ok(ok and size > 0 and size < 64 * 1024,
+		"fonts/saved, the copy is small: no font data in it", "%d bytes" % size)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
+	_ok(MenuThumbBaker.portable_font(ThemeDB.fallback_font) == null,
+		"fonts/the built-in font itself is left for the default")
+	# Drawn, the copy's words and symbols take the same room as the thing's: the
+	# same font, by the default instead of by name.
+	add_child(thing)
+	add_child(twin)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(copied.get_aabb().size.is_equal_approx(label.get_aabb().size) and label.get_aabb().size.x > 0.0,
+		"fonts/the copy's label is shaped the same as the thing's", "%s vs %s" % [copied.get_aabb().size, label.get_aabb().size])
+	twin.free()
+	thing.free()
+
+
+# ── previews/ — the copies a mod's pack ships of what it adds and changes ────
+
+## ModPreviews: a pack's copy is taken only when the mods that shape the thing here
+## are the ones it was baked with; a mod measured not to change a thing it matches
+## leaves the game's copy standing; an old pack changes nothing.
+func _group_previews() -> void:
+	var saved_manifest := MenuThumbBaker._manifest
+	var saved_read := MenuThumbBaker._manifest_read
+	MenuThumbBaker._manifest = {
+		"pad": {"c": PackedStringArray(["Pad", "Jack"]), "l": PackedStringArray(), "s": "game1"}}
+	MenuThumbBaker._manifest_read = true
+	var head := {"format": ModPreviews.FORMAT, "twin": MenuThumbBaker.TWIN_VERSION,
+		"picture": MenuThumbBaker.VERSION, "region": AppPrefs.mains_region, "names": ["Pad", "Own"]}
+	var shell := head.duplicate()
+	shell.merge({"noop": {}, "copies": [
+		{"token": "pad", "with": ["a.shell@1.0.0"], "needs": ["a.shell@1.0.0"], "file": "pad.scn",
+			"picture": "pad.pic", "base": "game1", "c": [0], "l": []},
+		{"token": "mod:a.shell:thing", "with": ["a.shell@1.0.0"], "needs": ["a.shell@1.0.0"], "file": "own.scn",
+			"picture": "", "base": "", "c": [1], "l": []}]})
+	var phones := head.duplicate()
+	phones.merge({"noop": {"pad": "game1"}, "copies": []})
+	var classes := {"Pad": {"a.shell": true}, "Jack": {"a.phones": true}}
+	var run := func(versions: Dictionary, previews: Dictionary, hooks: Dictionary = classes) -> void:
+		MenuThumbBaker.touch_override = {"classes": hooks, "ids": {}, "shadowed": {}, "versions": versions,
+			"previews": previews}
+	var both := {"a.shell": "a.shell@1.0.0", "a.phones": "a.phones@2.0.0"}
+
+	run.call({"a.shell": "a.shell@1.0.0"}, {"a.shell": shell}, {"Pad": {"a.shell": true}})
+	_ok(str(MenuThumbBaker.mod_copy_of("pad").get("file", "")) == "res://mods/a.shell/menu_copies/pad.scn"
+			and MenuThumbBaker.has_shipped_copy("pad"),
+		"previews/a pack's copy is taken when its mod alone shapes the thing", str(MenuThumbBaker.mod_copy_of("pad")))
+	_ok(not MenuThumbBaker.mod_copy_of("mod:a.shell:thing").is_empty(), "previews/and of the mod's own thing")
+	_ok(ModPreviews.unbaked().is_empty(), "previews/every running mod ships previews: nothing to walk the pages for")
+
+	run.call(both, {"a.shell": shell, "a.phones": phones})
+	_ok(not MenuThumbBaker.mod_copy_of("pad").is_empty(),
+		"previews/a mod that matches the thing and says it does not change it is no obstacle")
+	run.call({"a.phones": "a.phones@2.0.0"}, {"a.phones": phones}, {"Jack": {"a.phones": true}})
+	_ok(MenuThumbBaker.mods_touching("pad").is_empty() and not MenuThumbBaker.needs_own_build("pad"),
+		"previews/with only such a mod the game's own copy stands", str(MenuThumbBaker.mods_touching("pad")))
+
+	run.call(both, {"a.shell": shell})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty() and MenuThumbBaker.needs_own_build("pad"),
+		"previews/an old pack that matches the thing too: no copy fits, it is built here")
+	_ok(ModPreviews.unbaked() == PackedStringArray(["a.phones"]), "previews/and the old pack is named for the walk")
+
+	run.call({"a.shell": "a.shell@1.1.0"}, {"a.shell": shell}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/a copy baked at another version is refused")
+
+	var other_format := shell.duplicate()
+	other_format["twin"] = MenuThumbBaker.TWIN_VERSION + 1
+	run.call({"a.shell": "a.shell@1.0.0"}, {"a.shell": other_format}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty() and ModPreviews.unbaked().size() == 1,
+		"previews/a pack baked for another copy format counts as an old pack")
+
+	MenuThumbBaker._manifest["pad"]["s"] = "game2"
+	run.call({"a.shell": "a.shell@1.0.0", "x": "x@1"}, {"a.shell": shell}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/the game's own thing changed since: refused")
+	run.call({"a.phones": "a.phones@2.0.0", "x": "x@1"}, {"a.phones": phones}, {"Jack": {"a.phones": true}})
+	_ok(MenuThumbBaker.mods_touching("pad").size() == 1, "previews/and a word of no change about the old one is not taken")
+	MenuThumbBaker._manifest["pad"]["s"] = "game1"
+
+	var needy := shell.duplicate(true)
+	needy["copies"][0]["needs"] = ["a.shell@1.0.0", "a.plug@3.0.0"]
+	run.call({"a.shell": "a.shell@1.0.0", "a.plug": "a.plug@3.0.1"}, {"a.shell": needy}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/what the mod depends on is at another version: refused")
+
+	var regional := shell.duplicate(true)
+	regional["copies"][0]["r"] = 1
+	regional["region"] = "not-" + AppPrefs.mains_region
+	run.call({"a.shell": "a.shell@1.0.0"}, {"a.shell": regional}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/a thing that takes the outlet region, baked for another: refused")
+
+	# A mod hooking a part only the other mod's copy has (its "Own" class).
+	run.call(both, {"a.shell": shell, "a.phones": phones}, {"Own": {"a.phones": true}})
+	_ok(MenuThumbBaker.mod_copy_of("mod:a.shell:thing").is_empty(),
+		"previews/a mod hooking a part of another mod's thing is an obstacle until baked with it")
+
+	MenuThumbBaker.touch_override = null
+	MenuThumbBaker._manifest = saved_manifest
+	MenuThumbBaker._manifest_read = saved_read
+	MenuThumbBaker._touch_stamp = "-"
+	MenuThumbBaker._touch_dirty = true
+	MenuThumbBaker._touching.clear()
+	ModPreviews.index({})
+
+
+# ── wanted/ — on a headset a thing with no copy is built behind a curtain ───
+
+## Asked for with no copy, on a headset with no loading curtain up, a thing is
+## not built where the player can see (its _ready was a late frame or several):
+## it is WANTED, kept for prebuild behind the next curtain, and not asked again.
+func _group_wanted() -> void:
+	var saved: Variant = _snapshot_file(MenuThumbBaker.WANTED_FILE)
+	var had_no_twins := OS.has_environment("XENU_NO_TWINS")
+	OS.set_environment("XENU_NO_TWINS", "1")
+	MenuThumbBaker.curtain_only = 1
+	MenuThumbBaker.curtain_up = 0
+	var baker := MenuThumbBaker.new()
+	add_child(baker)
+	var built: Array = []
+	baker.token_builder = func(token: String) -> Node3D:
+		built.append(token)
+		return Node3D.new()
+	baker.add_taker(func(_job: Dictionary, _thing: Node3D) -> bool: return false)
+	baker._wanted_read = true
+	# Straight to the bake: the suite is headless, where the baker asks for nothing by itself (enabled()).
+	var key := "thing:" + baker._token_key("table")
+	var job := {"key": key, "rom_path": "token:table", "systemid": "", "label": "", "as_case": false,
+		"token": "table", "only_thing": true}
+	if true:
+		var done := [false]
+		var run := func() -> void:
+			await baker._bake(job.duplicate())
+			done[0] = true
+		run.call()
+		for i in 120:
+			if done[0]:
+				break
+			await get_tree().process_frame
+		_ok(done[0] and baker.wanted_count() == 1 and built.is_empty(),
+			"wanted/with no copy and no curtain, a headset does not build the thing: it is wanted", str(built))
+		_ok(baker._deferred.has(key) and not baker._queued.has(key) and not baker._busy,
+			"wanted/kept off the queue, and the baker free for the next")
+		MenuThumbBaker.curtain_only = 0
+		_ok(baker.may_build_now(), "wanted/on a desk a thing is built as it is asked for")
+	MenuThumbBaker.curtain_up = 1
+	MenuThumbBaker.curtain_only = 1
+	_ok(baker.may_build_now(), "wanted/behind a loading curtain a headset builds")
+	# A wanted thing keeps its tile's name for the loading screen of a later launch
+	# ("Legacy mod - Wii Remote"), and one with no tile's has one read off it.
+	MenuThumbBaker.name_token("wiimote", "Wii Remote")
+	baker._want({"key": "thing:named", "rom_path": "token:wiimote", "systemid": "", "label": "",
+		"as_case": false, "token": "wiimote", "only_thing": true})
+	_ok(str((baker._wanted.get("thing:named", {}) as Dictionary).get("label", "")) == "Wii Remote",
+		"wanted/kept with its tile's name for the loading screen")
+	_ok(MenuThumbBaker.token_name("as:jpn:power_brick:hvc_ac_adapter") == "Hvc Ac Adapter",
+		"wanted/a token no tile named is called by its last part")
+	baker._wanted.erase("thing:named")
+	# Under the bar, why it is built here and its name.
+	var remote_job := {"label": "Wii Remote", "token": "wiimote", "rom_path": "token:wiimote"}
+	MenuThumbBaker.touch_override = {"classes": {}, "ids": {"wiimote": "a.remote"}, "shadowed": {},
+		"versions": {"a.remote": "a.remote@1.0.0"}, "previews": {}}
+	_ok(MenuThumbBaker.build_line(remote_job) == "Legacy mod - Wii Remote",
+		"wanted/a thing a mod with no previews changes is a legacy mod's", MenuThumbBaker.build_line(remote_job))
+	MenuThumbBaker.touch_override = {"classes": {}, "ids": {}, "shadowed": {}, "versions": {}, "previews": {}}
+	_ok(MenuThumbBaker.build_line(remote_job) == "Game - Wii Remote", "wanted/one no mod changes is the game's")
+	_ok(MenuThumbBaker.build_line({"label": "Air Combat", "rom_path": "C:/roms/psx/air.chd"}) == "Game - Air Combat",
+		"wanted/and so is a game's cartridge or disc")
+	MenuThumbBaker.touch_override = null
+	MenuThumbBaker._touch_stamp = "-"
+	MenuThumbBaker._touch_dirty = true
+	MenuThumbBaker._touching.clear()
+	ModPreviews.index({})
+	# A kind proved slow is skipped in front of the player, never behind a
+	# curtain: there it was skipped and counted built (about 300 of 400, 2026-11-28).
+	baker._costs["token|7"] = [4, 4]
+	_ok(not baker.skips_slow("token|7"), "wanted/behind a curtain a slow kind is still built")
+	MenuThumbBaker.curtain_up = 0
+	_ok(baker.skips_slow("token|7") and not baker.skips_slow("token|8"),
+		"wanted/in front of the player a slow kind is skipped, another is not")
+	MenuThumbBaker.curtain_up = 1
+	# Every thing has a copy, so nothing is built and the picture stage is never
+	# made: a copy is handed to its tile all the same (it was refused for ever).
+	var fresh := MenuThumbBaker.new()
+	add_child(fresh)
+	var taken: Array = []
+	fresh.add_taker(func(_job: Dictionary, thing: Node3D) -> bool:
+		taken.append(thing)
+		return true)
+	var copy := Node3D.new()
+	copy.set_meta(MenuThumbBaker.META_COPY, true)
+	fresh._hand_over({"key": "thing:x", "rom_path": "token:x", "as_case": false}, copy)
+	_ok(fresh._stage == null and taken.size() == 1 and taken[0] == copy,
+		"wanted/a copy is handed to its tile with no picture stage made")
+	copy.free()
+	fresh.queue_free()
+	MenuThumbBaker.curtain_only = -1
+	MenuThumbBaker.curtain_up = -1
+	if not had_no_twins:
+		OS.unset_environment("XENU_NO_TWINS")
+	baker.queue_free()
+	await get_tree().create_timer(2.3).timeout
+	_restore_file(MenuThumbBaker.WANTED_FILE, saved)
+
 
 # ── local_counts/ — a tile with no RomM badge still says what is on the device ─
 
@@ -312,6 +857,122 @@ func _visible_names(browser: SystemGridBrowser) -> Array:
 	return out
 
 
+# ── makers/ — the system grids grouped under who made each machine ────────────
+
+## Every tile's filter name, in the order the page draws them, across every grid.
+func _all_visible_names(browser: SystemGridBrowser) -> Array:
+	var out: Array = []
+	for grid: GridContainer in browser._grids:
+		if not grid.visible:
+			continue
+		for tile: Node in grid.get_children():
+			if tile is Button and (tile as Button).visible:
+				out.append(str(tile.get_meta("filter_name", "")))
+	return out
+
+
+func _maker_headings(browser: SystemGridBrowser) -> Array:
+	var out: Array = []
+	for c: Node in browser._tiles_box.get_children():
+		if c is Button:
+			out.append((c as Button).text.substr(1).strip_edges())
+	return out
+
+
+func _group_makers() -> void:
+	if not _wanted("makers/"):
+		return
+	# A shipped system left out of the table would file under Other, where
+	# nobody looks for a Nintendo: every SystemInfo names its maker.
+	var missing := PackedStringArray()
+	for file: String in DirAccess.get_files_at("res://SystemInfo"):
+		var sid := file.trim_suffix(".remap").trim_suffix(".tres")
+		if file.trim_suffix(".remap").ends_with(".tres") and not SystemMakers.is_listed(sid):
+			missing.append(sid)
+	_eq(missing, PackedStringArray(), "makers/every shipped system names its maker")
+	# The grids also show every system a CORE names, and those are most of the
+	# tiles: the Dreamcast's VMU and Sega's Model 3 sat under Other for want of
+	# a row. Every core's own systemid has one, and so does each system the
+	# game recommends a core for.
+	var unlisted := PackedStringArray()
+	var named := {"vmu": true, "model2": true, "model3": true}
+	for file: String in DirAccess.get_files_at("res://libretro-core-info"):
+		if not file.ends_with(".info"):
+			continue
+		for line: String in FileAccess.get_file_as_string("res://libretro-core-info/" + file).split("
+"):
+			if line.begins_with("systemid"):
+				named[line.get_slice("=", 1).strip_edges().trim_prefix("\"").trim_suffix("\"")] = true
+	for sid: String in named:
+		if not sid.is_empty() and not SystemMakers.is_listed(SystemIds.canonical(sid)):
+			unlisted.append(sid)
+	unlisted.sort()
+	_eq(unlisted, PackedStringArray(), "makers/and so does every system a core names")
+	_eq(SystemMakers.maker_of("vmu"), "sega", "makers/the VMU is Sega's")
+	_eq(SystemMakers.maker_of("model3"), "arcade", "makers/a Model 3 is an arcade board, not Sega's console")
+	var strays := PackedStringArray()
+	for sid: String in SystemMakers._MAKERS:
+		if not SystemMakers.LABELS.has(SystemMakers._MAKERS[sid]):
+			strays.append(sid)
+	_eq(strays, PackedStringArray(), "makers/and every maker named has a heading")
+	_eq(SystemMakers.maker_of("no_such_system"), SystemMakers.OTHER, "makers/an unknown system is Other")
+
+	_eq(SystemMakers.register_mod_maker("t.one:console", "sega", "t.one"), "", "makers/a mod names its platform's maker")
+	_eq(SystemMakers.maker_of("t.one:console"), "sega", "makers/and the platform files under it")
+	_ok(not SystemMakers.register_mod_maker("t.one:other", "segga", "t.one").is_empty(),
+		"makers/a maker that is no heading is refused, not filed under Other")
+	SystemMakers.drop_mod("t.one")
+	_eq(SystemMakers.maker_of("t.one:console"), SystemMakers.OTHER, "makers/a withdrawn mod's maker is gone")
+
+	var was_grouped := AppPrefs.group_by_maker
+	var was_shut := AppPrefs.collapsed_makers.duplicate()
+	AppPrefs.group_by_maker = true
+	AppPrefs.collapsed_makers = PackedStringArray()
+	var browser := SystemGridBrowser.new()
+	browser.allow_grouping = true
+	add_child(browser)
+	_spawned.append(browser)
+	await get_tree().process_frame
+	browser.set_systems([
+		{"systemid": "psx", "name": "PlayStation"},
+		{"systemid": "nes", "name": "NES"},
+		{"systemid": "genesis", "name": "Genesis"},
+		{"systemid": "gba", "name": "Game Boy Advance"},
+	])
+	_eq(_all_visible_names(browser), ["game boy advance", "nes", "genesis", "playstation"],
+		"makers/tiles stand in maker order, by name within a maker")
+	_eq(_maker_headings(browser), ["Nintendo   2", "Sega   1", "Sony   1"],
+		"makers/one heading a maker, with how many it holds")
+	_eq(browser._grids.size(), 3, "makers/and a grid under each")
+
+	AppPrefs.collapsed_makers = PackedStringArray(["nintendo"])
+	browser.refresh()
+	_eq(_all_visible_names(browser), ["genesis", "playstation"], "makers/a folded maker shows no tiles")
+	_eq(_maker_headings(browser).size(), 3, "makers/but keeps its heading, to open it again")
+	AppPrefs.collapsed_makers = PackedStringArray()
+	browser.refresh()
+
+	# A search answers in one run: a folded or far-off heading must not hide a hit.
+	browser._filter_edit.text = "e"
+	browser._on_filter_changed("e")
+	_eq([browser._grids.size(), _maker_headings(browser).size()], [1, 0],
+		"makers/a search is one grid with no headings")
+	_eq(_all_visible_names(browser), ["game boy advance", "genesis", "nes"],
+		"makers/holding what matched, by name")
+	browser._filter_edit.text = ""
+	browser._on_filter_changed("")
+	_eq(browser._grids.size(), 3, "makers/and clearing it brings the headings back")
+
+	AppPrefs.group_by_maker = false
+	browser.refresh()
+	_eq([browser._grids.size(), _maker_headings(browser).size()], [1, 0],
+		"makers/switched off, the grid is one run again")
+	_eq(_all_visible_names(browser), ["game boy advance", "genesis", "nes", "playstation"],
+		"makers/in name order")
+	AppPrefs.group_by_maker = was_grouped
+	AppPrefs.collapsed_makers = was_shut
+
+
 # ── cartridges/ — which systems the Cartridges grid has a tile for ────────────
 
 ## The view's own populator over a view that is never added to the tree, so none
@@ -367,6 +1028,88 @@ func _group_counts() -> void:
 		"counts/just under a million is still thousands")
 	_eq(SystemGridBrowser._compact_count(1000000), "1.0M",
 		"counts/a million becomes millions")
+
+
+# ── typing/ — a field on a panel that is put away lets the keyboard go ───────
+
+## Typing into a field and putting its panel away left the field focused behind
+## it: walking stayed blocked and W, A, S and D went in as text (2026-11-29).
+## TypingGuard asks the field's QUAD whether it is shown, which the field itself,
+## inside its SubViewport, cannot say.
+func _group_typing_hidden() -> void:
+	var guard := get_tree().root.get_node_or_null(^"Typing")
+	if guard == null:
+		_ok(false, "typing/the Typing autoload is there")
+		return
+	var quad := Node3D.new()
+	add_child(quad)
+	var sub := SubViewport.new()
+	sub.size = Vector2i(200, 100)
+	quad.add_child(sub)
+	var field := LineEdit.new()
+	sub.add_child(field)
+	await get_tree().process_frame
+	field.grab_focus()
+	await get_tree().process_frame
+	_ok(guard.get("_field") == field, "typing/a field being typed into holds the keyboard")
+	quad.visible = false
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(not field.has_focus() and guard.get("_field") == null,
+		"typing/its panel put away, the field lets the keyboard go", "focus %s" % field.has_focus())
+	quad.queue_free()
+	await get_tree().process_frame
+
+
+# ── grab/ — the menu is taken by a grip PRESSED on it, by an empty hand ──────
+
+## A hand carrying a console with its grip held grabbed the menu as soon as its
+## ray crossed it, and dragged the menu off with the console (2026-11-29): the
+## grab started on a grip HELD, and only a ray grab in progress was let off.
+func _group_menu_grab() -> void:
+	var origin := XROrigin3D.new()
+	add_child(origin)
+	var ctrl := XRController3D.new()
+	ctrl.tracker = &"grab_test_hand"
+	origin.add_child(ctrl)
+	var pickup := XRToolsFunctionPickup.new()
+	pickup.enabled = false
+	ctrl.add_child(pickup)
+	var tracker := XRControllerTracker.new()
+	tracker.name = &"grab_test_hand"
+	XRServer.add_tracker(tracker)
+	# The menu's controller, its grab alone: kept out of the tree (its _ready builds the menu).
+	var menu := Node3D.new()
+	menu.set_script(load("res://Scripts/UI/spawn_menu/spawn_menu_controller.gd"))
+	menu.set("_right_ctrl", ctrl)
+	var frame := func(grip: float) -> void:
+		tracker.set_input(&"grip", grip)
+		await get_tree().process_frame
+		menu.call("_process_grab", 0.016, true, false)
+	await frame.call(0.0)
+	await frame.call(1.0)
+	_ok(bool(menu.get("_grab_active")), "grab/a grip pressed on the menu by an empty hand takes it")
+	await frame.call(0.0)
+	_ok(not bool(menu.get("_grab_active")), "grab/and letting go lets it go")
+
+	# Held from before the ray reached the menu: no press, no grab.
+	menu.set("_grip_was", {ctrl: true})
+	await frame.call(1.0)
+	_ok(not bool(menu.get("_grab_active")), "grab/a grip held from before is not a press on the menu")
+	await frame.call(0.0)
+
+	# Pressed while the hand holds something.
+	var held := Node3D.new()
+	add_child(held)
+	pickup.picked_up_object = held
+	await frame.call(1.0)
+	_ok(not bool(menu.get("_grab_active")), "grab/a hand holding something never takes the menu")
+	pickup.picked_up_object = null
+	held.queue_free()
+	XRServer.remove_tracker(tracker)
+	menu.free()
+	origin.queue_free()
+	await get_tree().process_frame
 
 
 # ── tokens/ — what a console row asks SpawnMenuController for ─────────────────
@@ -526,13 +1269,14 @@ func _group_colors() -> void:
 	await get_tree().process_frame
 	var console: Button = null
 	var others_hold := 0
-	for child in page.get_children():
+	# A row of the column, or (a theme with spawn tiles) a tile in a section's
+	# flow, its name then kept on it.
+	for child in page.find_children("*", "Button", true, false):
 		var btn := child as Button
-		if btn == null:
-			continue
-		if btn.text.contains("Box"):
+		var row_name := str(btn.get_meta(SpawnMenuSpawnView.META_TILE_TITLE, btn.text))
+		if row_name.contains("Box"):
 			console = btn
-		elif btn.has_node("HoldPress") and not btn.text.contains("Controller") and not btn.text.contains("Light Gun"):
+		elif btn.has_node("HoldPress") and not row_name.contains("Controller") and not row_name.contains("Light Gun"):
 			# The RETRO XR pad and gun come in colours of their own, so their rows are held too.
 			others_hold += 1
 	var hold := console.get_node_or_null("HoldPress") as HoldPress if console != null else null
@@ -622,9 +1366,10 @@ func _group_colors() -> void:
 	view._populate_systems_detail(SYS, pad_page)
 	await get_tree().process_frame
 	var pad_btn: Button = null
-	for child in pad_page.get_children():
-		if child is Button and (child as Button).text.contains("Mod Pad"):
-			pad_btn = child as Button
+	for child in pad_page.find_children("*", "Button", true, false):
+		var pad_row := child as Button
+		if str(pad_row.get_meta(SpawnMenuSpawnView.META_TILE_TITLE, pad_row.text)).contains("Mod Pad"):
+			pad_btn = pad_row
 	var pad_hold := pad_btn.get_node_or_null("HoldPress") as HoldPress if pad_btn != null else null
 	_ok(pad_hold != null, "colors/a peripheral's row with colors can be held too")
 	if pad_hold != null:
@@ -647,7 +1392,10 @@ func _group_colors() -> void:
 		_eq(sent, ["as:red:mod:menu.colors:pad"] as Array[String], "colors/held and picked, it asks for itself in that color")
 		# The row says it can be held, and with what a press gives; held, a color
 		# can be made that press's color, and is kept.
-		_ok(pad_btn.icon != null, "colors/a row that can be held wears a swatch")
+		# A row wears one swatch; a tile wears a strip of the colors it comes in.
+		var strip := pad_btn.get_node_or_null("TileVariants")
+		_ok(pad_btn.icon != null or (strip != null and strip.find_children("*", "TextureRect", true, false).size() == 2),
+			"colors/a row that can be held wears a swatch")
 		var pad_key := "%s|%s" % [SYS, "mod:menu.colors:pad"]
 		var pad_was := AppPrefs.spawn_default(pad_key)
 		AppPrefs.set_spawn_default(pad_key, "")
@@ -684,6 +1432,30 @@ func _group_colors() -> void:
 		view._close_spawn_options_panel()
 		_eq(SpawnMenuSpawnView._row_default(pad_key, pad_colors), "red", "colors/a kept default the row still lists is read back")
 		_eq(SpawnMenuSpawnView._row_default(pad_key, [pad_colors[0]]), "", "colors/one the row no longer lists is ignored")
+		# Turned where it stands (Q / E, a pointing controller's face buttons):
+		# the next color becomes the default and is what the tile is pictured as.
+		_ok(not view.turn_pointed_tile(1), "turn/with no tile pointed at, the key is not the menu's")
+		var first_id := str((pad_colors[0] as Dictionary).get("id", ""))
+		pad_btn.set_meta(SpawnMenuSpawnView.META_HOLD_SHOWN, first_id)
+		_ok(view._turn_tile(pad_btn, 1), "turn/a tile with colors turns")
+		_eq(AppPrefs.spawn_default(pad_key), "red", "turn/the next color is made the row's default")
+		_eq(str(pad_btn.get_meta(SpawnMenuSpawnView.META_SPAWN_TOKEN, "")), "as:red:mod:menu.colors:pad",
+			"turn/and is what the tile is pictured as")
+		_ok(view._turn_tile(pad_btn, 1), "turn/turned past the last, it comes round to the first")
+		_eq(AppPrefs.spawn_default(pad_key), first_id, "turn/the first is kept by its id, not as never chosen")
+		_eq(str(pad_btn.get_meta(SpawnMenuSpawnView.META_SPAWN_TOKEN, "")), "mod:menu.colors:pad",
+			"turn/and the first is pictured as the row comes")
+		sent.clear()
+		pad_btn.button_down.emit()
+		pad_hold.advance(0.3)
+		pad_btn.pressed.emit()
+		pad_btn.button_up.emit()
+		_eq(sent, ["mod:menu.colors:pad"] as Array[String], "turn/a press then spawns what it was turned to")
+		_ok(view._turn_tile(pad_btn, -1), "turn/and back the other way")
+		_eq(AppPrefs.spawn_default(pad_key), "red", "turn/back from the first is the last")
+		var colorless := Button.new()
+		_ok(not view._turn_tile(colorless, 1), "turn/a tile with no colors does not turn")
+		colorless.free()
 		AppPrefs.set_spawn_default(pad_key, pad_was)
 	await get_tree().process_frame
 
@@ -1976,6 +2748,70 @@ func _group_tiles() -> void:
 	_ok(not browser._tile_nodes.has(kept[0]), "tiles/and so does switching to compact")
 
 
+# ── case_rows/ — OPTIONS > General puts every case on SPAWN > Objects ─────────
+
+## Off by default: the Objects list is its own rows. On, it gains a row for every case there is a model of, each
+## spawning that case empty; the list follows the switch at once.
+func _group_case_rows() -> void:
+	if not _wanted("case_rows/"):
+		return
+	var was := AppPrefs.cases_in_objects
+	AppPrefs.cases_in_objects = false
+	var rows := SpawnCatalog.case_rows()
+	var want := GameCaseModel.variants_of("jewel").size() + GameCaseModel.variants_of("keep").size()
+	_ok(want >= 29 and rows.size() == want, "case_rows/a row for every case there is a model of", "%d rows, %d cases" % [rows.size(), want])
+	var labels := {}
+	var all_parse := true
+	for row: Array in rows:
+		labels[str(row[0])] = true
+		var parsed := SpawnCatalog.parse_token(str(row[1]))
+		all_parse = all_parse and parsed["kind"] == SpawnCatalog.TokenKind.CASE \
+			and not GameCaseModel.variant_contract(str(parsed["family"]), str(parsed["case_variant"])).is_empty()
+	_ok(all_parse, "case_rows/each row's token names a case that exists")
+	_eq(labels.size(), rows.size(), "case_rows/no two rows are called the same")
+	_ok(labels.has("Jewel Case: Standard") and labels.has("Poly Case: Standard (DVD)") and labels.has("Poly Case: Xbox 360"),
+		"case_rows/a row says which case it is", str(labels.keys().slice(0, 4)))
+	var parsed_one := SpawnCatalog.parse_token("game_case:keep:multi5")
+	_ok(parsed_one["kind"] == SpawnCatalog.TokenKind.CASE and parsed_one["family"] == "keep" and parsed_one["case_variant"] == "multi5",
+		"case_rows/a case's token reads back as its family and variant")
+	# The Objects list: its own rows with the option off, the cases after them with it on.
+	var view := SpawnMenuSpawnView.new()
+	_spawned.append(view)
+	var plain := view._object_items()
+	_ok(not AppPrefs.cases_in_objects and plain.size() == SpawnCatalog.tab_rows("objects").size(),
+		"case_rows/off (the default): the Objects list has no cases")
+	var vbox := VBoxContainer.new()
+	add_child(vbox)
+	_spawned.append(vbox)
+	view._objects_vbox = vbox
+	view.refresh_objects_tab()
+	await get_tree().process_frame
+	var before := vbox.get_child_count()
+	if not AppPrefs.cases_in_objects_changed.is_connected(view._on_cases_in_objects_changed):
+		AppPrefs.cases_in_objects_changed.connect(view._on_cases_in_objects_changed)
+	var heard: Array = []
+	var ear := func(on: bool) -> void: heard.append(on)
+	AppPrefs.cases_in_objects_changed.connect(ear)
+	AppPrefs.set_cases_in_objects(true)
+	await get_tree().process_frame
+	_eq(heard, [true], "case_rows/switching it on says so")
+	_eq(view._object_items().size(), plain.size() + want, "case_rows/on: every case is listed after the list's own rows")
+	_eq(vbox.get_child_count(), before + want, "case_rows/and the list on screen gains them at once")
+	var asked: Array = []
+	view.spawn_requested.connect(func(token: String) -> void: asked.append(token))
+	var last := vbox.get_child(vbox.get_child_count() - 1) as Button
+	_ok(last != null and last.text.contains("Poly Case"), "case_rows/a case's row is a button named for it", last.text if last != null else "none")
+	if last != null:
+		last.pressed.emit()
+	_ok(asked.size() == 1 and str(asked[0]).begins_with(SpawnCatalog.CASE_TOKEN), "case_rows/pressed, it asks for that case", str(asked))
+	AppPrefs.set_cases_in_objects(false)
+	await get_tree().process_frame
+	_eq(vbox.get_child_count(), before, "case_rows/switched off, they are gone again")
+	AppPrefs.cases_in_objects_changed.disconnect(ear)
+	AppPrefs.cases_in_objects_changed.disconnect(view._on_cases_in_objects_changed)
+	AppPrefs.set_cases_in_objects(was)
+
+
 # ── media_list/ — a library tab costs the rows on screen, not the files ───────
 
 ## A videos folder of 1000+ files crashed a Quest (v0.14.0): the tab built three Controls per file, all at once, on every
@@ -2016,3 +2852,18 @@ func _group_media_list() -> void:
 	view.spawn_video_requested.connect(func(p: String) -> void: got.append(p))
 	(first.get_node("Spawn") as Button).pressed.emit()
 	_eq(got, ["/videos/clip_0000.mp4"], "media_list/pressing a row spawns ITS file")
+	_ok(first.get_node_or_null("Case") == null, "media_list/a video's row has no case button")
+	# A music CD's row and a DVD's have a case button: the thing in the case it comes in.
+	var cased: Array = []
+	view.spawn_media_case_requested.connect(func(kind: String, p: String) -> void: cased.append([kind, p]))
+	for kind: String in ["cd", "dvd"]:
+		var row := view._build_blank_media_row(view.spawn_cd_requested if kind == "cd" else view.spawn_dvd_requested, "/lib", kind)
+		add_child(row)
+		_spawned.append(row)
+		view._bind_media_row(row, {"path": "/lib/Thing %s" % kind, "label": "Thing"}, "💿")
+		var case_btn := row.get_node_or_null("Case") as Button
+		_ok(case_btn != null and case_btn.get_index() == row.get_node("Spawn").get_index() - 1,
+			"media_list/a %s's row has a case button just left of its name" % kind)
+		if case_btn != null:
+			case_btn.pressed.emit()
+	_eq(cased, [["cd", "/lib/Thing cd"], ["dvd", "/lib/Thing dvd"]], "media_list/and it asks for that row's thing in its case")

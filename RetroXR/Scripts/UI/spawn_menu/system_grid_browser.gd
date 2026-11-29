@@ -25,22 +25,30 @@ signal system_opened(systemid: String)
 signal grid_prefs_changed()
 
 # Palette — mirrors spawn_menu.gd so the widget matches the surrounding UI.
-const COLOR_TITLE      := Color(0.9,  0.9,  1.0)
-const COLOR_DESC       := Color(0.55, 0.55, 0.68)
-const COLOR_LICENSE    := Color(0.65, 0.65, 0.80)
+static var COLOR_TITLE: Color:
+	get: return MenuStyle.COLOR_TITLE
+static var COLOR_DESC: Color:
+	get: return MenuStyle.COLOR_DESC
+static var COLOR_LICENSE: Color:
+	get: return MenuStyle.COLOR_LICENSE
 ## The half of the corner badge that is already on this device. Green because
 ## that is what green means everywhere else here — the firmware ticks, the
 ## Installed labels — so a tile reads without a legend. Kept as a local constant
 ## rather than MenuIcons.TINT_OK: this browser has no other dependency on the
 ## menu's icon set and is the poorer for gaining one.
-const COLOR_BADGE_HERE := Color(0.62, 0.82, 0.66)
-const COLOR_TILE       := Color(0.14, 0.14, 0.28)
-const COLOR_TILE_HOVER := Color(0.24, 0.24, 0.46)
+static var COLOR_BADGE_HERE: Color:
+	get: return MenuStyle.COLOR_BADGE_HERE
+static var COLOR_TILE: Color:
+	get: return MenuStyle.COLOR_TILE
+static var COLOR_TILE_HOVER: Color:
+	get: return MenuStyle.COLOR_TILE_HOVER
 ## The plate a tile carrying `"alt_tile": true` sits on — same weight as the
 ## default, hue turned to purple. What it means is the host's to decide: the
 ## Download grid marks a system with no core installed with it.
-const COLOR_TILE_ALT       := Color(0.22, 0.11, 0.30)
-const COLOR_TILE_ALT_HOVER := Color(0.37, 0.19, 0.50)
+static var COLOR_TILE_ALT: Color:
+	get: return MenuStyle.COLOR_TILE_ALT
+static var COLOR_TILE_ALT_HOVER: Color:
+	get: return MenuStyle.COLOR_TILE_ALT_HOVER
 
 # ── Config (set before the node enters the tree, or any time) ──────────────────
 ## Show the pointer-first filter box on the home page.
@@ -63,6 +71,10 @@ var allow_hiding: bool = false
 ## Same two grids as allow_hiding; the Cores browser reads by core name and
 ## would be unusable without its labels.
 var allow_compact: bool = false
+## Group the tiles under their makers (SystemMakers), each heading folding its
+## grid shut, with a switch beside Compact to go back to one run. A search
+## always answers in one run: what matched is the point, not where it files.
+var allow_grouping: bool = false
 
 ## Edge of the square the console art is fitted into, inside a tile.
 const ICON_PX := 60.0
@@ -115,6 +127,14 @@ var _refreshing: bool = false
 var _hide_btn: Button = null
 var _show_hidden_btn: Button = null
 var _compact_btn: Button = null
+var _group_btn: Button = null
+## Every grid holding tiles right now: one in a flat layout, one a maker in a
+## grouped one. `_tiles_grid` is always the first of them.
+var _grids: Array[GridContainer] = []
+## Holds the grids, and the maker headings between them.
+var _tiles_box: VBoxContainer = null
+## What the layout on screen was built for: [grouped, collapsed makers].
+var _layout_key: Array = []
 
 # ── Nodes ──────────────────────────────────────────────────────────────────────
 var _home_page:    VBoxContainer   = null
@@ -130,7 +150,7 @@ var _detail_title: Label           = null
 ## The nested page's back step, and the system title to restore when it ends.
 var _subpage_back: Callable = Callable()
 var _detail_home_title := ""
-var _detail_toolbar: HBoxContainer = null
+var _detail_toolbar: HFlowContainer = null
 
 
 func _ready() -> void:
@@ -158,7 +178,7 @@ func set_detail_populator(cb: Callable) -> void:
 ## Open a system's detail page and (re)run the populator for it.
 ## Pinned row above the detail scroll area, for search and filters. Cleared on
 ## every open_system; add children from the detail populator.
-func detail_toolbar() -> HBoxContainer:
+func detail_toolbar() -> HFlowContainer:
 	_ensure_built()
 	return _detail_toolbar
 
@@ -419,6 +439,23 @@ func _ensure_built() -> void:
 			)
 			filter_row.add_child(_compact_btn)
 
+		if allow_grouping:
+			_group_btn = Button.new()
+			_group_btn.toggle_mode = true
+			_group_btn.text = "By Maker"
+			_group_btn.tooltip_text = "Group systems under who made them"
+			_group_btn.custom_minimum_size = Vector2(150, 52)
+			_group_btn.add_theme_font_size_override("font_size", 18)
+			_group_btn.set_pressed_no_signal(AppPrefs.group_by_maker)
+			_group_btn.toggled.connect(func(on: bool) -> void:
+				AppPrefs.group_by_maker = on
+				AppPrefs.save_prefs()
+				print("[Menu] system grids grouped by maker: ", on)
+				_rebuild_tiles()
+				grid_prefs_changed.emit()
+			)
+			filter_row.add_child(_group_btn)
+
 	_home_toolbar = HBoxContainer.new()
 	_home_toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_home_toolbar.add_theme_constant_override("separation", 8)
@@ -438,12 +475,13 @@ func _ensure_built() -> void:
 	# minimum width and leaves whatever is left over as a gutter down the right
 	# edge; a grid whose children EXPAND_FILL shares each row out evenly, so
 	# widening the panel stretches the tiles until another whole one fits.
-	_tiles_grid = GridContainer.new()
-	_tiles_grid.columns = 1
-	_tiles_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tiles_grid.add_theme_constant_override("h_separation", 10)
-	_tiles_grid.add_theme_constant_override("v_separation", 10)
-	_home_scroll.add_child(_tiles_grid)
+	_tiles_box = VBoxContainer.new()
+	_tiles_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tiles_box.add_theme_constant_override("separation", 10)
+	_home_scroll.add_child(_tiles_box)
+	_tiles_grid = _new_grid()
+	_tiles_box.add_child(_tiles_grid)
+	_grids = [_tiles_grid]
 
 	_home_empty = Label.new()
 	_home_empty.text = empty_text
@@ -495,9 +533,13 @@ func _ensure_built() -> void:
 
 	# Sits outside the scroll area, so search and filters stay put while the
 	# list scrolls under them. Filled by the host's detail populator.
-	_detail_toolbar = HBoxContainer.new()
+	# A flow: a system's page puts a search box, two filters and four buttons
+	# here, and the panel can be dragged narrower than those side by side. A row
+	# pushed the whole page wider than the panel, the list under it included.
+	_detail_toolbar = HFlowContainer.new()
 	_detail_toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_detail_toolbar.add_theme_constant_override("separation", 8)
+	_detail_toolbar.add_theme_constant_override("h_separation", 8)
+	_detail_toolbar.add_theme_constant_override("v_separation", 8)
 	_detail_toolbar.visible = false
 	_detail_page.add_child(_detail_toolbar)
 
@@ -538,8 +580,9 @@ func _update_tile_columns() -> void:
 	var min_w := COMPACT_TILE_PX if _compact() else tile_min_size.x
 	var per := maxf(min_w, 1.0) + sep
 	var n := maxi(1, int(floor((avail + sep) / per)))
-	if _tiles_grid.columns != n:
-		_tiles_grid.columns = n
+	for grid: GridContainer in _grids:
+		if grid.columns != n:
+			grid.columns = n
 
 	# A square tile cannot ask for its own height: the width is whatever the row
 	# shares out, which is known only here. Setting the HEIGHT is safe where
@@ -547,9 +590,8 @@ func _update_tile_columns() -> void:
 	# count was measured from.
 	if _compact():
 		var w := (avail - sep * (n - 1)) / float(n)
-		for c in _tiles_grid.get_children():
-			var tile := c as Control
-			if tile != null:
+		for tile: Control in _tile_nodes:
+			if is_instance_valid(tile):
 				tile.custom_minimum_size.y = maxf(w, COMPACT_TILE_PX)
 
 
@@ -567,34 +609,141 @@ func _rebuild_tiles() -> void:
 	_sync_hidden_toggle(hidden_count)
 	_home_empty.visible = shown.is_empty()
 	_home_scroll.visible = not shown.is_empty()
+	if _group_btn != null:
+		_group_btn.set_pressed_no_signal(AppPrefs.group_by_maker)
+	var grouped := _grouped()
+	if grouped:
+		shown = _by_maker(shown)
+	var layout: Array = [grouped,
+		AppPrefs.collapsed_makers.duplicate() if grouped else PackedStringArray()]
 	var built: Array = []
 	for s: Dictionary in shown:
 		built.append(_tile_signature(s))
-	if _same_systems(built):
+	if layout == _layout_key and _same_systems(built):
 		# The same systems in the same order: replace only the tiles that differ,
 		# each in its own place.
 		for i in built.size():
 			if built[i] == _tile_built[i]:
 				continue
 			var old := _tile_nodes[i]
+			var grid := old.get_parent()
 			var tile := _make_tile(shown[i])
-			_tiles_grid.add_child(tile)
-			_tiles_grid.move_child(tile, old.get_index())
-			_tiles_grid.remove_child(old)
+			grid.add_child(tile)
+			grid.move_child(tile, old.get_index())
+			grid.remove_child(old)
 			old.queue_free()
 			_tile_nodes[i] = tile
 	else:
-		for c in _tiles_grid.get_children():
-			c.queue_free()
-		_tile_nodes.clear()
-		for s: Dictionary in shown:
-			var tile := _make_tile(s)
-			_tiles_grid.add_child(tile)
-			_tile_nodes.append(tile)
+		_lay_out(shown, grouped)
+	_layout_key = layout
 	_tile_built = built
 	_update_tile_columns()
 	if _filter_edit and not _filter_edit.text.is_empty():
 		_on_filter_changed(_filter_edit.text)
+
+
+## True when the tiles are to stand under maker headings: the host allows it,
+## the player has it on, and nobody is searching.
+func _grouped() -> bool:
+	if not allow_grouping or not AppPrefs.group_by_maker:
+		return false
+	return _filter_edit == null or _filter_edit.text.strip_edges().is_empty()
+
+
+## `systems` in maker order (SystemMakers.order), each maker's in the order given.
+func _by_maker(systems: Array) -> Array:
+	var buckets := {}
+	for s: Dictionary in systems:
+		var maker := SystemMakers.maker_of(str(s.get("systemid", "")))
+		if not buckets.has(maker):
+			buckets[maker] = []
+		(buckets[maker] as Array).append(s)
+	var out: Array = []
+	for maker: String in SystemMakers.order():
+		out.append_array(buckets.get(maker, []))
+	return out
+
+
+func _new_grid() -> GridContainer:
+	# A GridContainer, not an HFlowContainer. A flow packs its children at their
+	# minimum width and leaves whatever is left over as a gutter down the right
+	# edge; a grid whose children EXPAND_FILL shares each row out evenly, so
+	# widening the panel stretches the tiles until another whole one fits.
+	var grid := GridContainer.new()
+	grid.columns = _tiles_grid.columns if _tiles_grid != null else 1
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	return grid
+
+
+## Build every tile again: one grid, or a heading and a grid a maker. `shown`
+## is already in the order it is drawn in.
+func _lay_out(shown: Array, grouped: bool) -> void:
+	var columns := _tiles_grid.columns if _tiles_grid != null else 1
+	for c in _tiles_box.get_children():
+		_tiles_box.remove_child(c)
+		c.queue_free()
+	_tile_nodes.clear()
+	_grids.clear()
+	_tiles_grid = null
+	var counts := {}
+	if grouped:
+		for s: Dictionary in shown:
+			var m := SystemMakers.maker_of(str(s.get("systemid", "")))
+			counts[m] = int(counts.get(m, 0)) + 1
+	var grid: GridContainer = null
+	var maker := ""
+	for s: Dictionary in shown:
+		var its := SystemMakers.maker_of(str(s.get("systemid", ""))) if grouped else ""
+		if grid == null or its != maker:
+			maker = its
+			grid = _new_grid()
+			grid.columns = columns
+			if grouped:
+				_tiles_box.add_child(_maker_heading(maker, int(counts[maker])))
+				grid.visible = maker not in AppPrefs.collapsed_makers
+			_tiles_box.add_child(grid)
+			_grids.append(grid)
+		var tile := _make_tile(s)
+		grid.add_child(tile)
+		_tile_nodes.append(tile)
+	if _grids.is_empty():
+		grid = _new_grid()
+		grid.columns = columns
+		_tiles_box.add_child(grid)
+		_grids.append(grid)
+	_tiles_grid = _grids[0]
+
+
+## A maker's heading: its name, how many systems stand under it, and a chevron.
+## Pressing it folds that maker's grid shut, and the menu remembers.
+func _maker_heading(maker: String, count: int) -> Button:
+	var open := maker not in AppPrefs.collapsed_makers
+	var btn := Button.new()
+	btn.theme_type_variation = &"QuietButton"
+	btn.add_theme_font_override("font", MenuIcons.symbols())
+	btn.text = "%s  %s   %d" % [String.chr(MenuIcons.EXPAND if open else MenuIcons.FOLDED),
+		SystemMakers.label_of(maker), count]
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.custom_minimum_size = Vector2(0, 44)
+	btn.add_theme_font_size_override("font_size", MenuTheme.metric(&"header_font"))
+	btn.add_theme_color_override("font_color", COLOR_LICENSE)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.pressed.connect(func() -> void:
+		var shut := AppPrefs.collapsed_makers
+		var at := shut.find(maker)
+		if at >= 0:
+			shut.remove_at(at)
+		else:
+			shut.append(maker)
+		AppPrefs.collapsed_makers = shut
+		AppPrefs.save_prefs()
+		print("[Menu] maker '%s' %s" % [maker, "opened" if at >= 0 else "folded"])
+		_rebuild_tiles()
+		grid_prefs_changed.emit()
+	)
+	return btn
 
 
 ## Everything a tile is drawn from. Two tiles with equal signatures look the same.
@@ -874,7 +1023,11 @@ static func _compact_count(n: int) -> String:
 
 func _on_filter_changed(text: String) -> void:
 	var needle := text.strip_edges().to_lower()
-	for tile: Node in _tiles_grid.get_children():
+	# A search answers in one run, and clearing it brings the headings back.
+	if not _layout_key.is_empty() and bool(_layout_key[0]) != _grouped():
+		_rebuild_tiles()
+		return
+	for tile: Node in _tile_nodes:
 		if tile is Button:
 			var hay: String = tile.get_meta("filter_name", "")
 			var aliases: PackedStringArray = tile.get_meta("filter_aliases", PackedStringArray())

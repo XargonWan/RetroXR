@@ -118,6 +118,8 @@ func _on_scrape_media_downloaded(rom_path: String, systemid: String, media_type:
 		return
 	if _view.scraped_art != null:
 		_view.scraped_art.forget(systemid, rom_path)
+		_view._thumbs.forget(rom_path)
+		_view._game_tiles_forget(rom_path)
 	_view._romm_meta_cache.erase(rom_path)
 	_view._on_scrape_row_changed(rom_path, systemid)
 
@@ -143,7 +145,7 @@ func _show_scrape_popup(rom_path: String, systemid: String, result: Dictionary) 
 
 	_popup = PanelContainer.new()
 	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.1, 0.1, 0.2, 0.98)
+	bg.bg_color = Color(MenuTheme.color(&"page"), 0.98)
 	for k in ["corner_radius_top_left","corner_radius_top_right",
 			  "corner_radius_bottom_left","corner_radius_bottom_right"]:
 		bg.set(k, 8)
@@ -340,6 +342,8 @@ func _on_accepted_media_downloaded(mtype: String, _path: String, systemid: Strin
 	# Drop what cached a miss for this ROM before the art existed.
 	if _view.scraped_art != null:
 		_view.scraped_art.forget(systemid, scraped_rom)
+		_view._thumbs.forget(scraped_rom)
+		_view._game_tiles_forget(scraped_rom)
 	_view._romm_meta_cache.erase(scraped_rom)
 	# ...then repaint the rows on screen, and nothing else.
 	#

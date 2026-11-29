@@ -22,6 +22,11 @@ func _ready() -> void:
 	get_tree().create_timer(90.0).timeout.connect(func() -> void:
 		print("[extension] TIMEOUT")
 		get_tree().quit(1))
+	# The menu case SAVES the prefs (MAKE DEFAULT), and a save writes every pref
+	# as it stands in memory: with the simulation forced on below, that left
+	# "Enable Power Simulation" on in the player's own file after every run.
+	# The file is put back byte for byte.
+	var prefs_file: Variant = _snapshot_file(AppPrefs.PREFS_PATH)
 	var region_before := AppPrefs.mains_region
 	var sim_before := AppPrefs.power_simulation
 	var default_before := AppPrefs.spawn_default(KEY)
@@ -44,6 +49,7 @@ func _ready() -> void:
 	AppPrefs.set_spawn_default(KEY, default_before)
 	AppPrefs.mains_region = region_before
 	AppPrefs.power_simulation = sim_before
+	_restore_file(AppPrefs.PREFS_PATH, prefs_file)
 	_finish()
 
 
@@ -214,9 +220,11 @@ func _test_token() -> void:
 
 
 func _row(view: SpawnMenuSpawnView) -> Button:
-	for c in view._power_vbox.get_children():
+	# A row in the list, or a tile in a flow under it (its name is then a label).
+	for c: Node in view._power_vbox.find_children("*", "Button", true, false):
 		var btn := c as Button
-		if btn != null and btn.text.contains("Extension Cable"):
+		var name_lbl := btn.get_node_or_null("TileName") as Label
+		if btn.text.contains("Extension Cable") 				or (name_lbl != null and name_lbl.text.contains("Extension Cable")):
 			return btn
 	return null
 

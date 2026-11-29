@@ -72,6 +72,13 @@ func _run() -> void:
 		["case/a held case's lid still gives way, and held by the lid its base does", _case_world_held],
 		["case/a grip anywhere over the booklet takes the manual; at a shut case, the case", _case_manual_reach],
 		["case/a seated manual turns no page and the lid's handle is quiet over it", _case_manual_quiet],
+		["case/a fingertip on the booklet presses the lid", _case_manual_press],
+		["case/a disc put on at an angle is at that angle at once", _case_disc_spin_at_once],
+		["case/a fingertip pushes the back half of a case nothing holds", _case_base_push],
+		["case/a lid that falls onto something rests on it", _case_lid_rests],
+		["case/a music CD and a DVD come in their own cases", _media_cases],
+		["case/every case can be had empty", _empty_cases],
+		["case/a media case's paper is the player's pictures", _media_case_art],
 		["case/let go a little way into a tabletop, a case is lifted onto it", _case_lift_out],
 		["model/a clear disc tray is drawn as a molded part", _clear_trays],
 		["model/a jewel scan's wide spine strip is laid on the spine", _scan_spine_fit],
@@ -658,6 +665,381 @@ func _case_disc_spin() -> void:
 	_ok(c.disc_zone(0).transform.is_equal_approx(Transform3D.IDENTITY), "taken off: the seat is square again")
 
 
+## A disc a hand puts on turned is at that turn the moment its seat takes it. Its grab driver first put it on the
+## seat as the seat stood (square), the case then turned the seat, and the driver followed a tick later: the frame
+## drawn between showed the disc square (the owner, 2026-11-25).
+func _case_disc_spin_at_once() -> void:
+	var x := 760.0
+	for fam: Array in [["jewel", "single"], ["keep", "ps2"], ["jewel", "fatbox4"]]:
+		x += 3.0
+		var c := _new_case(fam[0], fam[1])
+		await get_tree().physics_frame
+		c.global_position = Vector3(x, 1.0, 0.0)
+		c.set_physics_process(false)
+		for i in c.sim.top() + 1:
+			c.sim.set_angle_deg(i, 170.0)
+		c._apply_angles()
+		var disc := DISC_SCENE.instantiate() as RetroDisc
+		disc.systemid = "psx"
+		add_child(disc)
+		_spawned.append(disc)
+		await get_tree().physics_frame
+		var zone := c.disc_zone(0)
+		var seat := zone.get_parent() as Node3D
+		var square := c._seat_square[0]
+		# As a hand lets it go: 70 degrees round from upright, tipped 20 degrees, a centimeter off the hub.
+		var held := (seat.global_basis.orthonormalized() * Basis(Vector3.UP, square + deg_to_rad(70.0))
+			* Basis(Vector3.RIGHT, deg_to_rad(20.0))).orthonormalized()
+		disc.global_transform = Transform3D(held, seat.global_transform * Vector3(0.004, 0.01, 0.0))
+		disc._release_basis = held
+		disc._release_msec = Time.get_ticks_msec()
+		zone.pick_up_object(disc)
+		var want := wrapf(rad_to_deg(square) + 70.0, -180.0, 180.0)
+		var turn := rad_to_deg(RetroDisc.spin_of(seat.global_basis, disc.global_basis))
+		_ok(absf(wrapf(turn - want, -180.0, 180.0)) < 1.0, "%s/%s: the moment its seat takes it, the disc is at the turn it was put on at" % fam,
+			"%.1f, want %.1f" % [turn, want])
+		_ok(disc.global_position.distance_to(zone.global_position) < 0.001
+			and disc.global_basis.y.normalized().dot(zone.global_basis.y.normalized()) > 0.999,
+			"%s/%s: and flat on its hub" % fam, str(disc.global_position.distance_to(zone.global_position)))
+		for _i in 3:
+			await get_tree().physics_frame
+		turn = rad_to_deg(RetroDisc.spin_of(seat.global_basis, disc.global_basis))
+		_ok(absf(wrapf(turn - want, -180.0, 180.0)) < 1.0, "%s/%s: and it stays there" % fam, "%.1f" % turn)
+
+
+## The back half of a case nothing holds is pushed by a fingertip as the front is: the back turns about the hinge
+## and the front stays where it is in the world (the owner, 2026-11-25). Held by its back, or in a seat, it is not.
+func _case_base_push() -> void:
+	var x := 800.0
+	for fam: Array in [["jewel", "single"], ["keep", "ps2"]]:
+		x += 3.0
+		var c := _new_case(fam[0], fam[1])                   # frozen, on its bottom edge: gravity along the hinge
+		await get_tree().physics_frame
+		c.global_position = Vector3(x, 1.0, 0.0)
+		var top := c.sim.top()
+		c.sim.set_angle_deg(top, 100.0)
+		c._apply_angles()
+		for _i in 3:
+			await get_tree().physics_frame
+		var base := c._base_hinge
+		var panel := base.get_node("PokePanel") as CollisionShape3D
+		var half := (panel.shape as BoxShape3D).size * 0.5
+		var lid_was := c.global_transform * c._lid_swing()
+		var body_was := c.global_transform
+		var was := c.lid_deg()
+		for _i in 2:
+			await get_tree().process_frame
+		var hand := _tracked_hand()
+		var ctrl := hand["ctrl"] as XRController3D
+		base._controllers.append(ctrl)
+		var away := c.global_position + Vector3(0.0, 3.0, 0.0)
+		# A finger comes at the back's outside and presses 3 cm on.
+		var press := func() -> void:
+			var out := panel.global_basis.y.normalized()
+			var start := panel.global_position + out * (half.y + 0.03)
+			for k in 31:
+				await get_tree().process_frame
+				_point_hand(hand, start - out * (k * 0.002), -out)
+			for _i in 3:
+				await get_tree().physics_frame
+		await press.call()
+		_ok(c._base_push and c.freeze, "%s: a finger on its back, the back is what turns" % fam[0])
+		_ok(was - c.lid_deg() > 5.0, "%s: pressed from outside, the back turns in toward the lid" % fam[0],
+			"it turned %.1f degrees" % (was - c.lid_deg()))
+		var lid_now := c.global_transform * c._lid_swing()
+		_ok(lid_now.origin.distance_to(lid_was.origin) < 0.0005
+			and rad_to_deg(lid_now.basis.x.normalized().angle_to(lid_was.basis.x.normalized())) < 0.3
+			and rad_to_deg(lid_now.basis.z.normalized().angle_to(lid_was.basis.z.normalized())) < 0.3,
+			"%s: and the lid has stayed where it was" % fam[0], str(lid_now.origin.distance_to(lid_was.origin)))
+		_ok(rad_to_deg(c.global_basis.x.normalized().angle_to(body_was.basis.x.normalized())) > 4.0,
+			"%s: it is the back that has moved" % fam[0])
+		# The finger gone and the back at rest, the case is as it was (frozen, here).
+		_point_hand(hand, away, Vector3.DOWN)
+		for _i in 400:
+			if not c._base_push:
+				break
+			await get_tree().physics_frame
+		_ok(not c._base_push and c.freeze and not c.sim.base_swings, "%s: the finger gone, it comes to rest and is itself again" % fam[0])
+		lid_now = c.global_transform * c._lid_swing()
+		_ok(lid_now.origin.distance_to(lid_was.origin) < 0.0005, "%s: the lid where it was throughout" % fam[0])
+		# Something in the back's way stops it: the frozen body is not turned into a table.
+		c._base_push = true
+		c._base_anchor = c.global_transform * c._lid_swing()
+		var from := c.lid_deg()
+		_ok(absf(c._base_clear_toward(from, 20.0) - 20.0) < 0.05, "%s: nothing in its way, the back may turn all the way asked" % fam[0])
+		c._base_push = false
+		var in_the_way := c._base_anchor * c._swing_at(45.0).affine_inverse() * c._base_box.get_center()
+		_block(c, in_the_way, Vector3(0.03, 0.03, 0.03))
+		for _i in 2:
+			await get_tree().physics_frame
+		c._base_push = true                                  # (a tick with nothing pushing ends the push: set again)
+		var stop := c._base_clear_toward(from, 20.0)
+		_ok(stop > 45.0 and stop <= from, "%s: a block where the back would be at 45 degrees stops it short" % fam[0],
+			"from %.1f it stopped at %.1f" % [from, stop])
+		c._base_push = false
+		# A case that was loose is loose again afterwards, and a grip ends the push.
+		c.freeze = false
+		c.gravity_scale = 0.0
+		c.sim.set_angle_deg(top, 120.0)
+		c._apply_angles()
+		for _i in 3:
+			await get_tree().physics_frame
+		await press.call()
+		_ok(c._base_push and c.freeze, "%s: a loose case is held still by its lid while its back is pushed" % fam[0])
+		var holder := _stand_in_hand(c.global_transform)
+		c.pick_up(holder)
+		_ok(not c._base_push and not base.is_held() and not base._can_engage(),
+			"%s: taken by its back, the push ends and the back is the hand's" % fam[0])
+		c.let_go(holder, Vector3.ZERO, Vector3.ZERO)
+		for _i in 3:
+			await get_tree().physics_frame
+		_ok(not c.freeze, "%s: let go, it is a loose body again" % fam[0])
+		c.freeze = true
+		base._controllers.erase(ctrl)
+		base.drop_hold()
+		_drop_hand(hand)
+
+
+## A lid that falls onto something comes to rest on it and lies still until the thing has gone. It fell into
+## the thing and was pushed out again every tick: a degree of chatter for as long as a case lay on its lid.
+func _case_lid_rests() -> void:
+	var c := _new_case("jewel", "single")
+	await get_tree().physics_frame
+	_on_its_back(c, 840.0)
+	var top := c.sim.top()
+	c.sim.set_angle_deg(top, 60.0)
+	c._apply_angles()
+	var block := _block(c, c.global_transform * c._swing_at(30.0) * c._lid_box.get_center(), Vector3(0.02, 0.02, 0.02))
+	for _i in 150:
+		await get_tree().physics_frame
+	var rest := c.lid_deg()
+	_ok(rest < 58.0 and rest > 30.0 and c.sim.has_world_stop(), "a lid that falls onto something comes to rest on it", "%.2f" % rest)
+	_ok(not c._lid_blocked(rest), "on the thing, not in it")
+	var lo := INF
+	var hi := -INF
+	for _i in 60:
+		await get_tree().physics_frame
+		lo = minf(lo, c.lid_deg())
+		hi = maxf(hi, c.lid_deg())
+	_ok(hi - lo < 0.01, "and lies still there", "it moved %.3f degrees" % (hi - lo))
+	block.global_position += Vector3(0.0, 0.0, 5.0)
+	for _i in 150:
+		await get_tree().physics_frame
+	_ok(not c.sim.has_world_stop() and c.lid_deg() < rest - 5.0, "the thing taken away, the lid falls on", "%.2f" % c.lid_deg())
+	# A hand on the lid is not held by the world's stop.
+	c.sim.push_to_deg(top, 60.0)
+	c.sim.world_lo = deg_to_rad(60.0)
+	c.sim.set_held(top, true)
+	c._lid_gives_way()
+	_ok(not c.sim.has_world_stop(), "a lid in a hand is stopped by nothing of the world's")
+	c.sim.set_held(top, false)
+
+
+## A music CD's case is the plain jewel case and a DVD's the plain keep case, the disc of its kind on the hub; any
+## 12 cm disc goes on any case's hub; a save keeps which album or DVD the case is for.
+func _media_cases() -> void:
+	var x := 880.0
+	var made: Dictionary = {}
+	for row: Array in [["cd", "jewel", "single", "C:/nowhere/music/Some Album"], ["dvd", "keep", "single", "C:/nowhere/dvd/Some Film.iso"]]:
+		x += 3.0
+		var c := CASE_SCENE.instantiate() as RetroGameCase
+		c.media_kind = row[0]
+		c.media_path = row[3]
+		c.game_label = "Some Title"
+		c.freeze = true
+		add_child(c)
+		_spawned.append(c)
+		await get_tree().physics_frame
+		c.global_position = Vector3(x, 1.0, 0.0)
+		c.set_physics_process(false)
+		made[row[0]] = c
+		_ok(c.case_family == row[1] and c.case_variant == row[2], "%s: its case is the plain %s" % [row[0], row[1]],
+			"%s/%s" % [c.case_family, c.case_variant])
+		_ok(c.manual_path().is_empty() and c._content_steps(PackedStringArray([row[3]])).size() == 1,
+			"%s: it holds its disc and no manual" % row[0])
+		c.spawn_contents(PackedStringArray([row[3]]))
+		var disc := c.disc_zone(0).picked_up_object
+		if row[0] == "cd":
+			_ok(disc is AudioDisc and (disc as AudioDisc).album_path == row[3] and (disc as AudioDisc).album_label == "Some Title",
+				"cd: an audio CD of the album is on its hub", str(disc))
+		else:
+			_ok(disc is DVDDisc and (disc as DVDDisc).dvd_path == row[3] and (disc as DVDDisc).dvd_label == "Some Title",
+				"dvd: the DVD is on its hub", str(disc))
+		_spawned.append(disc)
+		# Popped by the hub's button as a game's disc is.
+		c.sim.set_angle_deg(c.sim.top(), 170.0)
+		c._apply_angles()
+		_ok(c.pop_disc(0) and c.is_popped(0), "%s: the hub's button pops it" % row[0])
+		# A save keeps what the case is for.
+		var sp := ScenePersistence.new("game_case_tests")
+		var rec := sp._game_case_fields(c, {})
+		_ok(rec.get("media_kind") == row[0] and rec.get("media_path") == row[3], "%s: a save keeps what it is the case of" % row[0], str(rec))
+		var back := sp._load_game_case(rec) as RetroGameCase
+		_ok(back.media_kind == row[0] and back.media_path == row[3] and back.game_label == "Some Title",
+			"%s: and it comes back as that" % row[0])
+		back.free()
+	# Any 12 cm disc on any case's hub: a game's disc in the CD's case, the audio CD in a game's.
+	var cd_case := made["cd"] as RetroGameCase
+	cd_case.disc_zone(0).drop_object()
+	var game_disc := DISC_SCENE.instantiate() as RetroDisc
+	game_disc.systemid = "psx"
+	add_child(game_disc)
+	_spawned.append(game_disc)
+	var audio := RetroGameCase.AUDIO_DISC_SCENE.instantiate() as AudioDisc
+	add_child(audio)
+	_spawned.append(audio)
+	var umd := RetroGameCase.UMD_SCENE.instantiate() as RetroCartridge
+	add_child(umd)
+	_spawned.append(umd)
+	_ok(game_disc.is_in_group(RetroGameCase.DISC_GROUP) and audio.is_in_group(RetroGameCase.DISC_GROUP)
+		and (made["dvd"] as RetroGameCase).disc_zone(0).picked_up_object.is_in_group(RetroGameCase.DISC_GROUP),
+		"a game's disc, a music CD and a DVD are all discs a case's hub asks for")
+	_ok(cd_case._accepts_disc(game_disc, 0) and cd_case._accepts_disc(audio, 0), "a CD's case takes a game's disc as it takes a CD")
+	_ok(not cd_case._accepts_disc(umd, 0), "and no UMD")
+	var game_case := _new_case("jewel", "single")
+	await get_tree().physics_frame
+	game_case.global_position = Vector3(x + 3.0, 1.0, 0.0)
+	game_case.set_physics_process(false)
+	game_case.sim.set_angle_deg(game_case.sim.top(), 170.0)
+	game_case._apply_angles()
+	_ok(game_case._accepts_disc(audio, 0) and game_case.disc_zone(0).snap_require == RetroGameCase.DISC_GROUP,
+		"a game's case takes a music CD")
+	game_case.disc_zone(0).pick_up_object(audio)
+	_ok(game_case.disc_zone(0).picked_up_object == audio and game_case.pop_disc(0), "seated there, it pops off the hub like any disc")
+
+
+## Every case there is can be had by itself (SPAWN > Objects, with the option on): of no game, album or DVD, it is
+## built as the variant asked for, asks nothing of a scraper, holds no manual, and takes a disc.
+func _empty_cases() -> void:
+	var x := 920.0
+	RetroGameCase.pending_art.clear()
+	for row: Array in SpawnCatalog.case_rows():
+		var parsed := SpawnCatalog.parse_token(str(row[1]))
+		x += 1.0
+		var c := CASE_SCENE.instantiate() as RetroGameCase
+		c.case_family = str(parsed["family"])
+		c.case_variant = str(parsed["case_variant"])
+		c.freeze = true
+		add_child(c)
+		_spawned.append(c)
+		c.global_position = Vector3(x, 1.0, 0.0)
+		c.set_physics_process(false)
+		_ok(c.model != null and c.model.variant == str(parsed["case_variant"]) and c.model.family == str(parsed["family"])
+			and c.manual_path().is_empty() and c.discs().is_empty(),
+			"%s: built as asked, with nothing in it" % row[0], "%s/%s" % [c.case_family, c.case_variant])
+	for _i in 3:
+		await get_tree().process_frame
+	_ok(RetroGameCase.pending_art.is_empty(), "an empty case asks for nobody's art")
+	var sp := ScenePersistence.new("game_case_tests")
+	var c2 := _spawned[_spawned.size() - 1] as RetroGameCase
+	var back := sp._load_game_case(sp._game_case_fields(c2, {})) as RetroGameCase
+	_ok(back.case_family == c2.case_family and back.case_variant == c2.case_variant and back.rom_path.is_empty(),
+		"a save keeps which case an empty one is")
+	back.free()
+
+
+## A media case's paper: found beside the album or the DVD by name, the whole sleeve in one picture or its panels,
+## a CD's whole tray card cut into back and spine, and RetroXR's own paper for whatever is missing.
+func _media_case_art() -> void:
+	var root := OS.get_user_data_dir().path_join("__media_case_selftest")
+	var album := root.path_join("Some Album")
+	DirAccess.make_dir_recursive_absolute(album)
+	var film := root.path_join("Some Film.iso")
+	var files: Array[String] = []
+	var put := func(path: String, w: int, h: int, c: Color) -> void:
+		_flat(w, h, c).save_png(path)
+		files.append(path)
+	var empty := FileAccess.open(film, FileAccess.WRITE)
+	empty.close()
+	files.append(film)
+	_eq(MediaCaseArt.paths(album), {"front": "", "back": "", "spine": ""}, "an album with no pictures has none")
+	_eq(MediaCaseArt.paths(""), {"front": "", "back": "", "spine": ""}, "nor has nothing")
+	# With no pictures at all the sheet is RetroXR's own paper, at the layout's size.
+	var plain := await MediaCaseArt.decode(self, "cd", album, "Some Album", "jewel", "single")
+	var want := GameCaseModel.panel_widths(MediaCaseArt.SHEET_H,
+		Vector2i(roundi(MediaCaseArt.SHEET_H * float(GameCaseModel.jewel_layout("single")["booklet_per_h"])), MediaCaseArt.SHEET_H), "single", "jewel")
+	_ok(plain != null and plain.get_height() == MediaCaseArt.SHEET_H and plain.get_width() == want.x + want.y + want.z and plain.has_mipmaps(),
+		"no pictures: the whole sheet is drawn, back | spine | front", str(plain.get_size()) if plain != null else "none")
+	# An album's own: cover, back and spine in its folder.
+	put.call(album.path_join("Cover.JPG".to_lower().replace(".jpg", ".png")), 300, 300, Color.BLUE)
+	put.call(album.path_join("back.png"), 350, 300, Color.GREEN)
+	put.call(album.path_join("spine.png"), 16, 300, Color.RED)
+	var found := MediaCaseArt.paths(album)
+	_ok(str(found["front"]).get_file() == "cover.png" and str(found["back"]).get_file() == "back.png"
+		and str(found["spine"]).get_file() == "spine.png", "an album's cover, back and spine are found in its folder", str(found))
+	var sheet := await MediaCaseArt.decode(self, "cd", album, "Some Album", "jewel", "single")
+	var w := GameCaseModel.panel_widths(300, Vector2i(300, 300), "single", "jewel")
+	_ok(sheet != null and sheet.get_height() == 300 and sheet.get_width() == w.x + w.y + w.z, "its three pictures are joined at their own height",
+		str(sheet.get_size()) if sheet != null else "none")
+	if sheet != null:
+		sheet.clear_mipmaps()
+		_ok(sheet.get_pixel(w.x / 2, 150).is_equal_approx(Color.GREEN) and sheet.get_pixel(w.x + w.y / 2, 150).is_equal_approx(Color.RED)
+			and sheet.get_pixel(w.x + w.y + w.z / 2, 150).is_equal_approx(Color.BLUE), "the back, the spine and the front each on its own panel")
+	# A whole tray card for a back and no spine picture: the card's left strip is the spine.
+	DirAccess.remove_absolute(album.path_join("spine.png"))
+	var card := _flat(1505, 1180, Color.GREEN)
+	card.fill_rect(Rect2i(0, 0, 65, 1180), Color.RED)
+	card.fill_rect(Rect2i(1440, 0, 65, 1180), Color.RED)
+	card.save_png(album.path_join("back.png"))
+	var cut := await MediaCaseArt.decode(self, "cd", album, "Some Album", "jewel", "single")
+	if cut != null:
+		cut.clear_mipmaps()
+		var h := cut.get_height()
+		var cw := GameCaseModel.panel_widths(h, Vector2i(300, 300), "single", "jewel")
+		_ok(cut.get_pixel(cw.x + cw.y / 2, h / 2).r > 0.8 and cut.get_pixel(cw.x + cw.y / 2, h / 2).g < 0.3
+			and cut.get_pixel(6, h / 2).g > 0.8 and cut.get_pixel(cw.x - 6, h / 2).g > 0.8,
+			"a whole tray card: its spine strip is the spine, and neither strip is on the back")
+	else:
+		_ok(false, "a whole tray card decodes")
+	# A DVD: one wide picture beside the .iso is the whole sleeve; a tall one is its front, with back and spine by name.
+	put.call(root.path_join("Some Film.png"), 600, 400, Color.PURPLE)
+	_eq(str(MediaCaseArt.paths(film)["front"]).get_file(), "Some Film.png", "a DVD's picture is the one named as its .iso")
+	var sleeve := await MediaCaseArt.decode(self, "dvd", film, "Some Film", "keep", "single")
+	_ok(sleeve != null and sleeve.get_size() == Vector2i(600, 400) and sleeve.has_mipmaps(), "a wide one is the whole sleeve, worn as it is",
+		str(sleeve.get_size()) if sleeve != null else "none")
+	put.call(root.path_join("Some Film.png"), 280, 400, Color.PURPLE)
+	put.call(root.path_join("Some Film back.png"), 280, 400, Color.GREEN)
+	put.call(root.path_join("Some Film spine.png"), 30, 400, Color.RED)
+	var parts := MediaCaseArt.paths(film)
+	_ok(str(parts["back"]).get_file() == "Some Film back.png" and str(parts["spine"]).get_file() == "Some Film spine.png",
+		"its back and spine are named after it", str(parts))
+	var joined := await MediaCaseArt.decode(self, "dvd", film, "Some Film", "keep", "single")
+	var kw := GameCaseModel.panel_widths(400, Vector2i(280, 400), "single", "keep")
+	_ok(joined != null and joined.get_size() == Vector2i(kw.x + kw.y + kw.z, 400), "a tall one is its front, joined with them across the sleeve",
+		str(joined.get_size()) if joined != null else "none")
+	# The front alone: the rest is RetroXR's paper.
+	DirAccess.remove_absolute(root.path_join("Some Film back.png"))
+	DirAccess.remove_absolute(root.path_join("Some Film spine.png"))
+	var mixed := await MediaCaseArt.decode(self, "dvd", film, "Some Film", "keep", "single")
+	if mixed != null:
+		mixed.clear_mipmaps()
+		var mw := GameCaseModel.panel_widths(mixed.get_height(), Vector2i(280, 400), "single", "keep")
+		var front_px := mixed.get_pixel(mw.x + mw.y + mw.z / 2, mixed.get_height() / 2)
+		_ok(front_px.is_equal_approx(Color.PURPLE) and not mixed.get_pixel(6, 6).is_equal_approx(Color.PURPLE),
+			"a front alone: it is on the front, the back RetroXR's paper", str(front_px))
+	else:
+		_ok(false, "a front alone decodes")
+	# A case wears what it is given.
+	var c := CASE_SCENE.instantiate() as RetroGameCase
+	c.media_kind = "dvd"
+	c.media_path = film
+	c.game_label = "Some Film"
+	c.freeze = true
+	add_child(c)
+	_spawned.append(c)
+	c.set_physics_process(false)
+	for _i in 60:
+		if _art_size(c) != Vector2i.ZERO:
+			break
+		await get_tree().process_frame
+	_ok(_art_size(c).y > 0, "a DVD's case put in a room loads its own paper", str(_art_size(c)))
+	for path in files:
+		DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute(album.path_join("back.png"))
+	DirAccess.remove_absolute(album)
+	DirAccess.remove_absolute(root)
+
+
 func _case_manual_seat() -> void:
 	for fam: Array in [["jewel", "single"], ["keep", "ps2"]]:
 		var c := _new_case(fam[0], fam[1])
@@ -985,7 +1367,8 @@ func _case_base_handle() -> void:
 		_on_its_back(c, x)
 		c.sim.set_angle_deg(top, 100.0)
 		c._apply_angles()
-		_ok(lid._can_engage() and not base._can_engage(), "%s: in nobody's hand the lid's handle works, the base's does not" % fam[0])
+		_ok(lid._can_engage() and base._can_engage() and not base._tip_in_activation_region(base.global_position),
+			"%s: in nobody's hand a fingertip may push either half, and the trigger takes only the lid" % fam[0])
 		lid._pointer_held = true
 		var holder := _stand_in_hand(c.global_transform * Transform3D(Basis.IDENTITY, c._lid_swing() * c._lid_box.get_center()))
 		c.pick_up(holder)
@@ -1002,7 +1385,8 @@ func _case_base_handle() -> void:
 		base._pointer_held = false
 		c.let_go(holder, Vector3.ZERO, Vector3.ZERO)
 		await get_tree().physics_frame
-		_ok(not c.held_by_lid() and lid._can_engage() and not base._can_engage(), "%s: let go, the lid's handle has it again" % fam[0])
+		_ok(not c.held_by_lid() and lid._can_engage() and base._can_engage() and not base._tip_in_activation_region(base.global_position),
+			"%s: let go, either half is a fingertip's again and the trigger is the lid's" % fam[0])
 		# Over a disc on the base a fingertip is reaching for the disc; at the base's back it presses the base.
 		var disc_on := DISC_SCENE.instantiate() as RetroDisc
 		disc_on.systemid = "psx"
@@ -1277,6 +1661,59 @@ func _case_manual_quiet() -> void:
 		_ok(not book.pages_locked() and book.visible and right._enabled, "%s: taken out, it shows and its pages turn again" % fam[0])
 		_ok(not c._manual_rim.visible, "%s: the rim goes with it" % fam[0])
 		_ok(not lid._quiet(over) and lid._tip_in_activation_region(over), "%s: and the whole lid is the lid's again" % fam[0])
+
+
+## With a manual in, the lid is still pressed from inside: a finger on the booklet presses the lid it lies in.
+## One hovering over the paper pushes nothing (that hand is reaching for the manual), and the trigger over the
+## booklet stays the manual's.
+func _case_manual_press() -> void:
+	var x := 720.0
+	for fam: Array in [["jewel", "single"], ["keep", "ps2"]]:
+		x += 3.0
+		var c := _new_case(fam[0], fam[1])
+		await get_tree().physics_frame
+		c.global_position = Vector3(x, 1.0, 0.0)
+		c.set_physics_process(false)
+		var top := c.sim.top()
+		c.sim.set_angle_deg(top, 100.0)
+		c._apply_angles()
+		await _seat_manual(c)
+		var lid := c.hinge(top)
+		var zone := c._manual_zone
+		var paper := zone.reach_core
+		var face_z := paper.end.z if c._manual_in > 0.0 else paper.position.z
+		var inward := zone.global_basis.z.normalized() * c._manual_in
+		var middle := zone.global_transform * Vector3(paper.get_center().x, paper.get_center().y, face_z)
+		var on_paper := middle + inward * 0.001
+		var hovering := middle + inward * 0.02
+		_ok(lid._quiet(on_paper) and not lid._tip_in_activation_region(on_paper),
+			"%s: on the booklet the trigger is still the manual's" % fam[0])
+		_ok(not lid.push_quiet(on_paper), "%s: a fingertip on the booklet is not turned away" % fam[0])
+		_ok(lid.push_quiet(hovering), "%s: one hovering 2 cm over it pushes nothing" % fam[0])
+		_eq(int(lid._poke_start_at(on_paper, -inward * 0.001, on_paper + inward * PokeTip.HAND_BACK).get("face", 0)),
+			VRHinge.FACE_Y_NEG, "%s: and there a push on the lid's inside begins" % fam[0])
+		# The real loop: a tracked finger comes down on the booklet and presses 2 cm on.
+		for _i in 2:
+			await get_tree().process_frame
+		var hand := _tracked_hand()
+		lid._controllers.append(hand["ctrl"] as XRController3D)
+		var rest := lid.get_rotation_deg()
+		_point_hand(hand, hovering, -inward)
+		for _i in 4:
+			await get_tree().process_frame
+		_ok(lid._poke_ctrl == null and absf(lid.get_rotation_deg() - rest) < 0.1,
+			"%s: the finger held over the booklet moves nothing" % fam[0])
+		for k in 21:
+			await get_tree().process_frame
+			_point_hand(hand, hovering - inward * (k * 0.002), -inward)
+		for _i in 2:
+			await get_tree().process_frame
+		_ok(lid.get_rotation_deg() - rest > 5.0, "%s: pressed on the booklet, the lid turns back with the finger" % fam[0],
+			"it turned %.1f degrees" % (lid.get_rotation_deg() - rest))
+		_ok(c.manual() != null, "%s: and the manual stays in it" % fam[0])
+		lid._controllers.erase(hand["ctrl"])
+		lid.drop_hold()
+		_drop_hand(hand)
 
 
 func _case_lift_out() -> void:

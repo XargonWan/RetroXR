@@ -1,0 +1,907 @@
+## MenuTileStage — the game itself, in a little box set into its tile.
+##
+## A tile's picture is a picture OF a 3D thing, lying flat on the panel. In a
+## headset the panel is a real surface a meter away, and the tile can be a real
+## recess in it: a shallow box let INTO the panel, a few centimeters deep, with
+## the cartridge or the case standing inside at about its true size. Move your
+## head and you see round it and down the box's walls. The one being pointed at
+## comes forward out of its box and turns.
+##
+## The recess is made of two halves that meet at the tile's edge:
+##   - in the menu's 2D picture, the tile's art is replaced by a HOLE: a rect
+##     that writes nothing, alpha included, so the panel is see-through there;
+##   - behind the panel, exactly behind that hole, an open box (five walls) and
+##     the thing inside it.
+## So the tile's own frame clips the thing, the way a window does, and whatever
+## the menu draws over a tile afterwards (a page, a card) covers its box too.
+##
+## That is a handful of small meshes on screen: drawing them is nothing to a
+## Quest. What costs is BUILDING one, and MenuThumbBaker already builds each to
+## take its picture, so it hands the thing over here instead of freeing it
+## (`taker`); for a game whose picture was saved on an earlier run the stage
+## asks for the thing alone. One at a time, at the baker's pace.
+##
+## A tile partly out of the list's window keeps its thing and its box: at rest
+## both stand behind the panel's face, seen only through the tile's hole, which
+## the list clips at its edge, and the panel's backdrop is solid (MenuShell), so
+## nothing behind it shows past the edge. A cut tile is not lifted when pointed at
+## and does not turn to another color, the two that come out of the panel. Until
+## its thing has been built a tile shows its baked picture.
+##
+## Things here are scenery: frozen, in no group, with no collision (the laser
+## passes through them to the tile behind) and their scripts stopped. They are
+## children of the panel, so they move, turn and curve with it for free, and
+## they are placed again only when the list scrolls or resizes.
+class_name MenuTileStage
+extends Node3D
+
+## How deep a tile's box goes into the panel, and how far out of it the thing
+## pointed at comes (its middle, past the panel's face).
+const DEPTH := 0.075
+## A box is dug deeper for a thing that needs it, as far as this: a console
+## lying tipped toward the eye is as deep as it is wide, and held to the
+## shallow box it filled a third of its tile.
+const MAX_DEPTH := 0.20
+## How fast a pointed-at thing turns, in radians a second.
+const SPIN_RATE := 1.4
+const LIFT := 0.03
+## The share of its box a thing may fill, across and in depth.
+const FILL := 0.88
+const FILL_DEPTH := 0.80
+## Things kept built: a screenful and a row either side.
+const KEEP := 30
+## Its own render layer, so the stage's light falls on these and nothing else.
+const LIGHT_LAYER := 1 << 11
+## How a thing is turned to face out of the panel, by kind, before its tilt.
+const FACING := {
+	"cartridge": Vector3.ZERO,
+	"case": Vector3.ZERO,
+	"disc": Vector3(90.0, 0.0, 0.0),
+	# Anything else the menu spawns lies as it would on a table, and most of it
+	# is flat (a console, a pad, a card): tipped toward the eye, so its top is
+	# what is seen and not its front edge.
+	"thing": Vector3(42.0, 0.0, 0.0),
+	# A cable's ends stand up already (MenuThumbBaker.pose_cable).
+	"cable": Vector3(8.0, 0.0, 0.0),
+}
+const TILT := Vector3(-8.0, -20.0, 0.0)
+
+var _host: XRToolsViewport2DIn3D = null
+## What scrolls: a VirtualRowList of game tiles, or a spawn tab's column.
+var _list: Control = null
+## Things are let go when the list is out of sight (a spawn tab that is not the
+## one showing): a console is too much to keep built for a tab nobody is on.
+var drop_when_hidden := false
+var _baker: MenuThumbBaker = null
+## key -> {thing, kind, box}, most recently wanted last.
+var _things: Dictionary = {}
+## tile (Control) -> {key, hole (Control), art (CanvasItem)}.
+var _tiles: Dictionary = {}
+## key -> the box behind its tile's hole.
+var _cubbies: Dictionary = {}
+var _cubby_mesh: ArrayMesh = null
+## One for every stage, made with the menu (prepare_shared): the first box behind a
+## tile set this material, and setting it compiled its shader on this thread, 28 ms
+## of a Quest frame in the middle of a page filling (Perfetto, 2026-11-28).
+static var _cubby_material: StandardMaterial3D = null
+## A probe's switch: every thing is placed as ever but never drawn, to tell its
+## drawing's cost from the rest (DevTools/perf/menu_tiles_probe).
+static var debug_hide_things := false
+
+
+## Make what every stage shares, and its shader, now: when the menu is built, not
+## when the first thing stands in its box.
+static func prepare_shared() -> void:
+	if _cubby_material != null:
+		return
+	var began := Time.get_ticks_usec()
+	_cubby_material = StandardMaterial3D.new()
+	_cubby_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_cubby_material.vertex_color_use_as_albedo = true
+	_cubby_material.cull_mode = BaseMaterial3D.CULL_BACK
+	# Asking for its RID makes its shader (BaseMaterial3D._update_shader).
+	_cubby_material.get_rid()
+	print("[TileStage] the boxes' material made in %.1f ms" % ((Time.get_ticks_usec() - began) / 1000.0))
+var _light: OmniLight3D = null
+## The key being pointed at, how far its lift has got (0..1) and its turn.
+var _hover_key := ""
+var _lifts: Dictionary = {}
+## key -> how far its thing has turned since it was pointed at. Each its own:
+## it was ONE angle for the whole stage, growing for as long as anything was
+## pointed at, so the next thing pointed at swung through all of it on its way
+## up (a chair spinning five times before it settled into a slow turn).
+var _spins: Dictionary = {}
+var _poll := 0.0
+## Anything that covers the list hides every thing: set by the tiles' owner.
+var covered: Callable = Callable()
+
+
+static func enabled() -> bool:
+	return MenuThumbBaker.enabled()
+
+
+static func key_of(rom_path: String, as_case: bool) -> String:
+	return "%s|%s" % [rom_path, as_case]
+
+
+func setup(host: XRToolsViewport2DIn3D, list: Control, baker: MenuThumbBaker) -> void:
+	_host = host
+	_list = list
+	_baker = baker
+	if not _baker.put_off_done.is_connected(place):
+		_baker.put_off_done.connect(place)
+	baker.add_taker(_take)
+	# Not a room prop (PropLighting): the things here are lit by their own light.
+	set_meta(PropLighting.META_SKIP, true)
+	# Placed just before each frame is drawn (_before_draw), never moved by a
+	# physics tick: nothing here is eased between ticks. With it on, every part
+	# of every thing was the interpolation's to keep (SceneTreeFTI), and the
+	# frames after a 20-part console arrived spent 7 ms there on a Quest.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_light = OmniLight3D.new()
+	_light.name = "TileLight"
+	_light.shadow_enabled = false
+	_light.omni_range = 2.2
+	_light.light_energy = 1.3
+	_light.light_cull_mask = LIGHT_LAYER
+	_light.position = Vector3(0.0, 0.25, 0.75)
+	_light.visible = false
+	add_child(_light)
+	var bar := _scroll().get_v_scroll_bar() if _scroll() != null else null
+	if bar != null:
+		bar.value_changed.connect(func(_v: float) -> void:
+			# Nothing is built while the list moves: a thing entering the tree
+			# is a late frame or several, and a scroll is where they are seen.
+			if is_instance_valid(_baker):
+				_baker.note_scroll()
+			place())
+	# A scrolled list lays its tiles out AFTER the scroll bar says it moved
+	# (containers sort at the end of the frame), so things placed when the bar
+	# spoke stood where their tiles had been: a frame behind all the way down a
+	# scroll. Just before each frame is drawn the layout is the one it will be
+	# drawn with; if the list has moved since the last placing, place again.
+	RenderingServer.frame_pre_draw.connect(_before_draw)
+	list.resized.connect(place)
+	# The stage is the PANEL's child, not the menu's: a menu built again in
+	# place (another theme) would leave it standing with nothing behind it.
+	list.tree_exited.connect(func() -> void: _leave_with_list.call_deferred())
+	list.visibility_changed.connect(place)
+	var curve := host.get_node_or_null("CurvedPanel") as CurvedPanel
+	if curve != null:
+		curve.curve_changed.connect(place)
+	print("[TileStage] live 3D on tiles: up to %d things kept" % KEEP)
+
+
+## Where the list stood when things were last placed for a frame.
+var _placed_at := Vector2.INF
+
+
+func _before_draw() -> void:
+	if not is_instance_valid(_list) or _things.is_empty() or not _list.is_visible_in_tree():
+		return
+	var at := _list.get_global_transform().origin
+	var scroll := _scroll()
+	if scroll != null:
+		at -= Vector2(scroll.scroll_horizontal, scroll.scroll_vertical)
+	if at.is_equal_approx(_placed_at):
+		return
+	_placed_at = at
+	place()
+
+
+## Every stage there is, to share one budget of built things between them.
+static var _stages: Array = []
+var _was_hidden := false
+var _hidden_since := 0
+
+
+## The most things kept built across every page of the menu.
+static func keep_in_all() -> int:
+	return 40 if OS.get_name() == "Android" else 90
+
+
+func _enter_tree() -> void:
+	if not _stages.has(self):
+		_stages.append(self)
+
+
+func _exit_tree() -> void:
+	_stages.erase(self)
+
+
+## Over the budget: the pages out of sight let theirs go, longest unseen first.
+static func _trim_others(asking: MenuTileStage) -> void:
+	var total := 0
+	var idle: Array = []
+	for entry: Variant in _stages:
+		var stage := entry as MenuTileStage
+		if not is_instance_valid(stage):
+			continue
+		total += stage._things.size()
+		if stage != asking and stage.drop_when_hidden and stage._was_hidden and not stage._things.is_empty():
+			idle.append(stage)
+	idle.sort_custom(func(a: MenuTileStage, b: MenuTileStage) -> bool: return a._hidden_since < b._hidden_since)
+	while total > keep_in_all() and not idle.is_empty():
+		var stage: MenuTileStage = idle.pop_front()
+		total -= stage._things.size()
+		stage._drop_all()
+
+
+## Free what is held under `key` (the thing and its box) and forget it.
+func _let_go(key: String) -> void:
+	var thing := (_things.get(key, {}) as Dictionary).get("thing") as Node3D
+	if is_instance_valid(thing):
+		thing.queue_free()
+	var cubby := _cubbies.get(key) as Node3D
+	if is_instance_valid(cubby):
+		cubby.queue_free()
+	_cubbies.erase(key)
+	_things.erase(key)
+	_lifts.erase(key)
+	_spins.erase(key)
+	_depths.erase(key)
+
+
+func _drop_all() -> void:
+	print("[TileStage] %d things let go: their list is out of sight and the menu holds too many" % _things.size())
+	for key: String in _things.keys():
+		_let_go(key)
+	_hover_key = ""
+	for tile: Control in _live_tiles():
+		var want: Dictionary = _tiles[tile]
+		(want["art"] as CanvasItem).visible = true
+		(want["hole"] as Control).visible = false
+
+
+func _leave_with_list() -> void:
+	if is_instance_valid(_list) and _list.is_inside_tree():
+		return
+	print("[TileStage] its list is gone: put away")
+	if _baker != null and is_instance_valid(_baker):
+		_baker.remove_taker(_take)
+	queue_free()
+
+
+func _scroll() -> ScrollContainer:
+	var node: Node = _list.get_parent() if is_instance_valid(_list) else null
+	while node != null:
+		if node is ScrollContainer:
+			return node
+		node = node.get_parent()
+	return null
+
+
+## This tile now stands for this game: `hole` is the tile's window into its
+## box (shown while the thing is in it) and `art` the flat picture shown
+## otherwise. An empty rom path clears the tile.
+func assign(tile: Control, hole: Control, art: CanvasItem, systemid: String, rom_path: String,
+		label: String, as_case: bool) -> void:
+	if rom_path.is_empty():
+		_tiles.erase(tile)
+		art.visible = true
+		hole.visible = false
+		return
+	var key := key_of(rom_path, as_case)
+	_tiles[tile] = {"key": key, "hole": hole, "art": art, "rom": rom_path, "systemid": systemid,
+		"label": label, "as_case": as_case}
+	if _things.has(key):
+		# Wanted again: to the young end.
+		var held: Dictionary = _things[key]
+		_things.erase(key)
+		_things[key] = held
+	else:
+		_baker.request_thing(systemid, rom_path, label, as_case)
+	place.call_deferred()
+
+
+## Let go of what this stage holds for `rom_name` (a file name or a path): its art
+## changed (a scrape landed a label), and the cartridge it holds still wears the old
+## one; the next placing asks for it again, built with the new.
+func forget_rom(rom_name: String) -> void:
+	var file := rom_name.get_file()
+	var gone := 0
+	for key: String in _things.keys():
+		if str(key).get_slice("|", 0).get_file() != file:
+			continue
+		_let_go(key)
+		gone += 1
+	if gone > 0:
+		print("[TileStage] %s's art changed: %d held thing(s) let go, made again" % [file, gone])
+		for tile: Control in _tiles:
+			var want: Dictionary = _tiles[tile]
+			if str(want.get("key", "")).get_slice("|", 0).get_file() == file and want.has("rom"):
+				_baker.request_thing(str(want["systemid"]), str(want["rom"]), str(want["label"]), bool(want["as_case"]))
+		place.call_deferred()
+
+
+## The same for a tile that stands for a spawn token (a console, a pad, a
+## cable). Its thing is asked for only once the tile is in view: a tab is every
+## thing it offers, and they are not all built for the few on screen.
+func assign_token(tile: Control, hole: Control, art: CanvasItem, token: String) -> void:
+	if token.is_empty():
+		_tiles.erase(tile)
+		art.visible = true
+		hole.visible = false
+		return
+	_tiles[tile] = {"key": key_of("token:" + token, false), "hole": hole, "art": art, "token": token}
+	place.call_deferred()
+
+
+## How long one thing takes to leave a box as the next comes in, in seconds.
+const TURN_TIME := 0.22
+
+
+## This tile now stands for another token (the same thing in its next color),
+## and says so as a carousel does: what stood in the box goes out through one
+## side as the new one comes in from the other, each small at its wall and full
+## size in the middle, as things on a turntable seen from the front. Neither
+## ever passes a wall: the panel is not quite opaque, and a thing behind it
+## beside its tile showed through as a ghost. `dir` +1 brings the new one in
+## from the right. The old one stays where it is until the new one has been
+## built, so the box is never empty.
+func turn_to(tile: Control, token: String, dir: int) -> void:
+	if not _tiles.has(tile) or token.is_empty():
+		return
+	var want: Dictionary = _tiles[tile]
+	var old_key := str(want["key"])
+	var key := key_of("token:" + token, false)
+	if key == old_key:
+		return
+	# Turned again before the last turn finished: what is leaving now is what
+	# was arriving, if it got here; otherwise what is still standing.
+	if not want.has("leaving") or _things.has(old_key):
+		want["leaving"] = old_key
+	want["key"] = key
+	want["token"] = token
+	want["slide"] = 0.0
+	want["dir"] = 1.0 if dir >= 0 else -1.0
+	if _hover_key == old_key:
+		_hover_key = key
+		_lifts[key] = float(_lifts.get(old_key, 0.0))
+	set_process(true)
+	place.call_deferred()
+
+
+func hover(tile: Control, on: bool) -> void:
+	var key := str((_tiles.get(tile, {}) as Dictionary).get("key", ""))
+	if on:
+		_hover_key = key
+	elif _hover_key == key:
+		_hover_key = ""
+	set_process(true)
+
+
+## The tiles that still exist, the freed ones forgotten first.
+##
+## A page's tiles are freed whenever the page is filled again (a system's own
+## page, each time one is opened), and a freed tile cannot even be NAMED as a
+## Control: `for tile: Control in _tiles` raised on the first one and dropped
+## the rest of whatever was looping, which was place(). Nothing was stood in
+## its box again and every tile stayed a flat picture, from the first time the
+## player went back and opened something else.
+func _live_tiles() -> Array[Control]:
+	var out: Array[Control] = []
+	for entry: Variant in _tiles.keys():
+		if is_instance_valid(entry) and not (entry as Node).is_queued_for_deletion():
+			out.append(entry as Control)
+		else:
+			_tiles.erase(entry)
+	return out
+
+
+## The baker built a thing: take it if a tile still wants it.
+func _take(job: Dictionary, thing: Node3D) -> bool:
+	var key := key_of(str(job["rom_path"]), bool(job["as_case"]))
+	var wanted := false
+	for tile: Control in _live_tiles():
+		wanted = wanted or str((_tiles[tile] as Dictionary)["key"]) == key
+	if not wanted or _things.has(key) or not is_instance_valid(_host):
+		return false
+	# A stage whose list is out of sight would take the thing and let it go in
+	# the same breath (drop_when_hidden). The same thing is on several pages (an
+	# adapter is on its console's page AND the Power tab), the baker offers it
+	# to each stage in turn, and the hidden one came first: taken, dropped,
+	# asked for again by the page that was showing, built again, for ever. That
+	# page never got its thing, and the log filled with the building of it.
+	if drop_when_hidden and _hidden():
+		return false
+	# A copy comes readied off the main thread (MenuThumbBaker.ready_copy): its
+	# parts already on the light layer with no shadow, and its box measured.
+	var readied := thing.has_meta(MenuThumbBaker.META_COPY)
+	var cost := MenuFrameCosts.begin()
+	if not readied:
+		_strip(thing)
+	MenuFrameCosts.end("take strip", cost)
+	thing.visible = false
+	cost = MenuFrameCosts.begin()
+	add_child(thing)
+	MenuFrameCosts.end("take enter", cost)
+	cost = MenuFrameCosts.begin()
+	_things[key] = {"thing": thing, "kind": str(job.get("kind", "cartridge")),
+		"box": thing.get_meta(MenuThumbBaker.META_COPY_BOX) as AABB if readied else MenuThumbBaker.visual_box(thing)}
+	MenuFrameCosts.end("take box", cost)
+	_trim_others(self)
+	var over := _things.size() - KEEP
+	if over > 0:
+		for old: String in _things.keys().slice(0, over):
+			_let_go(old)
+	# Stood in its box on the NEXT frame, not this one: this frame has made it
+	# enter the tree, and on a Quest the frames here have about a millisecond to
+	# spare (menu_tiles_probe, 2026-11-28); placing it and its first draw go to the
+	# frame after.
+	_place_next_frame()
+	return true
+
+
+func _place_next_frame() -> void:
+	if _placing_next:
+		return
+	_placing_next = true
+	await get_tree().process_frame
+	_placing_next = false
+	if is_inside_tree():
+		place()
+
+
+var _placing_next := false
+
+
+## Scenery: nothing can touch it, and the laser goes through it to the tile.
+func _strip(thing: Node3D) -> void:
+	var nodes: Array[Node] = [thing]
+	nodes.append_array(thing.find_children("*", "", true, false))
+	for node: Node in nodes:
+		var solid := node as CollisionObject3D
+		if solid != null:
+			solid.collision_layer = 0
+			solid.collision_mask = 0
+			solid.input_ray_pickable = false
+		# A cord, and whatever hangs on the far end of it. A rope draws itself in
+		# the WORLD's frame, not its thing's (as does anything set top_level), so
+		# on a tile it was a black line from the thing to wherever the rope
+		# thought it was: loose cords drawn right across the menu.
+		var placed := node as Node3D
+		if placed != null and node != thing and (node.is_class("VerletRope") or placed.top_level):
+			placed.visible = false
+		var drawn := node as VisualInstance3D
+		if drawn != null:
+			drawn.layers |= LIGHT_LAYER
+		var mesh := node as GeometryInstance3D
+		if mesh != null:
+			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## True while nothing may stand on the list: it is hidden, or something is over it.
+func _hidden() -> bool:
+	return not _hidden_reason().is_empty()
+
+
+## Stand every thing in front of its tile, or put it away and show the picture.
+func place() -> void:
+	if not is_instance_valid(_host) or not is_inside_tree():
+		return
+	var began := Time.get_ticks_usec()
+	_place()
+	MenuFrameCosts.end("stage place", began if MenuFrameCosts.on else 0)
+	var ms := (Time.get_ticks_usec() - began) / 1000.0
+	stat_places += 1
+	stat_place_ms += ms
+	stat_place_worst_ms = maxf(stat_place_worst_ms, ms)
+
+
+## How often things were placed and what it cost, for a probe to read and zero.
+static var stat_places := 0
+static var stat_place_ms := 0.0
+static var stat_place_worst_ms := 0.0
+
+
+## Every 2 s while this stage holds things and none of them stands: why, by
+## count (a headset showed none of them, with the things built, handed over and
+## held, and no line said why).
+var _why_at := 0
+
+
+func _say_why(hidden: bool, clip: Rect2) -> void:
+	if _things.is_empty() or Time.get_ticks_msec() < _why_at:
+		return
+	_why_at = Time.get_ticks_msec() + 2000
+	var tiles := 0
+	var unseen := 0
+	var clipped := 0
+	var no_thing := 0
+	var drawn := 0
+	var sample := ""
+	for tile: Control in _live_tiles():
+		tiles += 1
+		var want: Dictionary = _tiles[tile]
+		var hole := want["hole"] as Control
+		var thing := (_things.get(str(want["key"]), {}) as Dictionary).get("thing") as Node3D
+		var at := hole.get_global_transform()
+		var rect := Rect2(at.origin, hole.size * at.get_scale())
+		if not tile.is_visible_in_tree():
+			unseen += 1
+		elif not clip.encloses(rect):
+			clipped += 1
+			if sample.is_empty():
+				sample = "%s in %s" % [rect, clip]
+		elif not is_instance_valid(thing):
+			no_thing += 1
+		elif thing.visible:
+			drawn += 1
+	if drawn > 0:
+		return
+	print("[TileStage] %s: %d things held, none standing: hidden %s (%s), %d tiles: %d not visible, %d outside the list's window%s, %d with no thing" % [
+		name, _things.size(), hidden, _hidden_reason(), tiles, unseen, clipped,
+		(" (" + sample + ")") if not sample.is_empty() else "", no_thing])
+
+
+## Why the things are hidden, or "" when they are not.
+func _hidden_reason() -> String:
+	if not is_instance_valid(_list):
+		return "no list"
+	if not _list.is_visible_in_tree():
+		return "list not visible"
+	if not enabled():
+		return "live 3D off"
+	# From behind the panel there is no tile to look through, only the things
+	# themselves hanging in the air behind a menu that faces the other way.
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if camera != null and is_instance_valid(_host) and _host.to_local(camera.global_position).z < 0.0:
+		return "the camera is behind the panel"
+	if covered.is_valid() and bool(covered.call()):
+		return "covered"
+	return ""
+
+
+func _place() -> void:
+	var hidden := _hidden()
+	if hidden != _was_hidden:
+		_was_hidden = hidden
+		_hidden_since = Time.get_ticks_msec()
+	# A page out of sight keeps its things, hidden: coming back to it is then
+	# nothing, where building them again was a late frame for each. They are
+	# let go only when the menu as a whole holds too many (_trim_others).
+	var scroll := _scroll()
+	# The list's own window, in the panel's pixels: origin and size both through
+	# its transform (the menu is drawn at twice its logical size).
+	var clip := Rect2()
+	if scroll != null:
+		var window := scroll.get_global_transform()
+		clip = Rect2(window.origin, scroll.size * window.get_scale())
+	var curve := _host.get_node_or_null("CurvedPanel") as CurvedPanel
+	var vp := _host.viewport_size
+	var screen := _host.screen_size
+	var m_per_px := screen.x / maxf(vp.x, 1.0)
+	_say_why(hidden, clip)
+	var standing := {}
+	var missing := 0
+	# The keys whose own box is the one behind their tile (a thing leaving a
+	# tile stands in the box of the one arriving).
+	var boxed := {}
+	for tile: Control in _live_tiles():
+		var want: Dictionary = _tiles[tile]
+		var art := want["art"] as CanvasItem
+		var hole := want["hole"] as Control
+		var key := str(want["key"])
+		var held: Dictionary = _things.get(key, {})
+		var thing := held.get("thing") as Node3D
+		var at := hole.get_global_transform()
+		var rect := Rect2(at.origin, hole.size * at.get_scale())
+		# A tile partly out of the list's window keeps its thing: at rest a thing
+		# stands wholly BEHIND the panel's face, seen only through its tile's hole,
+		# and the list clips the hole at its edge, so the panel itself hides the
+		# rest. What would come out past the edge is what comes forward out of
+		# the panel: the lift when it is pointed at and the turn to another color.
+		# A cut tile does neither (2026-11-29; before, it showed its flat art).
+		var whole := clip.encloses(rect)
+		var in_view := not hidden and tile.is_visible_in_tree() and clip.intersects(rect)
+		# But only where the panel goes on past the cut by as much as the box is deep:
+		# there the solid panel hides what is behind it. At the bottom the list runs
+		# to the panel's own edge, and a cut tile's box and its cable hung out under
+		# the menu, seen from above (Quest, 2026-11-29); there it shows its picture.
+		if in_view and not whole and not _hidden_by_panel(key, rect, clip, vp, m_per_px):
+			in_view = false
+		if not whole:
+			_lifts[key] = 0.0
+		# A tile in view with no thing asks for it, every placing: an ask put off
+		# (nothing built in front of the player) or let go is then asked again
+		# once it can be met, not only when the tile is filled. A token's thing is
+		# asked for only from here, the first time its tile is in view.
+		if in_view and not is_instance_valid(thing):
+			missing += 1
+			if want.has("token"):
+				_baker.request_token_thing(str(want["token"]))
+			elif want.has("rom"):
+				_baker.request_thing(str(want["systemid"]), str(want["rom"]), str(want["label"]), bool(want["as_case"]))
+		# Mid turn (turn_to): the one leaving and the one arriving, side by side.
+		var leaving := str(want.get("leaving", ""))
+		var old_held: Dictionary = _things.get(leaving, {}) if not leaving.is_empty() else {}
+		var old_thing := old_held.get("thing") as Node3D
+		if not leaving.is_empty() and (not is_instance_valid(old_thing) or not whole):
+			want.erase("leaving")
+			leaving = ""
+		if not leaving.is_empty() and not standing.has(leaving):
+			var arrived := is_instance_valid(thing) and not standing.has(key)
+			# Quick away and eased to rest: it starts at once and settles.
+			var slide := 1.0 - pow(1.0 - clampf(float(want.get("slide", 0.0)), 0.0, 1.0), 2.5) if arrived else 0.0
+			var dir := float(want.get("dir", 1.0))
+			art.visible = false
+			hole.visible = true
+			standing[leaving] = true
+			_stand(old_thing, old_held, leaving, rect, vp, screen, m_per_px, curve,
+				-dir, not arrived, slide)
+			if arrived:
+				standing[key] = true
+				boxed[key] = true
+				_things.erase(key)
+				_things[key] = held
+				_stand(thing, held, key, rect, vp, screen, m_per_px, curve,
+					dir, true, 1.0 - slide)
+			else:
+				boxed[leaving] = true
+			continue
+		var show := in_view and is_instance_valid(thing) and not standing.has(key)
+		art.visible = not show
+		hole.visible = show
+		if not show:
+			continue
+		standing[key] = true
+		boxed[key] = true
+		# Standing is being wanted: to the young end, so what is let go first is
+		# what has been off screen longest.
+		_things.erase(key)
+		_things[key] = held
+		_stand(thing, held, key, rect, vp, screen, m_per_px, curve)
+	for key: String in _things:
+		var thing := (_things[key] as Dictionary)["thing"] as Node3D
+		if is_instance_valid(thing):
+			thing.visible = standing.has(key) and not debug_hide_things
+		var cubby := _cubbies.get(key) as Node3D
+		if is_instance_valid(cubby):
+			cubby.visible = boxed.has(key)
+	_light.visible = not standing.is_empty()
+	if standing.is_empty():
+		_hover_key = ""
+	# Tiles in view still waiting: placed again in a second, so a thing that
+	# arrives or becomes buildable is taken up without anyone touching the menu.
+	if missing > 0:
+		_retry_soon()
+
+
+func _retry_soon() -> void:
+	if _retrying:
+		return
+	_retrying = true
+	await get_tree().create_timer(1.0).timeout
+	_retrying = false
+	if is_inside_tree():
+		place()
+
+
+var _retrying := false
+
+
+## A turn's carousel: `ring` is how far round the thing has gone from the
+## middle of its box (0) to the wall on `to_side` (1), as on a turntable seen from
+## the front: sideways, back into the box and smaller as it goes, and gone in
+## the last of it. `with_box` is false for a thing standing in another's box.
+func _stand(thing: Node3D, held: Dictionary, key: String, rect: Rect2, vp: Vector2, screen: Vector2,
+		m_per_px: float, curve: CurvedPanel, to_side := 0.0, with_box := true, ring := 0.0) -> void:
+	var cost := MenuFrameCosts.begin()
+	_stand_now(thing, held, key, rect, vp, screen, m_per_px, curve, to_side, with_box, ring)
+	MenuFrameCosts.end("stand " + str(held.get("kind", "")), cost)
+
+
+func _stand_now(thing: Node3D, held: Dictionary, key: String, rect: Rect2, vp: Vector2, screen: Vector2,
+		m_per_px: float, curve: CurvedPanel, to_side := 0.0, with_box := true, ring := 0.0) -> void:
+	var box: AABB = held["box"]
+	var lift := float(_lifts.get(key, 0.0)) * (1.0 - ring)
+	var shift := to_side * sin(ring * PI * 0.5) * 0.40
+	var share := lerpf(1.0, 0.3, ring) * (1.0 - smoothstep(0.8, 1.0, ring))
+	var facing: Vector3 = FACING.get(str(held["kind"]), Vector3.ZERO)
+	# A thing that stands up (a light gun, a bottle of a console) is seen from
+	# its side already: tipping it toward the eye shows the top of a thin edge.
+	if str(held["kind"]) == "thing" and box.size.y > box.size.z:
+		facing = Vector3(8.0, 0.0, 0.0)
+	# And one that is thin from the front (a light gun, held as it is aimed)
+	# is turned to show its side.
+	if str(held["kind"]) == "thing" and box.size.x < box.size.z * 0.5 and box.size.x < box.size.y:
+		facing = Vector3(4.0, -62.0, 0.0)
+	var faced := Basis.from_euler(Vector3(deg_to_rad(facing.x), deg_to_rad(facing.y), deg_to_rad(facing.z)))
+	var turn := Basis.from_euler(Vector3(deg_to_rad(TILT.x), deg_to_rad(TILT.y) + _turn_of(key) * lift, 0.0)) * faced
+	# The thing as it stands AT REST: what has to fit its tile's recess,
+	# across, up and in depth. Measured as it stands while it turns, the box
+	# was dug to a new depth every frame it was pointed at, and the thing
+	# swelled and shrank with it: the box seemed to change shape under it.
+	var rest := Basis.from_euler(Vector3(deg_to_rad(TILT.x), deg_to_rad(TILT.y), 0.0)) * faced
+	var low := Vector3.INF
+	var high := -Vector3.INF
+	for i in 8:
+		var corner := rest * (box.get_endpoint(i) - box.get_center())
+		low = low.min(corner)
+		high = high.max(corner)
+	var span := high - low
+	var wide := rect.size.x * m_per_px
+	var tall := rect.size.y * m_per_px
+	# Fitted to the tile's face first; the box is then as deep as that needs,
+	# and only a thing too deep even for the deepest box is made smaller.
+	# A thing lying tipped comes toward the eye as well as across the tile, and
+	# what is nearer is drawn larger: it is given a little more room.
+	var fill := FILL if not (str(held["kind"]) in ["thing", "cable"]) else FILL * 0.88
+	var fit := minf(wide * fill / maxf(span.x, 0.0001), tall * fill / maxf(span.y, 0.0001))
+	# Only a spawned thing gets the deeper box. A game's case or cartridge is
+	# thin, fits the shallow one, and is held to it: turned as it is while
+	# pointed at, a case let grow to its face came out of its tile twice the size.
+	var deepest := MAX_DEPTH if str(held["kind"]) in ["thing", "cable"] else DEPTH
+	var depth := clampf(span.z * fit / FILL_DEPTH, DEPTH, deepest)
+	fit = minf(fit, depth * FILL_DEPTH / maxf(span.z, 0.0001))
+	fit *= 1.0 + 0.12 * lift
+	var center_px := rect.get_center()
+	var flat := Vector2((center_px.x / vp.x - 0.5) * screen.x, -(center_px.y / vp.y - 0.5) * screen.y)
+	# In the middle of its box; pointed at, it comes forward out of it.
+	# Just behind the tile's face, not in the middle of a deep box: seen from
+	# in front of the panel's middle, a thing far back in a box off to one
+	# side slides toward the middle and is cut off by its own tile's frame.
+	var out := lerpf(-(span.z * fit * 0.5 + 0.006), LIFT, lift)
+	out -= (1.0 - cos(ring * PI * 0.5)) * depth * 0.55
+	var along := flat.x + shift * wide
+	var pose := curve.surface_pose(along, flat.y, out) if curve != null \
+		else Transform3D(Basis.IDENTITY, Vector3(along, flat.y, out))
+	var basis := pose.basis * turn.scaled(Vector3.ONE * fit * maxf(share, 0.001))
+	thing.transform = Transform3D(basis, pose.origin - basis * box.get_center())
+	if not with_box:
+		return
+
+	# Its box: the mouth exactly behind the tile's hole, the back DEPTH further in.
+	var mouth := curve.surface_pose(flat.x, flat.y, 0.0) if curve != null \
+		else Transform3D(Basis.IDENTITY, Vector3(flat.x, flat.y, 0.0))
+	# On a panel that bends round the player, the hole's left and right edges
+	# stand a little nearer than its middle, and a box whose flat mouth met the
+	# surface at its middle left a slit at each side with the room in it. The
+	# box is brought forward to meet the surface at the EDGES of its hole (and
+	# is that much deeper); between them its mouth is open, so nothing shows.
+	var forward := 0.0
+	if curve != null:
+		for side: float in [-0.5, 0.5]:
+			var edge := curve.surface_pose(flat.x + wide * side, flat.y, 0.0).origin
+			forward = maxf(forward, (edge - mouth.origin).dot(mouth.basis.z))
+	_depths[key] = depth + forward
+	var cubby := _cubby_for(key)
+	# Sized along the box's OWN axes. Basis.scaled() scales along the panel's,
+	# and a box turned to face in (a bent panel, off to one side) came out
+	# sheared and narrower than its hole: a slit of the room down one edge.
+	cubby.transform = Transform3D(mouth.basis * Basis.from_scale(Vector3(wide, tall, depth + forward)),
+		mouth.origin + mouth.basis.z * forward)
+
+
+## How deep each held thing's box is (m), as it was last stood: what a cut tile's
+## panel has to reach past the cut to hide.
+var _depths: Dictionary = {}
+
+
+## Whether the part of a tile cut off by the list's window is behind solid panel: on
+## each cut side the panel reaches past the list's edge by at least the box's depth.
+func _hidden_by_panel(key: String, rect: Rect2, clip: Rect2, vp: Vector2, m_per_px: float) -> bool:
+	var need := float(_depths.get(key, MAX_DEPTH)) / maxf(m_per_px, 0.000001)
+	if rect.position.y < clip.position.y and clip.position.y < need:
+		return false
+	if rect.end.y > clip.end.y and vp.y - clip.end.y < need:
+		return false
+	if rect.position.x < clip.position.x and clip.position.x < need:
+		return false
+	if rect.end.x > clip.end.x and vp.x - clip.end.x < need:
+		return false
+	return true
+
+
+## The box behind one tile, made the first time its thing stands.
+func _cubby_for(key: String) -> MeshInstance3D:
+	var cubby := _cubbies.get(key) as MeshInstance3D
+	if is_instance_valid(cubby):
+		return cubby
+	if _cubby_mesh == null:
+		_cubby_mesh = _make_cubby_mesh()
+	prepare_shared()
+	cubby = MeshInstance3D.new()
+	cubby.name = "Cubby"
+	cubby.mesh = _cubby_mesh
+	cubby.material_override = _cubby_material
+	cubby.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(cubby)
+	_cubbies[key] = cubby
+	return cubby
+
+
+## An open box one unit wide and tall and one deep, its mouth on z = 0 and its
+## back at z = -1: four walls and a back, no front. Colored by vertex, the
+## walls from the tile's own color at the mouth down to near black at the back,
+## which is what makes a flat-shaded box read as deep.
+static func _make_cubby_mesh() -> ArrayMesh:
+	var lip := MenuTheme.color(&"tile")
+	var deep := MenuTheme.color(&"bg").darkened(0.45)
+	deep.a = 1.0
+	lip.a = 1.0
+	var verts := PackedVector3Array()
+	var colors := PackedColorArray()
+	# What each wall faces: the box's middle, until the collar is added.
+	var aim := {"at": Vector3(0.0, 0.0, -0.5)}
+	var quad := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, ca: Color, cb: Color,
+			cc: Color, cd: Color) -> void:
+		var middle: Vector3 = aim["at"]
+		# Each triangle is wound to face INTO the box, so that with back faces
+		# culled a wall is drawn from inside and not at all from outside. Drawn
+		# from both sides, the box stood out behind the panel as a gray block
+		# to anyone who looked at the menu from the side or from behind.
+		for tri: Array in [[[a, ca], [b, cb], [c, cc]], [[a, ca], [c, cc], [d, cd]]]:
+			var p0: Vector3 = tri[0][0]
+			var p1: Vector3 = tri[1][0]
+			var p2: Vector3 = tri[2][0]
+			# Godot's front face is the clockwise one: the side the
+			# counterclockwise normal points AWAY from.
+			if (p1 - p0).cross(p2 - p0).dot(middle - p0) > 0.0:
+				tri = [tri[0], tri[2], tri[1]]
+			for item: Array in tri:
+				verts.append(item[0])
+				colors.append(item[1])
+	var l := -0.5
+	var r := 0.5
+	var t := 0.5
+	var b := -0.5
+	# Back, then left, right, top and bottom walls (mouth edge first).
+	quad.call(Vector3(l, b, -1), Vector3(r, b, -1), Vector3(r, t, -1), Vector3(l, t, -1), deep, deep, deep, deep)
+	quad.call(Vector3(l, b, 0), Vector3(l, b, -1), Vector3(l, t, -1), Vector3(l, t, 0), lip, deep, deep, lip)
+	quad.call(Vector3(r, b, 0), Vector3(r, b, -1), Vector3(r, t, -1), Vector3(r, t, 0), lip, deep, deep, lip)
+	quad.call(Vector3(l, t, 0), Vector3(l, t, -1), Vector3(r, t, -1), Vector3(r, t, 0), lip, deep, deep, lip)
+	quad.call(Vector3(l, b, 0), Vector3(l, b, -1), Vector3(r, b, -1), Vector3(r, b, 0), lip, deep, deep, lip)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+## How far `key`'s thing is turned, as the nearest way round: let go of, it
+## settles back through half a turn at most, never unwinds every turn it made.
+func _turn_of(key: String) -> float:
+	return wrapf(float(_spins.get(key, 0.0)), -PI, PI)
+
+
+func _process(delta: float) -> void:
+	var cost := MenuFrameCosts.begin()
+	_process_stage(delta)
+	MenuFrameCosts.end("stage process", cost)
+
+
+func _process_stage(delta: float) -> void:
+	# Something opening over the list has no signal of its own to hear.
+	_poll += delta
+	var moving := false
+	for key: String in _things:
+		var goal := 1.0 if key == _hover_key else 0.0
+		var lift := float(_lifts.get(key, 0.0))
+		if is_equal_approx(lift, goal):
+			continue
+		_lifts[key] = move_toward(lift, goal, delta * 5.0)
+		moving = true
+	# A turn in progress: it runs once the arriving thing has been built.
+	for tile: Control in _live_tiles():
+		var want: Dictionary = _tiles[tile]
+		if not want.has("leaving"):
+			continue
+		if _things.has(str(want["key"])):
+			want["slide"] = float(want.get("slide", 0.0)) + delta / TURN_TIME
+			if float(want["slide"]) >= 1.0:
+				want.erase("leaving")
+		moving = true
+	if not _hover_key.is_empty():
+		_spins[_hover_key] = float(_spins.get(_hover_key, 0.0)) + delta * SPIN_RATE
+		moving = true
+	# Back in its box, a thing starts from rest the next time.
+	for key: String in _spins.keys():
+		if key != _hover_key and is_zero_approx(float(_lifts.get(key, 0.0))):
+			_spins.erase(key)
+	if moving or _poll >= 0.25:
+		_poll = 0.0
+		place()

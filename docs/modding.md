@@ -1315,6 +1315,8 @@ api.register_power_brick("mymod:mk1602", {
 
 - `form` is `wall_wart` (needs `dc`), `inline` (`dc` and `ac`), `inlet` (`dc` and `ac_in`),
   `dock` (`ac`) or `battery_pack` (`dc`); the frames and anchors are as in "AC adapters".
+- An `inlet` brick's inlet is a C8, fed by a figure-eight cord; `"ac_inlet": "c14"` in a variant makes it a C14
+  fed by a C13 cord (the Xbox 360's bricks, RetroXR-models' `xenu.xbox360adapter`).
 - The model name decides its wall plug (`usa` a two-blade US plug, `ukv` a BS 1363, ...).
 - Its id is saved: keep it. With the mod gone a saved one comes back as a plain box.
 
@@ -1365,6 +1367,131 @@ controls on a reshelled Model by name (`ButtonA`, `ButtonB`, `Select`, `Start`,
 that node; move its `PackMount` after `ready` if your pack sits elsewhere.
 `xenu.vbpad` is the worked example.
 
+## The menu: themes and pages
+
+Four working examples are in `docs/examples/mods/`: copy one into `RetroXR/mods/`.
+`xenu.theme_example` is a theme of colors alone, `xenu.theme_assets_example` one that
+brings a font, a background, page icons and sounds, `xenu.menu_page_example` a page of
+settings under OPTIONS, and `xenu.menu_shell_example` a theme with code (its own
+frame and ABOUT page) plus a scene page of its own. See any of them without
+packing it: `menu_look_probe -- --mods=<id> --theme=<theme id>` (windowed).
+
+### A theme
+
+```gdscript
+api.register_menu_theme("you.mymod:amber", {
+	"label": "Amber",
+	"tokens": {
+		"colors": {"accent": "#ffb000", "bg": "#1a1410", "switch_on": "#ffb000"},
+		"metrics": {"radius": 18},
+	},
+})
+```
+
+The player picks it under OPTIONS > General > Menu Theme and presses Apply Theme,
+and the menu is rebuilt with it. `tokens` has three tables, `colors`, `metrics` and `flags`; every name is
+in `Scripts/UI/theme/menu_theme_tokens.gd` (`BASE`). What a theme leaves out is the
+default theme's, so one that names an accent is the default menu in that color. A
+color is `"#rrggbb"`, `"#rrggbbaa"` or `[r, g, b(, a)]`. A name the game does not
+know is reported on the mod's page and ignored, so a theme written for a newer
+build still loads. `"tokens_file": "res://mods/you.mymod/theme.json"` reads the
+same tables from a file instead.
+
+The flags change the layout, not only the paint: `top_nav` (a row of pages across
+the top instead of the rail), `wrapping_tabs`, `setting_groups`, `spawn_tiles`,
+`switch_captions`, `native_controls`.
+
+A theme can bring files, each in your mod's own folder:
+
+```gdscript
+const DIR := "res://mods/you.mymod/"
+api.register_menu_theme("you.mymod:dusk", {
+	"label": "Dusk",
+	"fonts": {"heading": DIR + "Display.ttf"},        # body, heading, icons
+	"icons": {"spawn": DIR + "spawn.png"},            # by page id
+	"background": DIR + "background.png", "background_opacity": 1.0,
+	"sounds": {"press": DIR + "press.wav", "hover": DIR + "hover.wav"},
+	"sound_volume_db": -10.0,
+})
+```
+
+- **`fonts`**: `body` is the menu's text, `heading` its titles and group names. `icons`
+  is a glyph font tried before the game's, so a glyph it has at one of the game's
+  codepoints (`MenuIcons`) is drawn in place of the game's. `.ttf` / `.otf`.
+- **`icons`**: a picture for a page's button, by page id (`spawn scene net cores mods
+  controls graphics options about`, or a mod page's id). White on transparent: the menu
+  tints it as it does a glyph. The built-in frames use it; your own shell gets it from
+  `MenuShell.page_icon(page_id, glyph, px)`.
+- **`background`**: a picture behind the whole menu, scaled to cover and cut to the
+  panel's corners. It shows only through colors you make see-through (`page`,
+  `surface`, `tile` with an alpha), and in a headset a busy picture behind text is
+  hard to read: keep it dark and low in contrast.
+- **`sounds`**: `hover`, `press`, `page` (the page changed), `open`, `close`. `.wav`,
+  `.ogg` or `.mp3`, short. The game's own themes are silent. `sound_volume_db` is
+  -40 to 6, default -8; a hover is played 6 dB under it.
+
+A file that is missing or will not load is logged and gone without. The game ships
+no fonts, pictures or sounds for you to reuse here: bring only what you have the
+right to distribute.
+
+A theme can also bring code:
+
+- `"shell": "res://mods/you.mymod/my_shell.gd"`, a script that `extends MenuShell`
+  and frames the menu itself. `build(menu, ctx)` is given `ctx.pages` (each
+  `{id, label, short, icon, group, hint}`), the Controls to place (`ctx.banner`,
+  `ctx.content`, `ctx.footer`) and two callables, `ctx.on_page` (call with a page
+  id) and `ctx.on_close`. Also implement `set_active(page_id)`, and keep each
+  page's button in `_buttons[page_id]`. The built-in `Rail` and `Top` in
+  `menu_shell.gd` are the reference.
+- `"pages": {"about": "res://mods/you.mymod/about.tscn"}`, a Control scene shown
+  in place of a built-in page (`spawn scene net cores mods controls graphics
+  options about`). A root with `setup_page(ctx)` is handed `{menu, page_id}`.
+
+A theme with either is guarded. If the menu does not finish building with it, the
+next menu uses the default theme and tells the player; a shell or page that will
+not load falls back to the built-in one. Test a scripted theme at the smallest and
+largest panel sizes (the player can resize the menu) and in a headset.
+
+### A page of your own
+
+```gdscript
+api.register_menu_page("you.mymod:options", {
+	"label": "My Mod",
+	"under": "options",        # a tab beside General, Systems ...; "" = its own rail button
+	"settings": [
+		{"type": "switch", "key": "enabled", "label": "Do the Thing", "default": true,
+			"hint": "Shown when the row is pointed at."},
+		{"type": "slider", "key": "amount", "label": "How Much", "default": 0.5,
+			"min": 0.0, "max": 1.0, "step": 0.05},
+		{"type": "dropdown", "key": "style", "label": "Style", "default": "soft",
+			"options": [["Soft", "soft"], ["Sharp", "sharp"]]},
+		{"type": "text", "key": "name", "label": "Name", "default": ""},
+		{"type": "note", "label": "Plain text."},
+	],
+})
+```
+
+`under` is `spawn`, `scene`, `net`, `mods`, `cores` or `options`, or empty for a
+button on the rail (`"icon"` takes a `MenuIcons` codepoint). The rows are built by
+the menu, so they wear whatever theme is on. Each is kept for your mod in
+`user://mods/<id>/settings.json` and read back through `api.settings()`:
+
+```gdscript
+var settings := api.settings()
+var amount: float = settings.get_value("amount", 0.5)
+settings.changed.connect(func(key, value): ...)
+settings.set_value("amount", 0.8)
+```
+
+For anything rows cannot do, give `"scene"` (a Control scene in your folder)
+instead of `"settings"`; its root's `setup_page(ctx)` gets `{menu, settings,
+page_id}`. Build it with `MenuStyle`'s helpers so it follows the theme.
+
+A page appears and goes with its mod, in place.
+
+A mod that adds only menu themes and menu pages, and asks for no hook, is left out of
+the netplay mod check: players with different menus can still join each other.
+
 ## Attaching to existing code
 
 ```gdscript
@@ -1398,15 +1525,33 @@ settings, and `JsonStore` with `api.store()` for your own settings file.
 
 ## Authoring: work inside a checkout of RetroXR
 
-Clone RetroXR, scaffold your mod inside it, and edit it there:
+**New to this? Start with [Making a mod](https://retroxr.app/guide/room/making-mods/)**
+on the RetroXR site. It goes step by step from nothing installed to a mod on
+mod.io (Godot, Python and the project, which folder is which, building, trying
+it, publishing), and it lists fixes for the errors people hit first. This
+section and the next keep the commands for reference.
 
-```bash
-python Tools/mods/new_mod.py xenu.snes --name "Super Nintendo" --author "You"
-# creates RetroXR/mods/xenu.snes/{mod.json,mod_main.gd}
+Every command takes **`--path` as the folder holding `project.godot`**: the
+inner `RetroXR/`, not the outer folder you cloned or unpacked. Use Godot's
+`_console` program on Windows, so it waits and prints. Import the project once
+before the first build, and again after adding or changing assets:
+
+```powershell
+Godot_v4.7.2-stable_win64_console.exe --headless --path D:\RetroXR-master\RetroXR --import
 ```
 
-This is not a convenience. It is the only arrangement in which a mod's scenes
-resolve correctly, for two reasons:
+Start a mod with the scaffold script, which sits in the outer folder:
+
+```powershell
+python D:\RetroXR-master\Tools\mods\new_mod.py you.mymod --name "My Mod" --author "You"
+# creates D:\RetroXR-master\RetroXR\mods\you.mymod\ with mod.json and mod_main.gd
+```
+
+### Why inside RetroXR
+
+Working inside the game project is not a convenience. It is the only
+arrangement in which a mod's scripts and scenes resolve correctly, for two
+reasons:
 
 - **Scenes record a `uid` as well as a `path`** for every script they reference. A
   uid minted in a separate project does not exist in RetroXR, so the reference
@@ -1426,26 +1571,43 @@ you are developing cannot end up inside a build of the game.
 
 ## Building a pack
 
-```bash
-# code, scenes and resources
-godot --headless --path RetroXR --script res://DevTools/mods/pack_mod.gd -- --id=xenu.snes
+Import first (above), then:
+
+```powershell
+Godot_v4.7.2-stable_win64_console.exe --headless --path D:\RetroXR-master\RetroXR --script res://DevTools/mods/pack_mod.gd -- --id=you.mymod
 ```
 
-That writes straight into your mods folder and then **reads the result back
-through the loader's own reader**, refusing to finish if the manifest cannot be
-found — so a pack that would silently fail to appear in the Mods list fails at
-build time instead.
+`--path` is the folder holding `project.godot`. `--script` is the packer's path
+*inside* that project, which is why it starts `res://` rather than `D:\`.
 
-**A mod carrying textures, meshes or audio must go through a real export**, because
-those load via `res://.godot/imported/*` artifacts that only an export produces.
-Add an export preset whose include filter is `mods/<id>/*` and:
+That writes `you.mymod.zip` **straight into your mods folder**, so building is
+also installing: open **MODS → Installed** in RetroXR, enable it and press
+**Apply now**. Add `--out=D:\somewhere\you.mymod.zip` to write it elsewhere
+instead. Either way the packer then **reads the result back through the
+loader's own reader** and refuses to finish if the game could not load it, so a
+pack that would silently fail to appear in the Mods list fails at build time
+instead.
 
-```bash
-godot --headless --path RetroXR --export-pack "YourModPreset" xenu.snes.zip
+Models, textures and sounds go in as Godot imported them, both the desktop and
+the Quest texture formats, so one pack runs everywhere. No export preset is
+needed. An asset Godot has not imported yet stops the build with its name and
+nothing is written: run the import again.
+
+### The menu's previews of your things
+
+The spawn menu stands a 3D copy of each thing in its tile, and a headset never builds a
+thing to make one in front of the player: a pack that ships no copies has each thing it adds
+or changes built once, behind the next loading screen, the first time the menu shows it.
+To ship them, bake them into the finished zip (on a desktop, in a window, a few minutes):
+
+```powershell
+python D:\RetroXR-master\Tools\bake_mod_previews.py --packs D:\folder\of\zips --out D:\baked
 ```
 
-`pack_mod.gd` tells you which files it skipped for this reason rather than
-producing a pack that is quietly missing its art.
+Put every pack your players run beside yours in `--packs`: the copies say which other
+mods they were made with, and a copy made without one that also changes the thing is not
+used. A pack without previews, or with previews from another version of RetroXR, still
+works the old way.
 
 ### The preview image
 
@@ -1454,14 +1616,30 @@ Every pack needs `thumbnail.png` in its folder: **16:9, at least 512x288**
 installed, and the same file is the logo you upload to its mod.io page, so the two
 match. `pack_mod.gd` refuses to write a pack without one.
 
-If you build with `--export-pack`, set the PNG's import type to **Keep File** in
-Godot's Import dock first. Imported as a texture, the export ships a compressed
-copy in its place and RetroXR — which reads the thumbnail without loading the mod —
-finds nothing. Check the finished pack either way:
+### Checking a pack
 
-```bash
-godot --headless --path RetroXR --script res://DevTools/mods/pack_mod.gd -- --check=xenu.snes.zip
+To check a zip you already have, made by the packer or some other way:
+
+```powershell
+Godot_v4.7.2-stable_win64_console.exe --headless --path D:\RetroXR-master\RetroXR --script res://DevTools/mods/pack_mod.gd -- --check=D:\full\path\to\you.mymod.zip
 ```
+
+Give the zip's **full path**: Godot runs from inside the project folder, so a
+bare `you.mymod.zip` is looked for there.
+
+If you build with Godot's own `--export-pack` instead, set `thumbnail.png`'s import
+type to **Keep File** in the Import dock first. Imported as a texture, the export
+ships a compressed copy in its place and RetroXR, which reads the thumbnail
+without loading the mod, finds nothing.
+
+### When a command fails
+
+Dozens of `Parse Error`s naming `ModManifest`, `JsonStore` or `ModPackReader`
+mean Godot could not see the game's code: `--path` is not the folder holding
+`project.godot`, or the project has never been imported. That and the other
+common failures are listed under
+[When a command fails](https://retroxr.app/guide/room/making-mods/#when-a-command-fails)
+on the site.
 
 ## Publishing on mod.io
 

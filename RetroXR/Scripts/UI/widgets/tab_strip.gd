@@ -14,9 +14,12 @@
 class_name TabStrip
 extends HFlowContainer
 
-const COLOR_ACTIVE := Color(0.25, 0.25, 0.55)
-const COLOR_INACTIVE := Color(0.12, 0.12, 0.25)
-const COLOR_TEXT := Color(0.9, 0.9, 1.0)
+static var COLOR_ACTIVE: Color:
+	get: return MenuStyle.COLOR_NAV_ACTIVE
+static var COLOR_INACTIVE: Color:
+	get: return MenuStyle.COLOR_NAV_INACTIVE
+static var COLOR_TEXT: Color:
+	get: return MenuStyle.COLOR_TITLE
 
 const FONT_SIZE := 32
 const HEIGHT := 56
@@ -40,7 +43,12 @@ var _titles: Array[String] = []
 
 ## Hide `tabs`' own bar and return a VBox holding this strip above it. Call after
 ## every tab has been added — the strip is built from the titles as they stand.
-static func wrap(tabs: TabContainer) -> VBoxContainer:
+##
+## `groups` ({"Media": ["Books", "Videos"]}) folds tabs under one chip in a theme
+## that draws tabs as a single row (ChipBar); the wrapping pills show every tab.
+static func wrap(tabs: TabContainer, groups: Dictionary = {}) -> VBoxContainer:
+	if not MenuTheme.flag(&"wrapping_tabs"):
+		return ChipBar.wrap(tabs, groups)
 	var box := VBoxContainer.new()
 	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 12)

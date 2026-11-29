@@ -22,6 +22,11 @@ signal power_simulation_changed(on: bool)
 ## The welcome page at start was switched (set_show_welcome): from its own "Don't
 ## Show Again" or from OPTIONS > General, and each follows the other.
 signal show_welcome_changed(on: bool)
+## SPAWN > Objects was told to list the cases, or not to (set_cases_in_objects).
+signal cases_in_objects_changed(on: bool)
+## Another menu theme was chosen (set_menu_theme). The menu is BUILT from its
+## theme, so whoever hears this rebuilds it.
+signal menu_theme_changed(theme_id: String)
 
 const PREFS_PATH := "user://app_prefs.json"
 
@@ -42,6 +47,9 @@ var aim_crosshair:    bool = false
 var mouse_sensitivity: float = 1.0
 const MOUSE_SENSITIVITY_MIN := 0.1
 const MOUSE_SENSITIVITY_MAX := 3.0
+## Desktop: a left drag on the held object turns it, as the middle drag does. Off, a left
+## press on it is only a click to drop it, and the mouse keeps looking round meanwhile.
+var left_drag_turn: bool = false
 ## The comfort rows at the top of OPTIONS > General. SpawnMenuController applies them
 ## to the rig once it has found it; each is clamped to its control's range on load.
 ## Turn Style (headset): smooth rather than snap turning.
@@ -159,6 +167,10 @@ var hint_uses:        Dictionary = {}
 ## own "Don't Show Again", back on from OPTIONS > General. Change it through
 ## set_show_welcome, which says so to whichever of the two is not the one pressed.
 var show_welcome:     bool = true
+## Whether SPAWN > Objects lists every case there is (each jewel and poly variant, empty: SpawnCatalog.case_rows),
+## for a player who wants a case by itself. Off by default: a game's, an album's or a DVD's row gives it in its own.
+## From OPTIONS > General; change it through set_cases_in_objects, which tells the list.
+var cases_in_objects: bool = false
 ## Whether sound is spatialised by Meta XR Audio rather than Godot's own panning.
 ## Desktop only, and only offered there: on the Quest the SDK is the entire point,
 ## and its binaural rendering is right for a headset. On a desk it is not always —
@@ -223,6 +235,25 @@ var show_hidden_systems: bool = false
 ## core count, no source badge. One pref for both, like the hidden list: it is a
 ## statement about how you want to read a grid, not about one tab.
 var compact_tiles: bool = false
+## Group the system grids under their makers (Nintendo, Sega ...) rather than
+## one alphabetical run. On for a fresh install: the grids open as ten headings.
+var group_by_maker: bool = true
+## The maker headings the player has folded shut (SystemMakers ids).
+var collapsed_makers: PackedStringArray = []
+## A system's games as tiles (a picture a game) rather than a list of rows.
+var game_tiles: bool = true
+## A disc game's tile spawns the game in its CASE when pressed, and the bare
+## disc from the small button, rather than the other way about.
+var tile_spawns_case: bool = false
+## The thing itself stands in front of each game's tile, in the room
+## (MenuTileStage), with a baked picture of it where it cannot (MenuThumbBaker).
+## Off: a tile shows its flat art, the label or the cover, and nothing is built.
+var menu_live_3d: bool = true
+## The menu theme chosen (a MenuThemeCatalog id), or "" for the game's default.
+## Kept as chosen even when nothing by that name is registered: prefs load
+## before any mod has, and a theme's mod may be switched off for a while. The
+## menu draws the default in its place and leaves this alone.
+var menu_theme: String = ""
 ## Whether a mod downloaded from the mod.io browser installs and switches on as
 ## soon as it lands. Off, each one waits for its review (what it replaces, what
 ## it needs) and lands switched off, as every download used to. The switch is on
@@ -287,6 +318,29 @@ func set_system_hidden(systemid: String, hidden: bool) -> void:
 	else:
 		hidden_systems.remove_at(hidden_systems.find(systemid))
 	save_prefs()
+
+
+## Show the cases in SPAWN > Objects or not, save it, and say so. False when the save did not land.
+## Choose a menu theme. True when it was saved.
+func set_menu_theme(theme_id: String) -> bool:
+	if theme_id == menu_theme:
+		return true
+	menu_theme = theme_id
+	var saved := save_prefs()
+	print("[Prefs] menu theme -> %s%s" % [theme_id if not theme_id.is_empty() else "(default)",
+		"" if saved else " (NOT saved)"])
+	menu_theme_changed.emit(theme_id)
+	return saved
+
+
+func set_cases_in_objects(on: bool) -> bool:
+	if on == cases_in_objects:
+		return true
+	cases_in_objects = on
+	var saved := save_prefs()
+	print("[Prefs] cases in the Objects list -> %s%s" % [on, "" if saved else " (NOT saved)"])
+	cases_in_objects_changed.emit(on)
+	return saved
 
 
 ## Switch the welcome page at start on or off, save it, and say so. False when the
@@ -555,6 +609,7 @@ func load_prefs() -> void:
 	aim_crosshair    = JsonStore.get_bool(data, "aim_crosshair",    aim_crosshair)
 	mouse_sensitivity = clampf(JsonStore.get_float(data, "mouse_sensitivity", mouse_sensitivity),
 		MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX)
+	left_drag_turn = JsonStore.get_bool(data, "left_drag_turn", left_drag_turn)
 	turn_smooth = JsonStore.get_bool(data, "turn_smooth", turn_smooth)
 	var snap := JsonStore.get_float(data, "snap_turn_angle", snap_turn_angle)
 	snap_turn_angle = snap if snap in SNAP_TURN_ANGLES else 45.0
@@ -583,6 +638,7 @@ func load_prefs() -> void:
 	show_hints       = JsonStore.get_bool(data, "show_hints",       show_hints)
 	hint_uses        = JsonStore.get_dict(data, "hint_uses",        hint_uses)
 	show_welcome     = JsonStore.get_bool(data, "show_welcome",     show_welcome)
+	cases_in_objects = JsonStore.get_bool(data, "cases_in_objects", cases_in_objects)
 	spatial_audio_sdk = JsonStore.get_bool(data, "spatial_audio_sdk", spatial_audio_sdk)
 	microphone_enabled = JsonStore.get_bool(data, "microphone_enabled", microphone_enabled)
 	microphone_device = JsonStore.get_string(data, "microphone_device", microphone_device)
@@ -608,6 +664,12 @@ func load_prefs() -> void:
 	if not CoreLanguage.is_language(core_language):
 		core_language = ""
 	compact_tiles       = JsonStore.get_bool(data, "compact_tiles",       compact_tiles)
+	group_by_maker      = JsonStore.get_bool(data, "group_by_maker",      group_by_maker)
+	collapsed_makers    = PackedStringArray(JsonStore.get_strings(data, "collapsed_makers"))
+	game_tiles          = JsonStore.get_bool(data, "game_tiles",          game_tiles)
+	tile_spawns_case    = JsonStore.get_bool(data, "tile_spawns_case",    tile_spawns_case)
+	menu_live_3d        = JsonStore.get_bool(data, "menu_live_3d",        menu_live_3d)
+	menu_theme          = str(data.get("menu_theme", menu_theme))
 	mods_auto_install   = JsonStore.get_bool(data, "mods_auto_install",   mods_auto_install)
 	bedroom_time_of_day = clampf(JsonStore.get_float(data, "bedroom_time_of_day",
 		bedroom_time_of_day), 0.0, 1.0)
@@ -630,6 +692,7 @@ func _prefs_dict() -> Dictionary:
 		"autosave_interval": autosave_interval,
 		"aim_crosshair":    aim_crosshair,
 		"mouse_sensitivity": mouse_sensitivity,
+		"left_drag_turn":   left_drag_turn,
 		"turn_smooth":      turn_smooth,
 		"snap_turn_angle":  snap_turn_angle,
 		"desktop_fov":      desktop_fov,
@@ -648,6 +711,7 @@ func _prefs_dict() -> Dictionary:
 		"show_hints":       show_hints,
 		"hint_uses":        hint_uses,
 		"show_welcome":     show_welcome,
+		"cases_in_objects": cases_in_objects,
 		"spatial_audio_sdk": spatial_audio_sdk,
 		"microphone_enabled": microphone_enabled,
 		"microphone_device": microphone_device,
@@ -664,6 +728,12 @@ func _prefs_dict() -> Dictionary:
 		"player_name":       player_name,
 		"core_language":     core_language,
 		"compact_tiles":     compact_tiles,
+		"group_by_maker":    group_by_maker,
+		"collapsed_makers":  collapsed_makers,
+		"game_tiles":        game_tiles,
+		"tile_spawns_case":  tile_spawns_case,
+		"menu_live_3d":      menu_live_3d,
+		"menu_theme":        menu_theme,
 		"mods_auto_install": mods_auto_install,
 		"bedroom_time_of_day": bedroom_time_of_day,
 		"hw_render_overrides": hw_render_overrides,

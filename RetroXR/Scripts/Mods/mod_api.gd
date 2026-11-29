@@ -14,7 +14,7 @@ extends RefCounted
 
 ## Contribution kinds, in the order the Mods page lists them.
 const KINDS := ["console", "platform", "room", "object", "tv_shell", "controller",
-	"media", "scraper", "hook"]
+	"media", "scraper", "hook", "menu_theme", "menu_page"]
 
 var id: String = ""
 var manifest: ModManifest = null
@@ -79,6 +79,17 @@ func register_model(row: Dictionary) -> bool:
 ## Replace a shipped console model in place. The recommended way to override
 ## hardware: no file replacement, no claim, and the row keeps its original id so
 ## existing saves still resolve to it.
+## Ids of the game's own things a mod has given another look (a model, an AC
+## adapter, an expansion's or an arcade bay's shell, a console stand, "arcade" for
+## the cabinet's dressing): {id: mod}. The menu's shipped copy and picture of a
+## thing that names one of them step aside (MenuThumbBaker.mods_touching).
+static var touched_ids: Dictionary = {}
+
+
+func _touch(thing_id: String) -> void:
+	touched_ids[thing_id] = id
+
+
 func override_model(model_id: String, row: Dictionary) -> bool:
 	if not _sockets_ok(row, "override %s" % model_id):
 		return false
@@ -87,6 +98,7 @@ func override_model(model_id: String, row: Dictionary) -> bool:
 	if not err.is_empty():
 		return _fail("override %s: %s" % [model_id, err])
 	_note("console", "%s (replaces shipped)" % model_id)
+	_touch(model_id)
 	return true
 
 
@@ -116,6 +128,7 @@ func override_expansion_shell(unit_id: String, fields: Dictionary) -> bool:
 	if not err.is_empty():
 		return _fail("expansion shell %s: %s" % [unit_id, err])
 	_note("console", "%s (shell)" % ExpansionCatalog.label_of(unit_id))
+	_touch(unit_id)
 	return true
 
 
@@ -132,6 +145,7 @@ func override_arcade_bay_shell(kind: String, fields: Dictionary) -> bool:
 	if not err.is_empty():
 		return _fail("arcade bay %s: %s" % [kind, err])
 	_note("console", "%s (model)" % str(ArcadeBayUnit.LABELS.get(kind, ArcadeBayShells.OTHER_KINDS.get(kind, kind))))
+	_touch(kind)
 	return true
 
 
@@ -413,6 +427,7 @@ func override_power_brick(brick_id: String, changes: Dictionary) -> bool:
 	if not err.is_empty():
 		return _fail("power brick %s: %s" % [brick_id, err])
 	_note("object", str(PowerBrickCatalog.row(brick_id).get("label", brick_id)))
+	_touch(brick_id)
 	return true
 
 
@@ -454,6 +469,7 @@ func override_console_stand(stand_id: String, changes: Dictionary) -> bool:
 	if not err.is_empty():
 		return _fail("console stand %s: %s" % [stand_id, err])
 	_note("object", StandCatalog.label_of(stand_id))
+	_touch(stand_id)
 	return true
 
 
@@ -474,6 +490,7 @@ func dress_arcade_cabinet(dress_id: String, row: Dictionary) -> bool:
 	var variants: Array = row.get("variants", [])
 	_note("object", "arcade cabinet dressing (%s)" % ("every cabinet" if variants.is_empty()
 		else ", ".join(PackedStringArray(variants))))
+	_touch("arcade")
 	return true
 
 
@@ -550,6 +567,7 @@ func shader(shader_name: String) -> Shader:
 ## Call `cb(node)` for every node of class `cls` added from now on — the way to
 ## decorate a RetroSystem, a RetroTV or any pickable without editing it.
 func on_node_added(cls: StringName, cb: Callable) -> void:
+	_touches_room = true
 	_hooks.watch_nodes(id, cls, cb)
 	_note("hook", "watches %s" % cls)
 
@@ -563,6 +581,7 @@ func on_node_added(cls: StringName, cb: Callable) -> void:
 ## with on_node_added; a later mod is told who has it, on its page in the Mods
 ## tab, and its callback is never connected. Returns whether this mod got it.
 func dress(cls: StringName, key: String, cb: Callable) -> bool:
+	_touches_room = true
 	var holder := _hooks.claim_dress(id, cls, key)
 	if not holder.is_empty():
 		_warn("%s (%s) is already dressed by mod '%s'; this mod's is not used"
@@ -576,6 +595,7 @@ func dress(cls: StringName, key: String, cb: Callable) -> bool:
 ## Call `cb(scene_id)` once a room has finished restoring its saved contents —
 ## the right moment to add something to a finished room.
 func on_scene_content_ready(cb: Callable) -> void:
+	_touches_room = true
 	var sm := _scene_manager()
 	if sm == null:
 		_warn("on_scene_content_ready: SceneManager is not available")
@@ -600,6 +620,7 @@ func mains_region() -> String:
 
 ## Call `cb(region: String)` whenever the player changes the mains region.
 func on_mains_region_changed(cb: Callable) -> void:
+	_touches_room = true
 	var wrapper := func(region: String) -> void:
 		cb.call(MainsRegions.resolve(region))
 	AppPrefs.mains_region_changed.connect(wrapper)
@@ -620,6 +641,100 @@ func register_mains_region(region_id: String, spec: Dictionary) -> bool:
 	return true
 
 
+# ── the menu ──────────────────────────────────────────────────────────────────
+
+## Add a menu theme, for the player to pick under OPTIONS > General > Menu Theme.
+##
+## `spec` is {label, tokens}: `tokens` is what the theme changes, as three
+## tables -- `colors`, `metrics`, `flags` (MenuThemeTokens lists every name) --
+## and everything it leaves out is the game's default. A color is "#rrggbb",
+## "#rrggbbaa" or [r, g, b(, a)]. `tokens_file` names a JSON file of the same
+## in the mod's folder instead, which is the whole of a theme that has no code.
+##
+## It may bring files of its own (MenuThemeAssets): `fonts` {body, heading,
+## icons}, `icons` {page id: picture} for the page buttons, a `background`
+## picture with `background_opacity`, and `sounds` {hover, press, page, open,
+## close} with `sound_volume_db`. One that will not load is gone without.
+##
+## A theme may also bring code: `shell`, a script that extends MenuShell and
+## lays the menu's frame out itself, and `pages`, {page id: scene} to show a
+## Control scene of its own in place of a built-in page ("about", "graphics" ...).
+## A theme with either is guarded: if the menu does not come up with it once,
+## the next menu is the default theme's.
+func register_menu_theme(theme_id: String, spec: Dictionary) -> bool:
+	if not _namespaced(theme_id, "menu theme id"):
+		return false
+	var row := spec.duplicate()
+	var file := str(spec.get("tokens_file", ""))
+	if not file.is_empty():
+		if not file.begins_with("res://mods/%s/" % id) or not FileAccess.file_exists(file):
+			return _fail("menu theme %s: tokens_file must be a file in res://mods/%s/" % [theme_id, id])
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(file))
+		if not (parsed is Dictionary):
+			return _fail("menu theme %s: %s is not a JSON table" % [theme_id, file])
+		row["tokens"] = parsed
+	for key: String in ["shell"]:
+		var path := str(row.get(key, ""))
+		if not path.is_empty() and not path.begins_with("res://mods/%s/" % id):
+			return _fail("menu theme %s: its %s must be in res://mods/%s/" % [theme_id, key, id])
+	var pages: Variant = row.get("pages", {})
+	if pages is Dictionary:
+		for page_id: String in pages:
+			if not str(pages[page_id]).begins_with("res://mods/%s/" % id):
+				return _fail("menu theme %s: its page for '%s' must be in res://mods/%s/"
+					% [theme_id, page_id, id])
+	# Every file a theme names is one of the mod's own.
+	var files: Dictionary = {"background": str(row.get("background", ""))}
+	for table: String in ["fonts", "icons", "sounds"]:
+		var named: Variant = row.get(table, {})
+		if named is Dictionary:
+			for key: String in named:
+				files["%s.%s" % [table, key]] = str(named[key])
+	for what: String in files:
+		var path := str(files[what])
+		if not path.is_empty() and not path.begins_with("res://mods/%s/" % id):
+			return _fail("menu theme %s: its %s must be in res://mods/%s/" % [theme_id, what, id])
+	var err := MenuThemeCatalog.register_mod_theme(theme_id, row, id)
+	if not err.is_empty():
+		return _fail("menu theme %s: %s" % [theme_id, err])
+	# What it names that the game does not know is said, not refused: a theme
+	# written for a newer build still loads on this one.
+	var unknown := PackedStringArray()
+	MenuThemeTokens.resolve(MenuThemeCatalog.tokens_of(theme_id), unknown)
+	for line: String in unknown:
+		_warn("menu theme %s: %s (ignored)" % [theme_id, line])
+	_note("menu_theme", str(row.get("label", theme_id)))
+	return true
+
+
+## Add a page to the spawn menu: the mod's settings, or anything else.
+##
+## `spec` is {label, under, icon, scene | settings} (MenuPageCatalog). `under`
+## is "" for a page of its own on the rail, or the page it is a tab of: "spawn",
+## "scene", "net", "mods", "cores" or "options". The page is a Control `scene`
+## of the mod's, or `settings`: rows the menu builds and keeps for it, each
+## {type, key, label, default, hint}, read and written through settings().
+func register_menu_page(page_id: String, spec: Dictionary) -> bool:
+	if not _namespaced(page_id, "menu page id"):
+		return false
+	var scene := str(spec.get("scene", ""))
+	if not scene.is_empty() and not scene.begins_with("res://mods/%s/" % id):
+		return _fail("menu page %s: its scene must be in res://mods/%s/" % [page_id, id])
+	var err := MenuPageCatalog.register_mod_page(page_id, spec, id)
+	if not err.is_empty():
+		return _fail("menu page %s: %s" % [page_id, err])
+	var under := str(spec.get("under", ""))
+	_note("menu_page", "%s (%s)" % [str(spec.get("label", page_id)),
+		"its own page" if under.is_empty() else "under %s" % under])
+	return true
+
+
+## This mod's settings: named values kept between runs, shared with a page of
+## `settings` rows registered above (ModSettings).
+func settings() -> ModSettings:
+	return ModSettings.for_mod(id)
+
+
 ## A writable folder of this mod's own, for settings. Use it with JsonStore.
 func store() -> String:
 	var dir := "user://mods/%s" % id
@@ -636,6 +751,28 @@ func log_line(msg: String) -> void:
 ## kind -> Array[String], for the Mods page. Observed, not declared.
 func contributions() -> Dictionary:
 	return _record.duplicate(true)
+
+
+## What a mod may add and still be nobody else's business in a session: how
+## this player's menu looks and what pages it has.
+const MENU_KINDS := ["menu_theme", "menu_page"]
+
+## Set by anything that reaches into the room without leaving a contribution.
+var _touches_room := false
+
+
+## True for a mod that adds to the MENU and nothing else: every contribution is
+## a menu theme or a menu page, and it asked for no hook and dressed nothing.
+## Such a mod is left out of the netplay mod check (ModManager.fingerprint):
+## two players whose menus look different are playing the same game. A mod that
+## registered nothing at all is NOT one: what it does, it does unseen.
+func menu_only() -> bool:
+	if _record.is_empty() or _touches_room:
+		return false
+	for kind: String in _record:
+		if not MENU_KINDS.has(kind):
+			return false
+	return true
 
 
 func problems() -> PackedStringArray:
@@ -708,7 +845,12 @@ func withdraw() -> void:
 	BatteryCell.drop_mod(id)
 	ArcadeDressing.drop_mod(id)
 	ArcadeProfiles.drop_mod(id)
+	MenuThemeCatalog.drop_mod(id)
+	MenuPageCatalog.drop_mod(id)
 	_hooks.drop_owner(id)
+	for thing_id: String in touched_ids.keys():
+		if touched_ids[thing_id] == id:
+			touched_ids.erase(thing_id)
 
 
 ## "2 consoles, 1 room, 4 props" — the one-line summary on a mod's list row.
@@ -726,6 +868,7 @@ static func _plural(kind: String, n: int) -> String:
 		"console": "console", "platform": "platform", "room": "room",
 		"object": "prop", "tv_shell": "TV cabinet", "controller": "peripheral",
 		"media": "media format", "scraper": "scraper mapping", "hook": "hook",
+		"menu_theme": "menu theme", "menu_page": "menu page",
 	}.get(kind, kind)
 	return word if n == 1 else word + "s"
 

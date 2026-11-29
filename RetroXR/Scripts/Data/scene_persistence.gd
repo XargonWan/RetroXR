@@ -52,6 +52,8 @@ const _STRING_FIELDS := [
 	"sight_side",
 	# Which case a game's case is (GameCase): "jewel" or "keep", the variant, a colour preset.
 	"case_family", "case_variant", "case_color",
+	# A music CD's case ("cd") or a DVD's ("dvd") instead of a game's, and the album or DVD it is for.
+	"media_kind", "media_path",
 ]
 const _NUMBER_FIELDS := [
 	"lid_angle", "scale_factor", "stereo_mode", "size_scale", "page_state",
@@ -248,6 +250,11 @@ const GENESIS_SCART_CABLE_SCENE := preload("res://Scenes/Objects/system_models/g
 const WII_DTERMINAL_CABLE_SCENE := preload("res://Scenes/Objects/system_models/wii/wii_dterminal_cable.tscn")
 const PS2_DTERMINAL_CABLE_SCENE := preload("res://Scenes/Objects/cables/ps2_dterminal_cable.tscn")
 const BALUN_SCENE := preload("res://Scenes/Objects/cables/balun_75_300.tscn")
+const TRANSFORMER_300_75_SCENE := preload("res://Scenes/Objects/cables/transformer_300_75.tscn")
+const COAX_CABLE_SCENE := preload("res://Scenes/Objects/cables/coax_cable.tscn")
+## Switch boxes with a GAME jack for a console's fixed RF lead (RfGameSwitch).
+const ATARI_SWITCH_BOX_SCENE := preload("res://Scenes/Objects/appliances/atari_switch_box.tscn")
+const ATARI_CX522_SCENE := preload("res://Scenes/Objects/appliances/atari_cx522.tscn")
 const F_TO_IEC_ADAPTER_SCENE := preload("res://Scenes/Objects/cables/f_to_iec_adapter.tscn")
 ## The DVI, HDMI and DisplayPort variants' leads.
 const DVI_SL_CABLE_SCENE := preload("res://Scenes/Objects/cables/dvi_sl_cable.tscn")
@@ -256,6 +263,12 @@ const DVI_A_VGA_CABLE_SCENE := preload("res://Scenes/Objects/cables/dvi_a_vga_ca
 const HDMI_MINI_CABLE_SCENE := preload("res://Scenes/Objects/cables/hdmi_mini_cable.tscn")
 const HDMI_MICRO_CABLE_SCENE := preload("res://Scenes/Objects/cables/hdmi_micro_cable.tscn")
 const MINI_DISPLAYPORT_CABLE_SCENE := preload("res://Scenes/Objects/cables/mini_displayport_cable.tscn")
+## USB leads: USB-A to each device end, and USB-C at both ends.
+const USB_B_CABLE_SCENE := preload("res://Scenes/Objects/cables/usb_b_cable.tscn")
+const USB_MICRO_B_CABLE_SCENE := preload("res://Scenes/Objects/cables/usb_micro_b_cable.tscn")
+const USB_MINI_B_CABLE_SCENE := preload("res://Scenes/Objects/cables/usb_mini_b_cable.tscn")
+const USB_C_CABLE_SCENE := preload("res://Scenes/Objects/cables/usb_c_cable.tscn")
+const USB_C_C_CABLE_SCENE := preload("res://Scenes/Objects/cables/usb_c_c_cable.tscn")
 ## DVI-D and DisplayPort leads, a computer's to a set's.
 const DVI_CABLE_SCENE := preload("res://Scenes/Objects/cables/dvi_cable.tscn")
 const DISPLAYPORT_CABLE_SCENE := preload("res://Scenes/Objects/cables/displayport_cable.tscn")
@@ -404,6 +417,8 @@ const XBOX_MU_SCENE          := preload("res://Scenes/Objects/controllers/xbox/x
 const DC_MICROPHONE_SCENE    := preload("res://Scenes/Objects/controllers/dreamcast/dc_microphone.tscn")
 const GC_MICROPHONE_SCENE    := preload("res://Scenes/Objects/controllers/gamecube/gc_microphone.tscn")
 const N64_VRU_SCENE          := preload("res://Scenes/Objects/controllers/n64/n64_vru.tscn")
+const N64_VRU_MIC_HOLDER_SCENE := preload("res://Scenes/Objects/controllers/n64/n64_vru_mic_holder_controller.tscn")
+const N64_VRU_NECK_HOLDER_SCENE := preload("res://Scenes/Objects/controllers/n64/n64_vru_mic_holder_neck.tscn")
 const TRANSFER_PAK_SCENE     := preload("res://Scenes/Objects/controllers/n64/transfer_pak.tscn")
 const SENSOR_BAR_SCENE       := preload("res://Scenes/Objects/system_models/wii/sensor_bar.tscn")
 const RF_SWITCH_SCENE        := preload("res://Scenes/Objects/appliances/rf_switch.tscn")
@@ -467,9 +482,18 @@ const LEAD_SCENES := {
 	"hdmi_mini_cable": HDMI_MINI_CABLE_SCENE,
 	"hdmi_micro_cable": HDMI_MICRO_CABLE_SCENE,
 	"mini_displayport_cable": MINI_DISPLAYPORT_CABLE_SCENE,
+	"usb_b_cable": USB_B_CABLE_SCENE,
+	"usb_micro_b_cable": USB_MICRO_B_CABLE_SCENE,
+	"usb_mini_b_cable": USB_MINI_B_CABLE_SCENE,
+	"usb_c_cable": USB_C_CABLE_SCENE,
+	"usb_c_c_cable": USB_C_C_CABLE_SCENE,
 	"wii_dterminal_cable": WII_DTERMINAL_CABLE_SCENE,
 	"ps2_dterminal_cable": PS2_DTERMINAL_CABLE_SCENE,
 	"balun_75_300": BALUN_SCENE,
+	"transformer_300_75": TRANSFORMER_300_75_SCENE,
+	"coax_cable": COAX_CABLE_SCENE,
+	"atari_switch_box": ATARI_SWITCH_BOX_SCENE,
+	"atari_cx522": ATARI_CX522_SCENE,
 	"f_to_iec_adapter": F_TO_IEC_ADAPTER_SCENE,
 	"displayport_cable": DISPLAYPORT_CABLE_SCENE,
 	"ps2_jp21_cable": PS2_JP21_CABLE_SCENE,
@@ -501,6 +525,8 @@ const LEAD_SCENES := {
 	# A JAMMA harness lead: a cabinet's back socket to a bay's.
 	"jamma_cable": JAMMA_CABLE_SCENE,
 	"rf_switch": RF_SWITCH_SCENE,
+	# The AV selector's twin lead to the Satellaview (SatellaviewAvLead), its far plugs captive in the selector.
+	"satellaview_av_lead": preload("res://Scenes/Objects/cables/satellaview_av_lead.tscn"),
 	# The regional switches, both RfSwitch: the Famicom's HVC-003 (FamicomRfSwitch)
 	# and the PAL SNSP-003 (PalRfSwitch), whose box is its TV plug.
 	"rf_switch_famicom": preload("res://Scenes/Objects/appliances/rf_switch_famicom.tscn"),
@@ -563,6 +589,8 @@ const PLAIN_SCENES := {
 	"surround_amp": SURROUND_AMP_SCENE,
 	# Pose only: the slide is a VRSlider, saved with the articulated controls.
 	"av_switch": AV_SWITCH_SCENE,
+	# Pose only: which input it passes it chooses itself, and its two leads are saved as leads, seated in it by name.
+	"satellaview_av_selector": preload("res://Scenes/Objects/appliances/satellaview_av_selector.tscn"),
 	# Tokens name the height in centimetres, so a third stand is a third row
 	# rather than a rename of these two.
 	"speaker_stand_120": SPEAKER_STAND_120,
@@ -717,6 +745,8 @@ const PLAIN_SCENES := {
 	# A pose here; which controller socket it is in is applied by
 	# _apply_references, and its microphone rides the cord.
 	"n64_vru": N64_VRU_SCENE,
+	"n64_vru_mic_holder": N64_VRU_MIC_HOLDER_SCENE,
+	"n64_vru_neck_holder": N64_VRU_NECK_HOLDER_SCENE,
 	# The bar's own entry is a pose; which console it is plugged into is applied
 	# afterwards by _apply_references, like the remote's pairing.
 	"sensor_bar": SENSOR_BAR_SCENE,
@@ -1607,6 +1637,12 @@ static func _entry_validation_error(entry: Dictionary, ids: Dictionary) -> Strin
 			var ref_error := _reference_validation_error(ref, ids)
 			if not ref_error.is_empty():
 				return "%s member %s" % [key, ref_error]
+	if entry.has("rf_lead"):
+		if not entry["rf_lead"] is Dictionary or not (entry["rf_lead"] as Dictionary).get("port", null) is String:
+			return "rf_lead is not a {device, port} record"
+		var rf_error := _reference_validation_error((entry["rf_lead"] as Dictionary).get("device"), ids)
+		if not rf_error.is_empty():
+			return "rf_lead device %s" % rf_error
 	if entry.has("tv_inputs"):
 		if not entry["tv_inputs"] is Array:
 			return "tv_inputs is not an array"
@@ -2170,6 +2206,7 @@ static func _restore_kind_rows() -> Array:
 		[GcMicrophone, &"_restore_gc_microphone"],
 		[Dmg07Adapter, &"_restore_dmg07"],
 		[N64Vru, &"_restore_n64_vru"],
+		[N64VruMicHolder, &"_restore_n64_vru_mic_holder"],
 		[InputReceiver, &"_restore_receiver"],
 		[RetroMultitap, &"_restore_multitap"],
 		[FourPlayerAdapter, &"_restore_four_player"],
@@ -2197,6 +2234,11 @@ func _restore_system(root: Node, _id: int, obj: Node, spawned: Dictionary, rec: 
 	var tv := _resolve_ref(root, spawned, rec.get("tv")) as RetroTV
 	if tv:
 		sys.restore_cable_connection(tv, 0, _tv_input(tv_inputs, 0))
+	var rf_rec: Variant = rec.get("rf_lead")
+	if rf_rec is Dictionary:
+		var rf_dev := _resolve_ref(root, spawned, (rf_rec as Dictionary).get("device")) as Node
+		if rf_dev != null:
+			sys.restore_rf_lead(rf_dev, str((rf_rec as Dictionary).get("port", "")))
 	# Extra video-out channels (dual-screen handhelds: ch 1 = BOTTOM). A save
 	# made against a model with more channels than this one has is truncated —
 	# restore_cable_connection would silently fold the overflow onto ch 0.
@@ -2415,6 +2457,17 @@ func _restore_gc_microphone(root: Node, _id: int, obj: Node, spawned: Dictionary
 		(obj as GcMicrophone).restore_seat(mic_sys, mic_slot)
 
 
+func _restore_n64_vru_mic_holder(root: Node, _id: int, obj: Node, spawned: Dictionary, rec: Dictionary) -> void:
+	var holder := obj as N64VruMicHolder
+	# On a controller's grip (NUS-025), and holding a unit's microphone: each a reference, either may be null.
+	var pad := _resolve_ref(root, spawned, rec.get("pad")) as Node3D
+	if pad != null:
+		holder.restore_mount(pad)
+	var unit := _resolve_ref(root, spawned, rec.get("mic")) as N64Vru
+	if unit != null:
+		holder.restore_mic(unit)
+
+
 func _restore_n64_vru(root: Node, _id: int, obj: Node, spawned: Dictionary, rec: Dictionary) -> void:
 	var vru_port := int(rec.get("port", -1))
 	var vru_sys := _resolve_ref(root, spawned, rec.get("system")) as RetroSystem
@@ -2481,6 +2534,8 @@ func _restore_peripheral(root: Node, id: int, obj: Node, spawned: Dictionary, re
 		(obj as Wiimote).restore_extension(
 			_resolve_ref(root, spawned, rec.get("extension")) as Node3D)
 	if obj is RetroController:
+		(obj as RetroController).set_physical_pad(str(rec.get("pad_guid", "")),
+			int(rec.get("pad_ordinal", 0)), str(rec.get("pad_name", "")))
 		# The pak goes back whether or not the pad was plugged into anything —
 		# a loose N64 controller can still have one in it. A Transfer Pak
 		# re-seats its own cartridge from its own entry, so this is one call.
@@ -2845,6 +2900,11 @@ func _serialize_system(sys: RetroSystem, id: int, n3d: Node3D,
 		"video_out": sys.video_out_enabled,
 		"ignore_gravity": sys.ignore_gravity,
 	})
+	# A console wired to an RF lead: where its phono end is. Omitted while it is loose
+	# or on a console without one, so no other room changes.
+	var rf_seat := sys.rf_lead_seat()
+	if not rf_seat.is_empty():
+		result["rf_lead"] = {"device": _ref(node_to_id, rf_seat["device"]), "port": rf_seat["port"]}
 	# A cabinet with its art taken off; omitted while it is on (the default), so no room changes.
 	if not sys.cabinet_art_enabled:
 		result["cabinet_art"] = false
@@ -3141,6 +3201,9 @@ static func _save_kind_rows() -> Array:
 		# their own, so the unit records the socket it is in — and whether its
 		# microphone is in its jack, which is a thing a player can undo.
 		[N64Vru, "n64_vru", &"_n64_vru_fields"],
+		# The microphone in its seat is a reference to the unit it belongs to: the
+		# microphone has no entry of its own. Its type is its kind's.
+		[N64VruMicHolder, "", &"_n64_vru_mic_holder_entry"],
 		# Pose only, for the Nunchuk's reason: which remote it is seated in is saved
 		# on that remote.
 		[MotionPlus, "motion_plus"],
@@ -3219,6 +3282,7 @@ static func _save_kind_rows() -> Array:
 		[SurroundAmp, "surround_amp", &"_surround_amp_fields"],
 		# Pose only: which input the slide is on is its VRSlider (the articulated controls).
 		[AvSwitch, "av_switch"],
+		[SatellaviewSelector, "satellaview_av_selector"],
 		# Deliberately not a pose-only object. The root never moves — the two
 		# cabinets are separate bodies the player carries around one at a time — so
 		# the root's transform says nothing about where either of them is.
@@ -3381,6 +3445,11 @@ func _n64_vru_fields(vru: N64Vru, node_to_id: Dictionary) -> Dictionary:
 	}
 
 
+func _n64_vru_mic_holder_entry(holder: N64VruMicHolder, id: int, n3d: Node3D, node_to_id: Dictionary) -> Dictionary:
+	var type := "n64_vru_neck_holder" if holder.kind == "neck" else "n64_vru_mic_holder"
+	return _base(id, type, n3d).merged({"mic": _ref(node_to_id, holder.held_unit()), "pad": _ref(node_to_id, holder.mounted_on)})
+
+
 func _gb_printer_fields(printer: GbPrinter, _node_to_id: Dictionary) -> Dictionary:
 	return {"paper": printer.paper_roll}
 
@@ -3480,6 +3549,8 @@ func _game_case_fields(c: RetroGameCase, _node_to_id: Dictionary) -> Dictionary:
 		"case_family": c.case_family,
 		"case_variant": c.case_variant,
 		"case_color": c.case_color,
+		"media_kind": c.media_kind,
+		"media_path": c.media_path,
 	}
 
 
@@ -3744,6 +3815,12 @@ func _serialize_peripheral(node: Node, id: int, n3d: Node3D, node_to_id: Diction
 		# scene of its own, so the type above maps the whole family back onto the
 		# generic grey pad. The scene is what tells them apart.
 		entry["scene"] = node.scene_file_path
+		# The physical pad that plays it, if one does. Left out when none.
+		var rc := node as RetroController
+		if not rc.pad_guid.is_empty():
+			entry["pad_guid"] = rc.pad_guid
+			entry["pad_name"] = rc.pad_name
+			entry["pad_ordinal"] = rc.pad_ordinal
 		# Which pak is in the back of this pad. Saved on the CONTROLLER for the
 		# reason the Wii Remote's dongle is: the port is the end that means
 		# something, and the pak's own entry is only where it is lying.
@@ -4530,6 +4607,8 @@ func _load_game_case(data: Dictionary) -> Node3D:
 	c.case_family = str(data.get("case_family", ""))
 	c.case_variant = str(data.get("case_variant", ""))
 	c.case_color = str(data.get("case_color", ""))
+	c.media_kind = str(data.get("media_kind", ""))
+	c.media_path = str(data.get("media_path", ""))
 	return c
 
 

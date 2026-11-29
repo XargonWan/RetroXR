@@ -29,7 +29,9 @@
 ##             mod's shell that has none (it goes in the model's own inlet).
 ##   (A mod's model row can carry its own as `"power": {...}`, these same fields.)
 ##   through   "controller": the supply comes up a controller's cord from the pack or
-##             tap on it (the Virtual Boy; VbController, VbPowerUnit).
+##             tap on it (the Virtual Boy; VbController, VbPowerUnit). "rf_lead": up the
+##             console's fixed RF lead from the switch box its phono end is in, whose
+##             POWER jack takes the adapter (the 4-port 5200's CX522; RfGameSwitch).
 class_name PowerProfiles
 extends RefCounted
 
@@ -84,8 +86,6 @@ const _ROWS := {
 		"bay": {"size": "AA", "count": 2, "along": "x", "at": [0.0, 0.28]}},
 	# No DC jack on a GBA: the AGB-008 module goes in the bay instead of the cells.
 	"game_boy_advance":         {"cells": "2 x AA", "brick": "agb_power_module"},
-	"game_boy_advance_primitive": {"cells": "2 x AA", "brick": "agb_power_module",
-		"bay": {"size": "AA", "count": 2, "along": "x", "at": [0.0, 0.05]}},
 	"game_boy_advance_sp_primitive": {"internal": true, "brick": "ags_ac_adapter"},
 	"nds_primitive":            {"internal": true, "brick": "ags_ac_adapter"},
 	"n3ds_primitive":           {"internal": true, "brick": "wap_ac_adapter"},
@@ -122,6 +122,11 @@ const _ROWS := {
 	# underneath (where on the real drive is not verified).
 	"fds":                      {"inlet": "dc", "takes": "5.5x2.1", "brick": "hvc025_ac_adapter",
 		"cells": "6 x C", "bay": {"size": "C", "count": 6, "along": "x", "at": [0.0, 0.0]}},
+	# The Satellaview's DC IN takes the Super NES's fat plug: the AV selector's lead (SHVC-030),
+	# or the SHVC-032 itself. Its DC OUT (`dc_out`) has power while its DC IN does, and the
+	# SHVC-033 relay carries it up into the Super Famicom's DC IN (ExpansionPower, DcOutlet).
+	"satellaview":              {"inlet": "dc", "plug": "snes_dc_plug", "brick": "shvc032_ac_adapter",
+		"dc_out": "snes_dc_plug"},
 	# Nothing on the console: the VUE-007 pack (6 x AA) or the VUE-011 tap clips onto
 	# the controller, and the supply comes up its cord.
 	"virtualboy":               {"cells": "6 x AA, in the controller's pack", "through": "controller"},

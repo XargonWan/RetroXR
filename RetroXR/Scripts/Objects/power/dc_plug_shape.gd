@@ -27,6 +27,10 @@ const BARRELS := {
 	"eiaj_03": [4.75, 1.7, 9.5],
 	# The SNS-002's own: a fat sleeve with a pin of its own in the hole.
 	"snes_dc_plug": [6.9, 4.1, 9.5],
+	# The Satellaview's BS lead (the AV selector's): a bare pin 3.1 across, 9 long.
+	"satellaview_bs": [3.1, 0.0, 9.0],
+	# The Atari 2600's 3.5 mm mono phone plug: a solid shaft 14 out of the body (atari/2600/psu plug).
+	"ts_3_5_plug": [3.5, 0.0, 14.0],
 }
 ## Keyed plugs' tongues: width, height, length out of the body, mm (estimates from the
 ## connectors' photographs; only the look rests on them).
@@ -35,12 +39,18 @@ const TONGUES := {
 	"wii_dc_plug": [9.0, 11.0, 7.0],
 	# The Wii U's yellow-keyed block (RetroXR-models common/wiiu_ports.py: 9.9 x 5.2).
 	"wiiu_dc_plug": [9.6, 4.9, 8.0],
+	# The Xbox 360's keyed six-cell face (RetroXR-models microsoft/xbox360/common/x360_ports.py: 14.6 x 15.6).
+	"xbox360_dc_plug": [14.2, 15.2, 15.0],
 	# The GamePad's (WUP-011): a small flat tongue (ESTIMATED).
 	"wiiu_gamepad_dc_plug": [6.0, 2.8, 6.0],
 	"dsi_dc_plug": [5.0, 2.6, 5.0],
 	"ext2_plug": [11.0, 3.4, 5.5],
 	# The CO24471's blue tip over the console's two round pins (atari/7800/psu).
 	"atari7800_dc_plug": [6.4, 5.6, 5.5],
+	# The 55416's keyed four-contact block (coleco/colecovision/psu).
+	"colecovision_dc_plug": [20.0, 14.5, 11.0],
+	# The Channel F's cord in its grommet (fairchild/channel-f/console): a short stub.
+	"channelf_cord": [5.0, 5.0, 3.0],
 }
 const METAL := Color(0.74, 0.72, 0.66)
 const HOLE := Color(0.03, 0.03, 0.035)

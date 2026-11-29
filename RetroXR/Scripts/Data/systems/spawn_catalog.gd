@@ -171,6 +171,10 @@ const _PERIPHERALS: Dictionary = {
 		{"kind": "peripheral", "label": "Controller Pak", "spawn": "controller_pak"},
 		{"kind": "peripheral", "label": "Transfer Pak", "spawn": "transfer_pak"},
 		{"kind": "peripheral", "label": "Voice Recognition Unit", "spawn": "n64_vru"},
+		# The two holders the VRU's microphone was sold with: one over a controller's
+		# middle grip, one worn round the neck (N64VruMicHolder).
+		{"kind": "peripheral", "label": "VRU Mic Holder (NUS-025)", "spawn": "n64_vru_mic_holder"},
+		{"kind": "peripheral", "label": "VRU Neck Holder (NUS-022)", "spawn": "n64_vru_neck_holder"},
 		# An AV MULTI OUT at the machine and three phonos at the set, so a plain
 		# composite lead fits the television and nothing at this end. Nintendo's
 		# SNS-008, shared by the Super Nintendo, the N64 and the GameCube.
@@ -289,6 +293,11 @@ const _PERIPHERALS: Dictionary = {
 	# because it wears its own connector and only fits a Super NES; the generic one
 	# stays universal. The primitives are NOT dropped from this card — there is no
 	# SNES console model or pad yet, so they are still the way to play it.
+	# The Satellaview set's AV selector (SHVC-030): the Super Famicom's phono AV in, the set's out, and the lead
+	# that powers the unit (SatellaviewSelector). The SHVC-032 adapter and SHVC-033 relay come by their `fits`.
+	"satellaview": [
+		{"kind": "peripheral", "label": "AV Selector (SHVC-030)", "spawn": "satellaview_av_selector"},
+	],
 	"snes": [
 		{"kind": "peripheral", "label": "SNES Mouse", "spawn": "snes_mouse"},
 		# The N64's lead: Nintendo's SNS-008 shipped with the Super Nintendo first.
@@ -590,6 +599,11 @@ const _SP_PHONES_ADAPTER: Dictionary = {"kind": "peripheral",
 ##
 ## A hardware row is labelled by its registry row rather than by the system's
 ## name, so a platform with two models says which is which.
+## Bumped by every register_* and drop_mod here: what a card shows changed. Read
+## by anything that keeps what items_for made (SpawnMenuSpawnView's cards).
+static var revision := 0
+
+
 static func items_for(systemid: String) -> Array:
 	return _with_offered_variants(_items_for(systemid), systemid)
 
@@ -615,6 +629,7 @@ static var _offered_variants: Dictionary = {}
 ## GameCube and Wii pages too. A card's own offer wins over the token's.
 static func register_mod_row_variants(spawn: String, variants: Array, owner_id: String,
 		systemid: String = "") -> String:
+	revision += 1
 	if spawn.is_empty():
 		return "no spawn token"
 	if variants.is_empty():
@@ -676,6 +691,8 @@ static func _items_for(systemid: String) -> Array:
 		# _units_carded_here.
 		unit_items.append(_unit_item(systemid))
 		unit_items.append_array(_units_carded_here(systemid))
+		# And what it carries into the room (_PERIPHERALS: the Satellaview's AV selector).
+		unit_items.append_array(_peripheral_rows(systemid))
 		unit_items.append_array(_unit_power_items(systemid))
 		return unit_items
 
@@ -1229,15 +1246,29 @@ const ELECTRONICS := [
 	["Mini DisplayPort to DisplayPort Cable", "mini_displayport_cable"],
 	# An F-type lead (an aerial's, an RF switch's) onto a US set's 300-ohm VHF terminals.
 	["75-300 Ohm Balun", "balun_75_300"],
+	# The other way round: twin-lead spade lugs (an Atari switch box's) on its screws, a coax lead from its F socket.
+	["300-75 Ohm Transformer", "transformer_300_75"],
+	# A male F plug at each end: an F socket to a set's F aerial socket.
+	["Coax Cable", "coax_cable"],
 	# An F-type lead into a PAL set's Belling-Lee aerial socket.
 	["F to Belling-Lee Adapter", "f_to_iec_adapter"],
 	["3.5 mm Cable",   "trs_cable"],
+	# A white (left) and a red (right) phono lead, a plug at each end: a deck's or a console's
+	# AUDIO OUT to a set's, an amplifier's or a speaker's AUDIO IN.
+	["Stereo RCA Cable", "stereo_rca_cable"],
 	# A 3.5 mm stereo plug to a white and a red phono jack: a PHONES jack's sound onto a pair of phono leads.
 	["3.5 mm to RCA Adapter", "trs_rca_adapter"],
 	# A SCART plug with three phono jacks: a composite lead into a set that has only SCART (composite quality).
 	["SCART Adapter", "scart_adapter"],
 	["Ethernet Cable", "ethernet_cable"],
 	["Ethernet Hub",   "ethernet_hub"],
+	# USB leads, USB-A at the host's end: a console's USB socket takes it. The device ends'
+	# sockets are UsbMicroBPort / UsbMiniBPort / UsbCPort, for a mod's device.
+	["USB-A to USB-B Cable",     "usb_b_cable"],
+	["USB-A to Micro-B Cable",   "usb_micro_b_cable"],
+	["USB-A to Mini-B Cable",    "usb_mini_b_cable"],
+	["USB-A to USB-C Cable",     "usb_c_cable"],
+	["USB-C to USB-C Cable",     "usb_c_c_cable"],
 	# Held, the loudspeakers offer their finishes: black, or the 1990s computer beige.
 	["Speakers",       "speaker_pair", SpeakerFinish.VARIANTS],
 	# Portable on-ear headphones on a 1.2 m cord: into any headphone jack (a handheld's, a set's).
@@ -1272,6 +1303,7 @@ static var _mod_spawnables: Dictionary = {}
 ## told it succeeded, and its console's spawn card would simply have no pads.
 static func register_mod_peripherals(systemid: String, items: Array,
 		owner_id: String) -> String:
+	revision += 1
 	if systemid.is_empty():
 		return "systemid is empty"
 	if items.is_empty():
@@ -1304,6 +1336,7 @@ static func register_mod_peripherals(systemid: String, items: Array,
 ## is refused rather than quietly put on Objects, where its author would never look.
 static func register_mod_spawnable(type: String, menu: Dictionary,
 		owner_id: String) -> String:
+	revision += 1
 	if type.is_empty():
 		return "spawnable type is empty"
 	var tab := str(menu.get("tab", DEFAULT_SPAWN_TAB)).strip_edges().to_lower()
@@ -1367,7 +1400,36 @@ static func objects() -> Array:
 	return tab_rows("objects")
 
 
+## What a case's variant is called on its row. One with no name here (a model added since) is named by its id.
+const CASE_NAMES := {
+	"jewel": {"single": "Standard", "double": "Double (2 discs)", "fatbox2": "Fat Box (2 discs)",
+		"fatbox4": "Fat Box (4 discs)", "pal": "PlayStation PAL", "pal_mini": "PAL, short",
+		"pal_multi2": "PlayStation PAL (2 discs)", "pal_multi4": "PlayStation PAL (4 discs)", "longbox": "Long Box",
+		"slim": "Slim", "dc_pal": "Dreamcast PAL", "cdi": "CD-i"},
+	"keep": {"single": "Standard (DVD)", "double": "Double (2 discs)", "triple": "Triple (3 discs)",
+		"multi5": "Multi (5 discs)", "ps2": "PlayStation 2", "gc": "GameCube", "gc_double": "GameCube (2 discs)",
+		"gc_double_pal": "GameCube PAL (2 discs)", "gc_jp": "GameCube Japan", "gc_jp_double": "GameCube Japan (2 discs)",
+		"saturn_pal": "Saturn PAL", "bluray": "Blu-ray", "bluray_game": "Blu-ray Game (PS3)", "x360": "Xbox 360",
+		"wiiu": "Wii U", "umd": "UMD (PSP)", "3do_long": "3DO Long Box"},
+}
+const CASE_FAMILY_NAMES := {"jewel": "Jewel Case", "keep": "Poly Case"}
+const CASE_TOKEN := "game_case:"
+
+
+## Every case there is, empty, as [label, token] rows: each variant of each family GameCaseModel has a model of,
+## in the order its contract lists them. Shown on the Objects tab when AppPrefs.cases_in_objects is on.
+static func case_rows() -> Array:
+	var out: Array = []
+	for family: String in CASE_FAMILY_NAMES:
+		for variant: String in GameCaseModel.variants_of(family):
+			var names: Dictionary = CASE_NAMES.get(family, {})
+			out.append(["%s: %s" % [CASE_FAMILY_NAMES[family], str(names.get(variant, variant.capitalize()))],
+				"%s%s:%s" % [CASE_TOKEN, family, variant]])
+	return out
+
+
 static func drop_mod(owner_id: String) -> void:
+	revision += 1
 	# Row by row, not systemid by systemid. Two mods may both add pads to the
 	# same console -- a console mod and a controller pack, say -- and they land
 	# in one list, so erasing the systemid took the other mod's rows with it and
@@ -1485,6 +1547,7 @@ enum TokenKind {
 	MEMCARD,        ## "memcard:<family>:<card_id>" -- family, card_id (an EXISTING card)
 	BLANK_MEMCARD,  ## "<family>_memory_card" -- family (a new blank card)
 	PAD_RECEIVER,   ## "pad_receiver:<guid>:<ordinal>" -- guid, ordinal
+	CASE,           ## "game_case:<family>:<variant>" -- family, case_variant (an empty case)
 	TV_SHELL,       ## "tv:<shell>" -- shell
 	CONSOLE_STAND,  ## "console_stand:<id>" -- stand_id (a StandCatalog id)
 	POWER_BRICK,    ## "power_brick:<id>" -- brick_id (a PowerBrickCatalog id); variant = its region's model
@@ -1545,6 +1608,11 @@ static func parse_token(raw: String) -> Dictionary:
 		parsed["kind"] = TokenKind.PAD_RECEIVER
 		parsed["guid"] = fields[0] if fields.size() > 0 else ""
 		parsed["ordinal"] = int(fields[1]) if fields.size() > 1 else 0
+	elif type.begins_with(CASE_TOKEN):
+		var fields := type.substr(CASE_TOKEN.length()).split(":")
+		parsed["kind"] = TokenKind.CASE
+		parsed["family"] = fields[0] if fields.size() > 0 else "jewel"
+		parsed["case_variant"] = fields[1] if fields.size() > 1 else "single"
 	elif type.begins_with("tv:"):
 		parsed["kind"] = TokenKind.TV_SHELL
 		parsed["shell"] = type.substr("tv:".length())

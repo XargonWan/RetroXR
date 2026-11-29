@@ -682,6 +682,31 @@ the limit and the GPU became it.
 - Script profile (`vrsprobe` `profile_scripts`, debug): 7.7 ms a frame in 619 callbacks of 127 scripts; the 213
   grab drivers are 0.9 ms (call overhead, the rest early-out), everything else 0.05-0.6 ms each.
 
+### The governor judges loaded rooms at the player's settings (2026-11-29)
+
+A Quest's bedroom was stored at step 6/6 (eye 0.8x, MSAA off) at a 2.0x eye buffer, though the EMPTY bedroom holds
+72 fps at 2.0x with the governor off (`VrApi`: 72.4 and 72.5 fps, App 8.3-8.6 ms, MSAA 2x, foveation 2, a still
+headset). Two causes, both fixed in `quality_governor.gd`:
+
+- It judged the room behind a loading curtain: the menu built 541 previews behind one for 8.6 minutes at 46-67 fps.
+  Nothing is judged while `LoadingOverlay` is up, and a room's arrival waits for the last curtain to lift.
+- Its memory was keyed by the room alone and only ever raised, so one bad session stuck at every setting after it.
+  **The memory is GONE (later the same day)**: every room starts from the player's settings, nothing is saved, and
+  the old `user://quality_governor.json` is deleted at the first room. Keyed by settings, one heavy Wii U session
+  still lowered that room at those settings at every launch after it.
+
+The Graphics page shows the governor's live state under its switch (`QualityManager.governor_status()`,
+`SpawnMenuGraphicsView.governor_line`): the step, what each step lowered against the player's own value, and the
+last window's frame rate and GPU time. `quality_tests` `auto/` `line/` `up/`.
+
+**It steps back up** (a heavy core switched off leaves the room light again): a window counts toward it when the
+frame rate holds AND Godot's GPU timer for the root viewport (`viewport_get_measured_render_time_gpu`), scaled by
+what undoing the last step costs, fits in 75% of the frame (13.9 ms at 72 Hz; the compositor's ~2.3 ms is not in
+the reading). Three such 4 s windows in a row undo one step. An eye-buffer step costs its pixel ratio (0.9x back to
+a 1.75x setting is 3.8x, so it waits for a light room), MSAA 1.3x and a cull 1.15x (estimates). A step down within
+30 s of a step up doubles the windows wanted (up to 24). No GPU reading, no step up (logged once). Whether the
+timer reads on a Quest's multiview frame is OWED a device check.
+
 ### Physics ticks once per displayed frame on a headset (2026-11-13, late)
 
 With the quality governor at its last step the room held 68-71, not 72, with the GPU at 88-92% and App ~11.4 ms:
@@ -723,6 +748,29 @@ eye buffer 0.8, the same pose; `Tools/perf/quest_eye_pass.py <trace>...` prints 
 - So the levers, in order: fewer VERTICES (LODs that actually drop on the dense console models; the props' vertex
   shader, 176 ALU, is worth reading), then fewer bins (MSAA, eye buffer), then draws. MSAA comes back for free
   only once the geometry it multiplies is small.
+
+### Meta's foveation is the default; RetroXR's own map flashed black (2026-11-29)
+
+`QualityManager.foveation_method` (Graphics > Foveation Method, saved as `foveation_method`): **Meta**
+(default) gives the renderer the headset's density map through `VRS_XR`; **Godot** is RetroXR's own
+generated map (`VRS_TEXTURE`, the sections below). The Godot map put fully black frames on a Quest 3's
+screen, about one in three (screen captures 5 of 15 black with it, 0 of 30 with foveation off), and a
+picture fixed in space after an eye buffer change. Not chased into the engine.
+
+- Meta's density maps exist only on eye images made while the OpenXR foveation level is ABOVE ZERO.
+  The project creates them at 0 (`xr/openxr/foveation_level=0`), which is why the runtime used to log
+  `chain has no foveation images` and why "XR_FB foveation is inert" was measured here before. With Meta
+  chosen, the level stays at 1-3, foveation Off included (the viewport just stops reading the map),
+  and eye images remade by an eye buffer resize take the level of the moment. A switch to Meta in a
+  session that began on Godot waits for the next resize or launch.
+- The tell is the runtime's own line, never ours: logcat `SwapChain_Vulkan_Foveated`
+  `Imported foveation resources` (the maps exist) against `chain has no foveation images`.
+- Measured by the player in the headset: Foveation High against Off at a 1.75x and 2.0x eye buffer, High
+  holds 72 fps and Off does not; the lower-rate edge cannot be seen. At Off, 1.75x had the GPU 99% busy
+  at its top clock (640 MHz), App 10-12 ms + TW 2.3 ms against 13.9.
+- Godot's PR #124344 (master, 2026-10-16: subsampled images with no density map, and a warning for
+  foveation without `VRS_XR`) is NOT in our 4.7.2 engine and is not needed for this: subsampled images
+  stay off and Meta's method sets `VRS_XR`.
 
 ### Foveation on the Quest 3 is a density map, and at eye 0.8 it buys little (2026-11-13, night)
 

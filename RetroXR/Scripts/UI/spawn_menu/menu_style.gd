@@ -17,44 +17,111 @@ class_name MenuStyle
 extends RefCounted
 
 # ── Palette ───────────────────────────────────────────────────────────────────
-const COLOR_BG           := Color(0.08, 0.08, 0.16, 0.96)
-const COLOR_NAV_ACTIVE   := Color(0.25, 0.25, 0.55)
-const COLOR_NAV_INACTIVE := Color(0.12, 0.12, 0.25)
-const COLOR_TITLE        := Color(0.9,  0.9,  1.0)
-const COLOR_LICENSE      := Color(0.65, 0.65, 0.80)
-const COLOR_DESC         := Color(0.55, 0.55, 0.68)
-const COLOR_BTN_DL       := Color(0.15, 0.45, 0.15)
+# The menu theme's colours under the names the menu has always used for them.
+# `static var`, not `const`: MenuTheme writes them (refresh) when the theme
+# changes, and every `MenuStyle.COLOR_*` read picks up the theme in use. What a
+# name MEANS is fixed; a theme only says what colour that is.
+static var COLOR_BG: Color
+static var COLOR_NAV_ACTIVE: Color
+static var COLOR_NAV_INACTIVE: Color
+static var COLOR_TITLE: Color
+static var COLOR_LICENSE: Color
+static var COLOR_DESC: Color
+static var COLOR_BTN_DL: Color
 ## Lighter than COLOR_BTN_DL, which is a button fill and unreadable as text here.
-const COLOR_RECOMMENDED  := Color(0.45, 0.85, 0.45)
+static var COLOR_RECOMMENDED: Color
 ## Netplay, by strategy, brightest first. Light enough to read as text: the only
-## other purple here is COLOR_TILE_ALT, a dark tile fill that is not.
-const COLOR_NETPLAY      := Color(0.70, 0.55, 1.00)
-const COLOR_NETPLAY_DET  := Color(0.56, 0.46, 0.78)
-const COLOR_NETPLAY_LOCK := Color(0.46, 0.40, 0.60)
-const COLOR_BTN_UPD      := Color(0.45, 0.30, 0.10)
-const COLOR_BTN_REUP     := Color(0.18, 0.18, 0.35)
-const COLOR_BTN_BUSY     := Color(0.25, 0.20, 0.10)
+## other purple here is the alternate tile fill, which is dark and is not.
+static var COLOR_NETPLAY: Color
+static var COLOR_NETPLAY_DET: Color
+static var COLOR_NETPLAY_LOCK: Color
+static var COLOR_BTN_UPD: Color
+static var COLOR_BTN_REUP: Color
+static var COLOR_BTN_BUSY: Color
 
 # Scrollbar. The track matches the recessed nav chrome; the grabber climbs in
 # brightness through hover and drag so the state reads from a metre away.
-const COLOR_SCROLL_TRACK   := Color(0.12, 0.12, 0.25)
-const COLOR_SCROLL_GRAB    := Color(0.30, 0.30, 0.60)
-const COLOR_SCROLL_GRAB_HI := Color(0.42, 0.42, 0.74)
-const COLOR_SCROLL_GRAB_ON := Color(0.55, 0.55, 0.90)
+static var COLOR_SCROLL_TRACK: Color
+static var COLOR_SCROLL_GRAB: Color
+static var COLOR_SCROLL_GRAB_HI: Color
+static var COLOR_SCROLL_GRAB_ON: Color
 
 # Scene view
-const COLOR_SCENE_ACTIVE   := Color(0.3, 0.5, 0.3)
-const COLOR_SCENE_INACTIVE := Color(0.15, 0.15, 0.30)
-const COLOR_BTN_SAVE       := Color(0.15, 0.45, 0.15)
-const COLOR_BTN_CLEAR      := Color(0.50, 0.15, 0.15)
-const COLOR_BTN_LOAD       := Color(0.15, 0.30, 0.55)
-const COLOR_SLOT_ACTIVE    := Color(0.20, 0.42, 0.20)
-const COLOR_SLOT_NORMAL    := Color(0.12, 0.12, 0.27)
+static var COLOR_SCENE_ACTIVE: Color
+static var COLOR_SCENE_INACTIVE: Color
+static var COLOR_BTN_SAVE: Color
+static var COLOR_BTN_CLEAR: Color
+static var COLOR_BTN_LOAD: Color
+static var COLOR_SLOT_ACTIVE: Color
+static var COLOR_SLOT_NORMAL: Color
+
+# Tiles (SystemGridBrowser, and every grid of things to spawn).
+static var COLOR_TILE: Color
+static var COLOR_TILE_HOVER: Color
+static var COLOR_TILE_ALT: Color
+static var COLOR_TILE_ALT_HOVER: Color
+static var COLOR_BADGE_HERE: Color
+
+# Status, as text.
+static var COLOR_OK: Color
+static var COLOR_WARN: Color
+static var COLOR_BAD: Color
+static var COLOR_PENDING: Color
 
 ## The spawn menu's OPTIONS type scale: a setting's name, and what it is set to
 ## (a slider's readout, a dropdown's choice, a text field's contents).
-const MENU_NAME_SIZE  := 22
-const MENU_VALUE_SIZE := 20
+static var MENU_NAME_SIZE: int = 22
+static var MENU_VALUE_SIZE: int = 20
+
+static var _loaded := false
+
+
+## Take the palette from the menu theme in use. MenuTheme calls it on every
+## change of theme; `_static_init` covers the first read.
+static func refresh() -> void:
+	_loaded = true
+	COLOR_BG = MenuTheme.color(&"bg")
+	COLOR_NAV_ACTIVE = MenuTheme.color(&"accent")
+	COLOR_NAV_INACTIVE = MenuTheme.color(&"surface")
+	COLOR_TITLE = MenuTheme.color(&"text")
+	COLOR_LICENSE = MenuTheme.color(&"text_soft")
+	COLOR_DESC = MenuTheme.color(&"text_dim")
+	COLOR_BTN_DL = MenuTheme.color(&"fill_positive")
+	COLOR_RECOMMENDED = MenuTheme.color(&"ok_text")
+	COLOR_NETPLAY = MenuTheme.color(&"netplay")
+	COLOR_NETPLAY_DET = MenuTheme.color(&"netplay_det")
+	COLOR_NETPLAY_LOCK = MenuTheme.color(&"netplay_lock")
+	COLOR_BTN_UPD = MenuTheme.color(&"fill_update")
+	COLOR_BTN_REUP = MenuTheme.color(&"surface_raised")
+	COLOR_BTN_BUSY = MenuTheme.color(&"fill_busy")
+	COLOR_SCROLL_TRACK = MenuTheme.color(&"scroll_track")
+	COLOR_SCROLL_GRAB = MenuTheme.color(&"scroll_grab")
+	COLOR_SCROLL_GRAB_HI = MenuTheme.color(&"scroll_grab_hover")
+	COLOR_SCROLL_GRAB_ON = MenuTheme.color(&"scroll_grab_pressed")
+	COLOR_SCENE_ACTIVE = MenuTheme.color(&"fill_selected")
+	COLOR_SCENE_INACTIVE = MenuTheme.color(&"surface_alt")
+	COLOR_BTN_SAVE = MenuTheme.color(&"fill_positive")
+	COLOR_BTN_CLEAR = MenuTheme.color(&"fill_danger")
+	COLOR_BTN_LOAD = MenuTheme.color(&"fill_info")
+	COLOR_SLOT_ACTIVE = MenuTheme.color(&"fill_slot_selected")
+	COLOR_SLOT_NORMAL = MenuTheme.color(&"surface")
+	COLOR_TILE = MenuTheme.color(&"tile")
+	COLOR_TILE_HOVER = MenuTheme.color(&"tile_hover")
+	COLOR_TILE_ALT = MenuTheme.color(&"tile_alt")
+	COLOR_TILE_ALT_HOVER = MenuTheme.color(&"tile_alt_hover")
+	COLOR_BADGE_HERE = MenuTheme.color(&"badge_here")
+	COLOR_OK = MenuTheme.color(&"ok_text")
+	COLOR_WARN = MenuTheme.color(&"busy")
+	COLOR_BAD = MenuTheme.color(&"bad")
+	COLOR_PENDING = MenuTheme.color(&"pending")
+	MENU_NAME_SIZE = MenuTheme.metric(&"name_font")
+	MENU_VALUE_SIZE = MenuTheme.metric(&"value_font")
+
+
+static func _static_init() -> void:
+	if not _loaded:
+		# Asking the theme for its id loads it, and loading it calls refresh().
+		MenuTheme.active_id()
 
 
 # ── Builders ──────────────────────────────────────────────────────────────────
@@ -64,7 +131,7 @@ const MENU_VALUE_SIZE := 20
 ## had rounded plates with a title and a detail line, the other flat buttons
 ## holding a single run-on string.
 static func save_plate_box() -> StyleBoxFlat:
-	var s := rounded(Color(1, 1, 1, 0.05), 6)
+	var s := rounded(MenuTheme.color(&"plate"), MenuTheme.metric(&"radius"))
 	s.content_margin_left = 8
 	s.content_margin_right = 8
 	s.content_margin_top = 6
@@ -95,7 +162,19 @@ static func label(text: String, font_size: int, color: Color) -> Label:
 
 ## A section heading inside a view — "DISPLAY", "QUALITY", "MULTIPLAYER (LAN)".
 static func header(text: String, font_size := 22) -> Label:
-	return label(text, font_size, COLOR_TITLE)
+	var l := label(text, font_size, COLOR_TITLE)
+	MenuSettingGrid.mark_header(l)
+	return l
+
+
+## Start a group of settings called `title` (MenuSettingGrid). A mark, not a
+## heading: it draws nothing itself, and in a theme that lays settings out as
+## one column of rows it is not there at all.
+static func section(parent: Container, title: String) -> void:
+	var mark := Control.new()
+	mark.set_meta(MenuSettingGrid.META_SECTION, title)
+	mark.visible = false
+	parent.add_child(mark)
 
 
 ## The row every panel opens with: its name on the left, a ✕ on the right.
@@ -138,8 +217,9 @@ static func close_button(row: Container, on_close: Callable, padded := true,
 
 ## Explanatory small print under a control. Wraps, because these are sentences.
 static func hint(text: String) -> Label:
-	var l := label(text, 16, COLOR_DESC)
+	var l := label(text, MenuTheme.metric(&"hint_font"), COLOR_DESC)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	MenuSettingGrid.mark_hint(l)
 	return l
 
 
@@ -209,8 +289,10 @@ static func menu_switch_row(parent: Container, text: String, initial_on := false
 static func _switch_row(parent: Container, text: String, initial_on: bool,
 		font_size: int, color: Color, height: int, tooltip: String) -> VRToggle:
 	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, height)
+	# In a group the row is as tall as its name; the group's rows give the air.
+	row.custom_minimum_size = Vector2(0, 0 if MenuSettingGrid.enabled() else height)
 	row.add_theme_constant_override("separation", 8)
+	MenuSettingGrid.mark(row)
 	parent.add_child(row)
 
 	var lbl := Label.new()
@@ -225,6 +307,28 @@ static func _switch_row(parent: Container, text: String, initial_on: bool,
 	var sw := VRToggle.create(initial_on)
 	row.add_child(sw)
 	return sw
+
+
+## Make all of `area` a way to flip `sw`. A small switch is right for the eye
+## and wrong for a laser at arm's length: the target is the whole setting.
+##
+## On release, like every button here, and once a frame: a press inside a
+## Viewport2Din3D has arrived as two before now.
+static func press_anywhere(area: Control, sw: BaseButton) -> void:
+	area.mouse_filter = Control.MOUSE_FILTER_STOP
+	area.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var last := [-1]
+	area.gui_input.connect(func(event: InputEvent) -> void:
+		var click := event as InputEventMouseButton
+		if click == null or click.button_index != MOUSE_BUTTON_LEFT or click.pressed:
+			return
+		if sw.disabled or not Rect2(Vector2.ZERO, area.size).has_point(click.position):
+			return
+		var frame := Engine.get_process_frames()
+		if frame == last[0]:
+			return
+		last[0] = frame
+		sw.button_pressed = not sw.button_pressed)
 
 
 ## A titled slider with its value read out on the right, the shape every options
@@ -263,6 +367,9 @@ static func menu_slider_row(parent: Container, text: String, minv: float, maxv: 
 static func _slider_row(parent: Container, text: String, minv: float, maxv: float,
 		step: float, value_width: int, name_size: int, value_size: int,
 		name_color: Color, value_color: Color, height: int, separation: int) -> Array:
+	if MenuSettingGrid.enabled():
+		return _slider_line(parent, text, minv, maxv, step, name_size, value_size,
+			name_color, value_color)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", separation)
 	parent.add_child(head)
@@ -288,6 +395,42 @@ static func _slider_row(parent: Container, text: String, minv: float, maxv: floa
 	slider.custom_minimum_size = Vector2(0, height)
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(slider)
+	return [slider, val_lbl, name_lbl]
+
+
+## A slider as ONE line, for a group of settings: its name on the left, then the
+## slider and its value at the right, where every other row's control is.
+static func _slider_line(parent: Container, text: String, minv: float, maxv: float,
+		step: float, name_size: int, value_size: int, name_color: Color,
+		value_color: Color) -> Array:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	MenuSettingGrid.mark(row)
+	parent.add_child(row)
+
+	var name_lbl := Label.new()
+	name_lbl.text = text
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_lbl.add_theme_font_size_override("font_size", name_size)
+	name_lbl.add_theme_color_override("font_color", name_color)
+	row.add_child(name_lbl)
+
+	var slider := HSlider.new()
+	slider.min_value = minv
+	slider.max_value = maxv
+	slider.step = step
+	# Taller than it is drawn: the slider's own rect is what a laser must hit.
+	slider.custom_minimum_size = Vector2(190, maxi(MenuTheme.metric(&"slider_knob") + 6, 40))
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(slider)
+
+	var val_lbl := Label.new()
+	val_lbl.add_theme_font_size_override("font_size", value_size - 2)
+	val_lbl.add_theme_color_override("font_color", value_color)
+	val_lbl.custom_minimum_size = Vector2(62, 0)
+	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	val_lbl.clip_text = true
+	row.add_child(val_lbl)
 	return [slider, val_lbl, name_lbl]
 
 
@@ -324,10 +467,17 @@ static func vscroll() -> ScrollContainer:
 ## floor without touching the range — which is what the cartridge list needs,
 ## where 2744 rows come to 274,400 px of content and size the grabber at a
 ## quarter of a percent of the track, collapsing it onto that floor.
-static func fat_vscroll_bar(scroll: ScrollContainer, width := 40, min_grabber := 60) -> void:
+##
+## A width or floor below zero takes the theme's (`scroll_width`,
+## `scroll_grabber_min`), which is what every caller but a compact panel wants.
+static func fat_vscroll_bar(scroll: ScrollContainer, width := -1, min_grabber := -1) -> void:
 	var bar := scroll.get_v_scroll_bar()
 	if bar == null:
 		return
+	if width < 0:
+		width = MenuTheme.metric(&"scroll_width")
+	if min_grabber < 0:
+		min_grabber = MenuTheme.metric(&"scroll_grabber_min")
 	bar.custom_minimum_size.x = width
 
 	@warning_ignore("integer_division")
@@ -389,6 +539,21 @@ static func is_vr_mode() -> bool:
 ## Ten of the eleven panels built this by hand, identically bar the radius and
 ## the padding. The eleventh (the dropdown) adds a border and anchors without
 ## offsets, so it keeps its own and is not forced through a flag.
+## An object's menu (a console's, a card's, a TV's, …): the page as the menu draws
+## its panels, in the theme in use: its surface, a hairline from its separator, the
+## corners of a panel. Every object menu is built on this, so they read as one family
+## with the spawn menu and the loading screen.
+static func object_panel_root(parent: Node, pad: int) -> MarginContainer:
+	var surface := MenuTheme.color_or(&"surface", Color(0.11, 0.118, 0.14))
+	surface.a = 0.98
+	var margin := panel_root(parent, surface, MenuTheme.panel_radius(), pad + 4)
+	var box := (margin.get_parent() as PanelContainer).get_theme_stylebox("panel") as StyleBoxFlat
+	box.border_color = MenuTheme.hairline(surface)
+	box.set_border_width_all(1)
+	box.anti_aliasing = true
+	return margin
+
+
 static func panel_root(parent: Node, color: Color, radius: int,
 		pad: int) -> MarginContainer:
 	var panel := PanelContainer.new()

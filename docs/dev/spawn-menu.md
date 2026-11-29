@@ -1,0 +1,156 @@
+# The spawn menu
+
+One `Control` scene (`Scenes/UI/spawn_menu.tscn`, `SpawnMenu2D`) built in code and drawn in
+a SubViewport on an `XRToolsViewport2DIn3D` quad. The viewport is 2200x1800 at `ui_scale` 2,
+so the menu is 1100x900 logical and 1 logical px is about 1 mm on the 1.1 x 0.9 m panel.
+The player can resize the panel from 1600x1100 to 4000x2600 viewport px: **a layout is not
+checked until it has been seen at both ends** (`menu_look_probe --size=`).
+
+## Themes
+
+- `Scripts/UI/theme/menu_theme_tokens.gd`: `BASE` (every token, and the old look) and `DARK`
+  (the default, laid over it). Three tables: `colors`, `metrics`, `flags`.
+- `MenuTheme` (static): `color()`, `metric()`, `flag()`, `theme()`, `use(id)`.
+- `MenuThemeBuilder` builds ONE Godot `Theme` with type variations (`RailButton`, `Chip`,
+  `Tile`, `RowButton`, `PrimaryButton`, `DangerButton`, `Card`, `Group`, `GroupRow`,
+  `HeaderLabel`, `HintLabel` ...). A view asks for a variation or a token, never a literal.
+- `MenuStyle.COLOR_*` and `MenuIcons.TINT_*` are `static var`s refreshed from the theme.
+- `MenuThemeCatalog` (on `ModOverlayTable`) holds the shipped themes and mods' themes.
+
+**Flags pick the layout**, which is how the old menu is still a theme: `top_nav`,
+`wrapping_tabs`, `setting_groups`, `switch_captions`, `spawn_tiles`, `native_controls`.
+
+`RetroXR Classic` resolves over `BASE` alone; **every other theme resolves over the
+default** (`MenuThemeTokens.resolve(..., over_default)`), so a mod theme of one color is the
+default menu in that color.
+
+**The menu wears its theme as it is built.** `SpawnMenu2D._choose_theme` reads
+`AppPrefs.menu_theme` ("" = the default, whatever that becomes). A pick in OPTIONS >
+General is saved at once and shows an Apply Theme button; pressing it emits
+`theme_apply_requested` and the controller builds the menu again IN PLACE
+(`SpawnMenuController._rebuild_menu`: the panel's scene is set again, which frees the old
+menu, and the new one is wired by `_wire_menu`). **Not `reload_room`**: the rig, and the menu
+on it, are carried across a room reload, so that rebuilt nothing. A live mods apply calls the
+same rebuild when the mods changed the menu's pages or themes. Anything parked outside the
+menu's own tree must leave with it (`MenuTileStage` frees itself when its list exits). There
+is no live re-skin: views cache colors and pick layouts from flags as they build.
+
+**A theme's files** (`MenuThemeAssets`, read from the theme's catalog row): `fonts`
+{body, heading, icons}, `icons` {page id: picture}, `background`, `sounds`. Loaded on
+first use, kept until the theme changes, tried as an imported resource and then as the
+bare file (a pack may carry either). A file that fails is logged once and is null from
+then on. `body` becomes the Theme's `default_font` and the base of `MenuIcons.symbols()`;
+the `icons` font goes FIRST in the glyph fallbacks; `MenuIcons.refresh()` drops its cached
+fonts on a theme change. The background is a `TextureRect` first in `MenuShell._backdrop`,
+clipped by the panel (`CLIP_CHILDREN_AND_DRAW`). `MenuSounds` exists only under a theme
+with sounds: it hears `node_added` and wires every `BaseButton` under the menu once (a
+meta marks it, since recycled rows re-enter the tree), so no view plays anything itself.
+The shipped themes name no files and are silent. Nobody has LISTENED to it yet.
+
+**The guard.** A theme with a `shell` or `pages` runs a mod's code inside the menu. Before
+building with one, the menu writes `user://menu_theme_pending`; it is removed a frame after
+the build. Found at the START of a build naming the chosen theme, the last build never
+finished: the default is used and a notice says so. The pref is not rewritten.
+
+`MenuThemeCatalog.PAGE_IDS` restates the menu's page ids rather than asking `SpawnMenu2D`:
+the menu's scripts read the theme while they load, and the reverse is a cycle
+(`menu_layout_tests` holds the two lists equal).
+
+## Shell, tabs, settings
+
+- `MenuShell.create()` returns a theme's own shell, else `Top` (flag `top_nav`) or `Rail`.
+  A shell only places `ctx.banner`, `ctx.content`, `ctx.footer` and makes the page buttons.
+  The rail shows names beside its icons when the panel is wide enough and reads the menu's
+  size when its deferred fit RUNS, not when it was queued.
+- `TabStrip.wrap(tabs, groups)` is a one-row `ChipBar` (overflow arrows, grouped tabs get a
+  second row) unless `wrapping_tabs`. Dispatch by tab title, never index.
+- `MenuSettingGrid.arrange(page)` runs AFTER a page's rows are built and MOVES them into
+  titled group panels, 1 to 3 columns by width (`COLUMN_MIN_WIDTH`). `MenuStyle.section()`
+  starts a group. A row's small print is NOT drawn under it: it is stowed and read live by
+  `MenuHintBar`, the bar at the foot, while the row is pointed at (under the row as well it
+  was the same sentence twice).
+- `ChipBar`'s deferred callbacks check `is_instance_valid`: a menu torn down mid-frame
+  otherwise raises script errors in suites.
+
+## Mod pages
+
+`MenuPageCatalog`: `register_mod_page`, `pages_under(host)`, `add_tabs(host, tabs, menu)`
+(called by the six views that hold tabs, just before `TabStrip.wrap`), and `build()`. Rail
+pages (`under == ""`) are added by `SpawnMenu2D._all_pages` / `_build_mod_pages` and shown
+through `_extra_pages`, which is also where a theme's replacement pages go. `ModSettings`
+keeps a mod's values in `user://mods/<id>/settings.json`.
+
+**A menu-only mod is not in the netplay mod check** (`ModApi.menu_only`: every contribution
+a menu theme or page, no hook, nothing dressed; `ModManager.fingerprint` and
+`session_detail` pass it over). A mod that registered nothing is still counted.
+
+## Systems and games
+
+- `SystemMakers` rolls the system grids up by manufacturer (collapsible; search is flat).
+- `SpawnGameTiles` builds and binds game tiles on a `VirtualRowList` grid (`columns`, `gap`).
+  Picture press spawns the default form; the corner column is Scrape (only while
+  unscraped), the variant stack, and the other form. The game's menu is a pop-out card
+  (`DropdownPanel.show_actions_for`).
+- `MenuThumbBaker`: ONE SubViewport with its own World3D, `UPDATE_ONCE`, an async GPU
+  read-back made on the render thread, a disk cache (`user://menu_thumbs/`), a guard for
+  kinds that are slow to build, and shipped pictures in `Textures/menu_thumbs/`. With a
+  separate render thread, `surface_get_arrays` and `ViewportTexture.get_image()` stall the
+  main thread: neither belongs on a tile's path (`cartridge.gd` caches its label bounds).
+- `MenuTileStage` (Live 3D on Tiles, `AppPrefs.menu_live_3d`): the real object stands in a
+  box let into the panel. The tile shows a `Hole`, a rect drawn with `blend_disabled` that
+  writes zero alpha, so the panel is see-through there; an open five-wall box and the object
+  sit exactly behind it, placed with `CurvedPanel.surface_pose`. **A tile cut by the list's
+  edge keeps its thing** (2026-11-29; it went flat before): at rest a thing and its box are
+  wholly behind the panel's face, the list clips the hole, and the shell's backdrop is
+  painted SOLID whatever the theme's `bg` alpha (at 0.97 a cut row's boxes showed faintly
+  behind the header). A cut tile is never lifted or turned, the two that come forward out of
+  the panel. **And only where the panel reaches past the cut by the box's own depth**
+  (`_hidden_by_panel`): the list runs to the panel's bottom edge, and a box cut there hung out
+  under the menu, seen from above (Quest, 2026-11-29), so a tile cut there shows its picture.
+  `game_menu_probe --system=snes --live --scroll=330 [--curved]` photographs a cut row straight
+  on, from below and from above. The panel must be drawn with its picture's alpha. Off, a tile shows its flat 2D art.
+
+## Mods' previews (2026-11-29)
+
+A headset never builds a thing just to show it on a tile. The game ships a copy and a
+picture of each of its own things (`Textures/menu_copies/`, `Textures/menu_thumbs/`, made by
+`menu_look_probe --pictures --ship --copies --no-mods --fixed-fps 60`; the game's things
+that its pages offer only with a mod running are listed in
+`DevTools/room/menu_extra_tokens.json`). A **mod's pack ships its own** under
+`res://mods/<id>/menu_copies/`: `manifest.json`, one `.scn` and one `.pic` (WebP bytes) a
+thing, `parts/` (`ModPreviews`, `Scripts/UI/spawn_menu/mod_previews.gd`, has the format).
+
+- **Made on a desk by `Tools/bake_mod_previews.py`**, from finished packs, as a FAMILY
+  (every pack of the folder), windowed, one Godot process per set of mods
+  (`DevTools/mods/bake_previews`, `--bake-mods=<folder>` makes ModManager run exactly
+  those packs). `RetroXR-models/mods/build_mod.py --zip --previews` runs it.
+- **A hook matches far more than it changes.** With the xenu mods 290 of the game's 385
+  things were "touched" by some mod (`xenu.spphones` watches every jack, so every power
+  cord), and that is what made a Quest build 356 things behind its loading screen. The bake
+  builds each thing with nothing, with each mod alone (plus what it depends on), with the
+  sets of mods that shape it together and with every mod, compares what each draws
+  (`MenuCopyShipper.signature`), and writes down per pack what it CHANGES (a copy, `with`
+  the mods that shape it) and what it only MATCHES (`noop`).
+- **The game takes a pack's copy only when the mods that shape the thing here (those that
+  match it, less those that say noop) are exactly its `with`, at those versions, with its
+  `needs` running and the game's own thing unchanged since (`base` = the game manifest's
+  `s`).** Anything else (an old pack with no manifest, another format, a mod nobody baked
+  with) has no copy and is built behind a curtain as before, and `_want_mods_things`'s walk
+  runs only for running mods with no previews (`ModPreviews.unbaked`).
+- **The bake must be repeatable or it proves nothing**: `--fixed-fps 60`, no gravity on the
+  stage, `seed()` by token, 45 frames' settle (`SHIP_SETTLE_FRAMES`), a font compared by
+  name (its settings hold the glyph cache) and a TV's per-instance glass-wear flip left out.
+  A thing that still draws differently from the every-mod run is NOT written (`NOT BAKED`):
+  on 2026-11-29 38 of 893 (the N64's colors with all mods, the NAOMI cabinets, three memory
+  cards), the Quest's set builds 33 instead of 356 (`bake_previews --verify`).
+- Runs are kept under `--work` by what the packs ARE (their CRCs, previews aside), the
+  tokens and the game's tree hashes; `--reuse` takes them whatever the commit.
+
+## Checks
+
+`menu_layout_tests`, `spawn_menu_tests` (`previews/`). Windowed probes: `DevTools/room/menu_look_probe`
+(`--out --only --size --theme --mods --games --pictures`), `DevTools/room/game_menu_probe`
+(`--games --game --press --live --orbit`).
+
+OWED: a headset and a Quest for all of it (legibility, the rail, tiles, the boxes' cost and
+look), pointer clicks on the pop-out card, the curved panel, scrolling with live tiles.

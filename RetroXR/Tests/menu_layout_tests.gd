@@ -1,0 +1,1031 @@
+## menu_layout_tests — the spawn menu's theme and the layout it drives.
+##
+## The menu draws from a theme (MenuTheme), and the theme's flags pick how it is
+## laid out: a rail or a top bar (MenuShell), one row of chips or wrapping pills
+## (ChipBar / TabStrip), settings in titled groups or one row each
+## (MenuSettingGrid). None of that shows in a headless run of the menu, which
+## cannot be driven there, so each piece is built on its own here and asked
+## what it made.
+##
+## The panel is resizable, 800 to 2000 logical pixels wide and 550 to 1300
+## tall, and every layout here is held to both ends: a layout that is right at
+## the default size and wrong at the smallest shipped once already.
+##
+## How any of it LOOKS is DevTools/room/menu_look_probe (windowed, `--size`).
+##
+##   "$godot" --headless --path RetroXR res://Tests/menu_layout_tests.tscn
+extends "res://Tests/test_suite.gd"
+
+## Cases in this file, NOT counting the guard below.
+const EXPECTED_CASES := 237
+
+var _stage: Control = null
+
+
+func _ready() -> void:
+	suite_tag = "menulayout"
+	get_tree().create_timer(40.0).timeout.connect(func() -> void:
+		push_error("[menulayout] TIMEOUT")
+		get_tree().quit(1))
+	_stage = Control.new()
+	_stage.size = Vector2(1100, 900)
+	add_child(_stage)
+
+	_group_theme()
+	_group_tokens()
+	_group_catalog()
+	await _group_groups()
+	await _group_classic_rows()
+	_group_chips()
+	await _group_shell()
+	await _group_grid()
+	_group_thumbs()
+	_group_stage()
+	await _group_mod_menu()
+	await _group_guard()
+	await _group_assets()
+	await _group_rebuild()
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+
+	_eq(_case_count(), EXPECTED_CASES, "suite/every case ran")
+	_finish()
+
+
+# ── theme/ ────────────────────────────────────────────────────────────────────
+
+func _group_theme() -> void:
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+	_eq(MenuTheme.active_id(), MenuThemeTokens.DARK_ID, "theme/a fresh menu wears RetroXR Dark")
+	_ok(MenuThemeCatalog.has_theme(MenuThemeTokens.CLASSIC_ID), "theme/the old look is still in the catalog")
+	_eq(MenuStyle.COLOR_BG, MenuTheme.color(&"bg"), "theme/MenuStyle's palette is the theme's")
+	_ok(not MenuTheme.flag(&"top_nav") and MenuTheme.flag(&"setting_groups"),
+		"theme/Dark is a rail and settings groups")
+
+	var dark := MenuTheme.theme()
+	for variation: StringName in [&"RailButton", &"Chip", &"Tile", &"Group", &"GroupRow", &"GroupLabel"]:
+		_ok(dark.get_type_variation_base(variation) != &"", "theme/the Theme has the %s variation" % variation)
+
+	var heard := [0]
+	var on_changed := func() -> void: heard[0] += 1
+	MenuTheme.bus.changed.connect(on_changed)
+	_ok(MenuTheme.use(MenuThemeTokens.CLASSIC_ID), "theme/Classic can be switched to")
+	_eq(heard[0], 1, "theme/and a change of theme is announced once")
+	_ok(MenuTheme.flag(&"top_nav") and not MenuTheme.flag(&"setting_groups"),
+		"theme/Classic is the top bar and one row a setting")
+	_eq(MenuStyle.COLOR_BG, Color(0.08, 0.08, 0.16, 0.96), "theme/with the colors the menu always had")
+	_eq(MenuTheme.metric(&"switch_width"), 104, "theme/and the switch it always had")
+	_ok(MenuTheme.theme() != dark, "theme/and its own Theme resource")
+	MenuTheme.use(MenuThemeTokens.CLASSIC_ID)
+	_eq(heard[0], 1, "theme/switching to the theme in use announces nothing")
+
+	_ok(not MenuTheme.use("no.such:theme"), "theme/an unknown theme is refused")
+	_eq(MenuTheme.active_id(), MenuThemeTokens.DEFAULT_ID, "theme/and the default is drawn in its place")
+	MenuTheme.bus.changed.disconnect(on_changed)
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+
+
+# ── tokens/ ───────────────────────────────────────────────────────────────────
+
+func _group_tokens() -> void:
+	var problems := PackedStringArray()
+	var out := MenuThemeTokens.resolve({
+		"colors": {"accent": "#ff8000", "bg": [0.1, 0.2, 0.3], "text": "not a color", "no_such": "#fff"},
+		"metrics": {"radius": 3.6, "pad": "wide"},
+		"flags": {"top_nav": true, "setting_groups": 1},
+		"sounds": {},
+	}, problems)
+	_eq(out["colors"]["accent"], Color.html("#ff8000"), "tokens/a color may be a hex string")
+	_eq(out["colors"]["bg"], Color(0.1, 0.2, 0.3, 1.0), "tokens/or three numbers")
+	_eq(out["colors"]["text"], MenuThemeTokens.BASE["colors"]["text"], "tokens/a color that cannot be read keeps the base's")
+	_eq(out["colors"]["tile"], MenuThemeTokens.BASE["colors"]["tile"], "tokens/and so does one the theme leaves out")
+	_eq(out["metrics"]["radius"], 4, "tokens/a metric is a whole number of pixels")
+	_eq(out["flags"]["top_nav"], true, "tokens/a flag is taken")
+	_eq(out["flags"]["setting_groups"], false, "tokens/but only a true or a false")
+	_eq(problems.size(), 5, "tokens/and every value ignored is listed")
+	_ok("\n".join(problems).contains("no_such") and "\n".join(problems).contains("sounds"),
+		"tokens/by name, an unknown table included")
+	_eq(MenuThemeTokens.BASE["colors"]["bg"], Color(0.08, 0.08, 0.16, 0.96), "tokens/resolving does not write the base")
+
+
+# ── catalog/ ──────────────────────────────────────────────────────────────────
+
+func _group_catalog() -> void:
+	MenuThemeCatalog.clear_mods()
+	var row := {"label": "Amber", "tokens": {"colors": {"accent": "#ffb000"}}}
+	_eq(MenuThemeCatalog.register_mod_theme("t.one:amber", row, "t.one"), "", "catalog/a mod adds a theme")
+	_ok(MenuThemeCatalog.ids().has("t.one:amber"), "catalog/and it is listed after the shipped ones")
+	_eq(MenuThemeCatalog.label_of("t.one:amber"), "Amber", "catalog/under its label")
+	_ok(not MenuThemeCatalog.register_mod_theme(MenuThemeTokens.DARK_ID, row, "t.one").is_empty(),
+		"catalog/a shipped theme cannot be replaced")
+	_ok(not MenuThemeCatalog.register_mod_theme("t.one:amber", row, "t.two").is_empty(),
+		"catalog/nor another mod's")
+	_ok(not MenuThemeCatalog.register_mod_theme("t.one:blank", {"tokens": {}}, "t.one").is_empty(),
+		"catalog/a theme needs a label")
+
+	_ok(MenuTheme.use("t.one:amber"), "catalog/a mod's theme can be worn")
+	_eq(MenuTheme.color(&"accent"), Color.html("#ffb000"), "catalog/with what it changes")
+	_eq(MenuTheme.color(&"bg"), MenuThemeTokens.DARK["colors"]["bg"], "catalog/over the DEFAULT theme for what it does not")
+	_ok(not MenuTheme.flag(&"top_nav"), "catalog/so a theme of one color is the default menu, not the old one")
+	MenuThemeCatalog.drop_mod("t.one")
+	_ok(not MenuThemeCatalog.has_theme("t.one:amber"), "catalog/a withdrawn mod's theme is gone")
+	_eq(MenuTheme.active_id(), MenuThemeTokens.DEFAULT_ID, "catalog/and the menu goes back to the default")
+	MenuThemeCatalog.clear_mods()
+
+
+# ── groups/ — MenuSettingGrid ─────────────────────────────────────────────────
+
+## A page as a view builds one: a scroll holding a column of rows.
+func _page(width: float) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.size = Vector2(width, 600)
+	_stage.add_child(scroll)
+	var vbox := MenuStyle.vbox(14)
+	scroll.add_child(vbox)
+	return vbox
+
+
+func _bands(page: VBoxContainer) -> Array:
+	var out: Array = []
+	for c: Node in page.get_children():
+		if c is HBoxContainer and (c as Control).visible:
+			out.append(c)
+	return out
+
+
+func _click(target: Control) -> void:
+	var up := InputEventMouseButton.new()
+	up.button_index = MOUSE_BUTTON_LEFT
+	up.pressed = false
+	up.position = target.size * 0.5
+	target.gui_input.emit(up)
+
+
+func _group_groups() -> void:
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+	# As the menu's root does: a row's padding is the theme's.
+	_stage.theme = MenuTheme.theme()
+	var page := _page(1000)
+	MenuStyle.section(page, "View")
+	var sw := MenuStyle.menu_switch_row(page, "Crosshair", false)
+	var slider_row := MenuStyle.menu_slider_row(page, "Zoom", 0.0, 1.0, 0.1)
+	var hint := MenuStyle.hint("How far in the view is drawn, and a good deal more besides.")
+	page.add_child(hint)
+	page.add_child(HSeparator.new())
+	MenuStyle.section(page, "Sound")
+	var drop := VRDropdown.create("Input", [["Default", 0], ["Other", 1]], 0)
+	page.add_child(drop)
+	MenuStyle.section(page, "Account")
+	var field := LineEdit.new()
+	page.add_child(field)
+	var results := MenuStyle.vbox(4)
+	page.add_child(results)
+	await get_tree().process_frame
+	MenuSettingGrid.arrange(page)
+	await get_tree().process_frame
+
+	var slider := slider_row[0] as HSlider
+	_ok(slider.get_parent() is HBoxContainer and (slider_row[2] as Label).get_parent() == slider.get_parent(),
+		"groups/a slider is on one line with its name")
+	var bands := _bands(page)
+	_eq(bands.size(), 1, "groups/the narrow groups share one band")
+	var band := bands[0] as HBoxContainer
+	_eq(band.get_child_count(), 2, "groups/of two columns at the default width")
+	_ok(band.is_ancestor_of(sw) and band.is_ancestor_of(slider) and band.is_ancestor_of(drop),
+		"groups/holding the very controls the view built")
+	_ok(not band.is_ancestor_of(field) and page.is_ancestor_of(field),
+		"groups/a group with a text field takes the page's width")
+
+	var titles: Array = []
+	for label: Node in page.find_children("*", "Label", true, false):
+		if (label as Label).theme_type_variation == &"GroupLabel":
+			titles.append((label as Label).text)
+	_eq(titles, ["VIEW", "SOUND", "ACCOUNT"], "groups/each group has its heading")
+
+	var slider_holder := slider.get_parent().get_parent().get_parent() as Control
+	_ok(slider_holder.is_ancestor_of(hint), "groups/small print goes under the row it follows")
+	_ok(not hint.is_visible_in_tree(), "groups/and is not drawn there: the bar at the foot says it")
+	_eq(MenuHintBar.text_of(slider_holder), hint.text, "groups/the bar reads the row's small print")
+	hint.text = "Changed since."
+	_eq(MenuHintBar.text_of(slider_holder), "Changed since.", "groups/as it stands now, not as it was built")
+	hint.visible = false
+	_eq(MenuHintBar.text_of(slider_holder), "", "groups/and small print the view hid says nothing")
+	hint.visible = true
+
+	var sw_holder := sw.get_parent().get_parent().get_parent() as Control
+	_ok(sw_holder.custom_minimum_size.y <= 0.0 and sw_holder.get_combined_minimum_size().y >= 44.0,
+		"groups/a row is tall enough for a laser")
+	_click(sw_holder)
+	_ok(sw.button_pressed, "groups/pressing anywhere on a switch's row flips it")
+	_click(sw_holder)
+	_ok(sw.button_pressed, "groups/a second press in the same frame is dropped")
+	await get_tree().process_frame
+	_click(sw_holder)
+	_ok(not sw.button_pressed, "groups/and the next frame's flips it back")
+
+	sw.get_parent().visible = false
+	_ok(not sw_holder.visible, "groups/a row the view hides takes its line with it")
+	slider.get_parent().visible = false
+	var view_block := sw_holder.get_parent().get_parent().get_parent() as Control
+	_ok(not view_block.visible, "groups/and a group with nothing showing is not drawn")
+	sw.get_parent().visible = true
+	_ok(view_block.visible and sw_holder.visible, "groups/until one of its rows is shown again")
+	slider.get_parent().visible = true
+
+	var results_holder := results.get_parent().get_parent() as Control
+	_ok(not results_holder.visible, "groups/a list with nothing in it is no row")
+	results.add_child(Label.new())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(results_holder.visible, "groups/and is one once it is filled")
+
+	# The panel is resizable: the columns are the page's to choose.
+	var scroll := page.get_parent() as ScrollContainer
+	scroll.size.x = 684
+	await get_tree().process_frame
+	_eq(band.get_child_count(), 1, "groups/the smallest panel gets one column")
+	_ok(band.is_ancestor_of(sw) and band.is_ancestor_of(drop), "groups/still holding every group")
+	scroll.size.x = 1880
+	await get_tree().process_frame
+	_eq(band.get_child_count(), 2, "groups/a wide panel never more columns than groups")
+	scroll.queue_free()
+
+	var wide := _page(1880)
+	for title: String in ["A", "B", "C", "D"]:
+		MenuStyle.section(wide, title)
+		MenuStyle.menu_switch_row(wide, title)
+	await get_tree().process_frame
+	MenuSettingGrid.arrange(wide)
+	await get_tree().process_frame
+	_eq((_bands(wide)[0] as Control).get_child_count(), 3, "groups/and three where there is the room")
+	wide.get_parent().queue_free()
+
+	# A page that names no sections is grouped at its rules.
+	var plain := _page(1000)
+	MenuStyle.menu_switch_row(plain, "One")
+	plain.add_child(HSeparator.new())
+	MenuStyle.menu_switch_row(plain, "Two")
+	await get_tree().process_frame
+	MenuSettingGrid.arrange(plain)
+	_eq((_bands(plain)[0] as Control).get_child_count(), 2, "groups/a page with no sections is grouped at its rules")
+	plain.get_parent().queue_free()
+
+
+func _group_classic_rows() -> void:
+	MenuTheme.use(MenuThemeTokens.CLASSIC_ID)
+	var page := _page(1000)
+	MenuStyle.section(page, "View")
+	var sw := MenuStyle.menu_switch_row(page, "Crosshair", false)
+	var slider_row := MenuStyle.menu_slider_row(page, "Zoom", 0.0, 1.0, 0.1)
+	await get_tree().process_frame
+	MenuSettingGrid.arrange(page)
+	_eq(sw.get_parent().get_parent(), page, "classic/a switch's row stays on the page")
+	_eq((slider_row[0] as HSlider).get_parent(), page, "classic/a slider stays on a line of its own")
+	_eq(_bands(page).size(), 2, "classic/and nothing is gathered into groups")
+	var marks := 0
+	for c: Node in page.get_children():
+		if c.has_meta(MenuSettingGrid.META_SECTION) and (c as Control).visible:
+			marks += 1
+	_eq(marks, 0, "classic/a section mark draws nothing")
+	page.get_parent().queue_free()
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+
+
+# ── chips/ — ChipBar ──────────────────────────────────────────────────────────
+
+func _tabs(names: Array) -> TabContainer:
+	var tabs := TabContainer.new()
+	for n: String in names:
+		var c := Control.new()
+		c.name = n
+		tabs.add_child(c)
+	return tabs
+
+
+func _texts(row: Node) -> Array:
+	var out: Array = []
+	for c: Node in row.get_children():
+		out.append((c as Button).text)
+	return out
+
+
+func _group_chips() -> void:
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+	var tabs := _tabs(["Systems", "Books", "Videos", "Power"])
+	var box := TabStrip.wrap(tabs, {"Media": ["Books", "Videos"]})
+	_stage.add_child(box)
+	var bar := box.get_child(0) as ChipBar
+	_ok(bar != null, "chips/Dark draws tabs as a chip bar")
+	_eq(_texts(bar._row), ["Systems", "Media", "Power"], "chips/tabs in a group share one chip, where the first stood")
+	_ok(not bar._sub_holder.visible, "chips/with no second row while none of them is showing")
+	_ok(not tabs.tabs_visible, "chips/and the TabContainer's own bar is hidden")
+
+	(bar._chips["Media"] as Button).pressed.emit()
+	_eq(tabs.get_tab_title(tabs.current_tab), "Books", "chips/a group's chip opens its first tab")
+	_ok(bar._sub_holder.visible, "chips/and shows the second row")
+	_eq(_texts(bar._sub_row), ["Books", "Videos"], "chips/of its members")
+	_ok((bar._chips["Media"] as Button).button_pressed and (bar._chips["sub:Books"] as Button).button_pressed
+		and not (bar._chips["Systems"] as Button).button_pressed, "chips/with the group and the tab lit")
+
+	(bar._chips["sub:Videos"] as Button).pressed.emit()
+	_eq(tabs.get_tab_title(tabs.current_tab), "Videos", "chips/a member's chip shows that tab")
+	(bar._chips["Systems"] as Button).pressed.emit()
+	_ok(not bar._sub_holder.visible, "chips/leaving the group puts the second row away")
+	(bar._chips["Media"] as Button).pressed.emit()
+	_eq(tabs.get_tab_title(tabs.current_tab), "Videos", "chips/and coming back returns to the member last shown")
+
+	tabs.current_tab = 3
+	_ok((bar._chips["Power"] as Button).button_pressed, "chips/a tab changed by code lights its chip too")
+	box.queue_free()
+
+	MenuTheme.use(MenuThemeTokens.CLASSIC_ID)
+	var old := TabStrip.wrap(_tabs(["Systems", "Books", "Videos", "Power"]), {"Media": ["Books", "Videos"]})
+	_stage.add_child(old)
+	_ok(old.get_child(0) is TabStrip and old.get_child(0).get_child_count() == 4,
+		"chips/Classic keeps a pill for every tab")
+	old.queue_free()
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+
+
+# ── shell/ — MenuShell ────────────────────────────────────────────────────────
+
+func _shell_ctx(shown: Array) -> Dictionary:
+	return {
+		"pages": SpawnMenu2D.PAGES,
+		"banner": Control.new(),
+		"content": Control.new(),
+		"footer": Control.new(),
+		"on_page": func(id: String) -> void: shown.append(id),
+		"on_close": func() -> void: shown.append("close"),
+	}
+
+
+func _group_shell() -> void:
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+	var host := Control.new()
+	host.size = Vector2(1100, 900)
+	_stage.add_child(host)
+	var shown: Array = []
+	var shell := MenuShell.create()
+	_ok(shell is MenuShell.Rail, "shell/Dark's frame is the rail")
+	shell.build(host, _shell_ctx(shown))
+	await get_tree().process_frame
+
+	var missing := PackedStringArray()
+	for page: Dictionary in SpawnMenu2D.PAGES:
+		if shell.button_of(str(page["id"])) == null:
+			missing.append(str(page["id"]))
+	_eq(missing, PackedStringArray(), "shell/every page has a button")
+	shell.button_of("mods").pressed.emit()
+	shell.button_of("close").pressed.emit()
+	_eq(shown, ["mods", "close"], "shell/a button asks for its page, and Close closes")
+
+	shell.set_active("mods")
+	var lit := PackedStringArray()
+	for page: Dictionary in SpawnMenu2D.PAGES:
+		if (shell.button_of(str(page["id"])) as Button).button_pressed:
+			lit.append(str(page["id"]))
+	_eq(lit, PackedStringArray(["mods"]), "shell/only the page showing is lit")
+
+	var rail := shell as MenuShell.Rail
+	rail._fit(Vector2(1100, 900))
+	var names := 0
+	for btn: Button in rail._faces:
+		if ((rail._faces[btn] as Array)[1] as Label).visible:
+			names += 1
+	_eq(names, rail._faces.size(), "shell/at the default size every button has its name")
+
+	# The smallest panel is 550 tall: ten full buttons want 780.
+	rail._fit(Vector2(800, 550))
+	names = 0
+	var tall := 0.0
+	for btn: Button in rail._faces:
+		tall += btn.custom_minimum_size.y + MenuShell.Rail.BUTTON_GAP
+		if ((rail._faces[btn] as Array)[1] as Label).visible:
+			names += 1
+	_eq(names, 0, "shell/the smallest panel drops the names")
+	_ok(tall <= 550.0, "shell/and the buttons fit its height (%d of 550)" % int(tall))
+	var short := true
+	for btn: Button in rail._faces:
+		short = short and btn.custom_minimum_size.y >= MenuShell.Rail.BUTTON_MIN
+	_ok(short, "shell/each still a target a laser can hit")
+	_eq(rail._rail.custom_minimum_size.x, float(MenuShell.Rail.GLYPH_RAIL_WIDTH),
+		"shell/and the rail gives the page its width back")
+	host.queue_free()
+
+	MenuTheme.use(MenuThemeTokens.CLASSIC_ID)
+	_ok(MenuShell.create() is MenuShell.Top, "shell/Classic's frame is the top bar")
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+
+
+# ── grid/ — VirtualRowList with columns, and the game tiles' fit ───────────────
+
+func _group_grid() -> void:
+	var scroll := ScrollContainer.new()
+	scroll.size = Vector2(430, 300)
+	_stage.add_child(scroll)
+	var list := VirtualRowList.new()
+	list.row_height = 100
+	list.columns = 4
+	list.gap = Vector2(10, 10)
+	var bound: Array = []
+	var cells := {}
+	list.set_row_builder(func() -> Control: return Control.new())
+	list.set_row_binder(func(cell: Control, i: int) -> void:
+		bound.append(i)
+		cells[i] = cell)
+	scroll.add_child(list)
+	list.set_row_count(50)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	_eq(list.custom_minimum_size.y, 1300.0, "grid/fifty items four across are thirteen lines tall")
+	# Three lines on screen and three of overscan either side: nine lines, from the top.
+	_eq(list.visible_indices(), PackedInt32Array(range(0, 36)), "grid/the window is whole lines of items")
+	var width := (list.size.x - 30.0) / 4.0
+	_eq((cells[0] as Control).position, Vector2.ZERO, "grid/the first item is at the top left")
+	_eq((cells[5] as Control).position, Vector2(width + 10.0, 100.0), "grid/the sixth is second on the second line")
+	_eq((cells[5] as Control).size, Vector2(width, 90.0), "grid/a cell is a share of the width, less the gap")
+
+	bound.clear()
+	scroll.scroll_vertical = 400
+	await get_tree().process_frame
+	bound.sort()
+	_eq(bound, [36, 37, 38, 39], "grid/a one-line step binds only the line that came into view")
+	_eq(list.first_visible_index(), 16, "grid/and the first item on screen is the fifth line's")
+
+	bound.clear()
+	list.rebind_index(17)
+	_eq(bound, [17], "grid/one item is rebound by its own index")
+	list.rebind_index(49)
+	_eq(bound, [17], "grid/and one off the screen is not")
+
+	list.scroll_to_index(22)
+	_eq(scroll.scroll_vertical, 500, "grid/scrolling to an item goes to its line")
+
+	scroll.scroll_vertical = 0
+	list.set_row_count(6)
+	await get_tree().process_frame
+	_eq(list.visible_indices(), PackedInt32Array(range(0, 6)), "grid/a last line that is not full shows what it has")
+	_eq(list.custom_minimum_size.y, 200.0, "grid/and still takes a whole line's height")
+
+	list.columns = 1
+	list.gap = Vector2.ZERO
+	await get_tree().process_frame
+	_eq((cells[1] as Control).position, Vector2(0, 100), "grid/one column is the list it always was")
+
+	# The game tiles choose their columns from the list's width.
+	var tiles := SpawnGameTiles.new(null)
+	var grid := VirtualRowList.new()
+	scroll.remove_child(list)
+	list.queue_free()
+	scroll.add_child(grid)
+	tiles._list = grid
+	var counts: Array = []
+	for w: float in [684.0, 950.0, 1880.0]:
+		grid.size.x = w
+		tiles._fit_columns()
+		counts.append(grid.columns)
+	_eq(counts, [3, 5, 10], "grid/game tiles: three across on the smallest panel, five by default, ten on the widest")
+	scroll.queue_free()
+
+
+# ── thumbs/ — MenuThumbBaker's bookkeeping (a picture itself needs a renderer) ─
+
+func _group_thumbs() -> void:
+	var baker := MenuThumbBaker.new()
+	add_child(baker)
+	# Headless there is no renderer to draw with: nothing is asked for, queued or built.
+	_ok(not MenuThumbBaker.enabled(), "thumbs/headless, 3D pictures are off")
+	# One switch: with live 3D off a tile shows its flat art and nothing is built for it.
+	var live := AppPrefs.menu_live_3d
+	AppPrefs.menu_live_3d = false
+	_ok(not MenuThumbBaker.enabled() and not MenuTileStage.enabled(),
+		"thumbs/live 3D off: no picture is baked and nothing stands on a tile")
+	AppPrefs.menu_live_3d = live
+	_eq(_app_prefs_default("menu_live_3d"), true, "thumbs/a fresh install has live 3D on")
+	_ok(MenuThumbBaker.shipped_name("tv:retroxr_crt") != MenuThumbBaker.shipped_name("tv_retroxr_crt"),
+		"thumbs/two tokens that read alike keep two shipped pictures")
+	_ok(MenuThumbBaker.shipped_name("bed_brass").begins_with("bed_brass_")
+		and MenuThumbBaker.shipped_name("bed_brass").ends_with(".webp"),
+		"thumbs/and a shipped picture is named for its token")
+	_eq(baker.get_or_request("snes", "C:/roms/snes/a.sfc", "A", false), null, "thumbs/and a tile is given no picture")
+	_eq(baker._queue.size(), 0, "thumbs/with nothing queued for one")
+	_ok(not baker.is_processing(), "thumbs/and the baker asleep")
+
+	var key := baker._key_for("psx", "C:/roms/psx/a.chd", false)
+	_eq(baker._key_for("psx", "C:/roms/psx/a.chd", false), key, "thumbs/a game's picture has one key")
+	_ok(baker._key_for("psx", "C:/roms/psx/a.chd", true) != key, "thumbs/its case is another picture")
+	_ok(baker._key_for("psx", "C:/roms/psx/b.chd", false) != key, "thumbs/and so is another game")
+	_ok(baker._keys.size() == 3, "thumbs/keys are remembered, not worked out on every bind")
+	baker.forget("a.chd")
+	_eq(baker._keys.size(), 1, "thumbs/a scraped game's keys are worked out again, both of them")
+
+	# Only what is on screen is worth a picture.
+	for name: String in ["a", "b", "c"]:
+		baker._queue.append({"key": name, "rom_path": "C:/roms/%s.chd" % name})
+		baker._queued[name] = true
+	baker.keep_only(["C:/roms/b.chd"])
+	_eq([baker._queue.size(), baker._queued.keys()], [1, ["b"]], "thumbs/scrolled away: only what is on screen stays queued")
+	baker._queue.clear()
+	baker._queued.clear()
+
+	# A kind of thing that proves slow to build is found out, but not by one bad bake.
+	baker._note_cost("game|snes|false", 400.0)
+	_ok(not baker._is_slow("game|snes|false"), "thumbs/the first of a kind is not held against it")
+	baker._note_cost("game|snes|false", 50.0)
+	baker._note_cost("game|snes|false", 50.0)
+	_ok(not baker._is_slow("game|snes|false"), "thumbs/nor are two slow bakes")
+	baker._note_cost("game|snes|false", 50.0)
+	_ok(baker._is_slow("game|snes|false"), "thumbs/three over the budget, and most of them, make a kind slow")
+	baker._note_cost("case|psx|true", 400.0)
+	for ms: float in [4.0, 50.0, 5.0, 48.0, 4.0, 47.0, 5.0, 3.0]:
+		baker._note_cost("case|psx|true", ms)
+	_ok(not baker._is_slow("case|psx|true"), "thumbs/a kind that is mostly quick stays quick, whatever its one-off costs")
+	baker.queue_free()
+
+
+# ── stage/ — MenuTileStage's handling of a thing (standing one needs a panel) ──
+
+func _group_stage() -> void:
+	_ok(not MenuTileStage.enabled(), "stage/headless, nothing stands in front of a tile")
+	_ok(MenuTileStage.key_of("a.chd", true) != MenuTileStage.key_of("a.chd", false),
+		"stage/a game's case and its disc are two things")
+
+	# A page's tiles are freed whenever it is filled again. One still listed
+	# raised the moment it was named as a Control and ended place(): every tile
+	# stayed flat from the first time the player opened a second system.
+	var tile_stage := MenuTileStage.new()
+	_stage.add_child(tile_stage)
+	var kept := Control.new()
+	var gone := Control.new()
+	_stage.add_child(kept)
+	for tile: Control in [kept, gone]:
+		var hole := Control.new()
+		var art := Control.new()
+		tile.add_child(hole)
+		tile.add_child(art)
+		tile_stage._tiles[tile] = {"key": "k|false", "hole": hole, "art": art}
+	gone.free()
+	_eq(tile_stage._live_tiles(), [kept] as Array[Control], "stage/a freed tile is forgotten, not looped over")
+	_eq(tile_stage._tiles.size(), 1, "stage/and is off the list")
+	tile_stage._drop_all()
+	_ok(not tile_stage._take({"rom_path": "none", "as_case": false}, null), "stage/and nothing that walks the tiles trips on one")
+	# Each thing turns from rest: pointing at one after another for a minute
+	# must not leave the next with a minute's turning to catch up on.
+	tile_stage._things = {"a": {}, "b": {}}
+	tile_stage._hover_key = "a"
+	for i in 600:
+		tile_stage._process(0.1)
+	tile_stage._hover_key = "b"
+	tile_stage._process(0.1)
+	_ok(absf(tile_stage._turn_of("b")) < 0.2, "stage/a thing just pointed at starts turning from rest")
+	_ok(absf(tile_stage._turn_of("a")) <= PI, "stage/and one let go of settles back by the nearest way")
+	for i in 10:
+		tile_stage._process(0.1)
+	_ok(not tile_stage._spins.has("a"), "stage/back in its box, it forgets how far it turned")
+	tile_stage._things = {}
+	tile_stage.queue_free()
+	kept.queue_free()
+
+	# A box is drawn from inside only: every triangle of it faces its middle.
+	var cubby := MenuTileStage._make_cubby_mesh()
+	var points: PackedVector3Array = cubby.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var outward := 0
+	for i in range(0, points.size(), 3):
+		if (points[i + 1] - points[i]).cross(points[i + 2] - points[i]).dot(Vector3(0, 0, -0.5) - points[i]) > 0.0:
+			outward += 1
+	_eq(outward, 0, "stage/a box's walls face inward, so it is not seen from behind the panel")
+	_eq(points.size(), 30, "stage/five walls of two triangles")
+
+	# A thing built for its picture takes the cord it made for itself with it.
+	var owner_script := GDScript.new()
+	owner_script.source_code = "extends Node3D
+var _cable_instance: Node = null
+var _cable: Node = null
+"
+	owner_script.reload()
+	var pictured := Node3D.new()
+	pictured.set_script(owner_script)
+	_stage.add_child(pictured)
+	var cord_in_room := Node3D.new()
+	add_child(cord_in_room)
+	var cord_of_its_own := Node3D.new()
+	pictured.add_child(cord_of_its_own)
+	var bystander := Node3D.new()
+	add_child(bystander)
+	pictured.set("_cable_instance", cord_in_room)
+	pictured.set("_cable", cord_of_its_own)
+	_eq(MenuThumbBaker.free_companions(pictured), 1, "stage/the cord a pictured thing left in the room is freed")
+	_ok(cord_in_room.is_queued_for_deletion() and not cord_in_room.is_inside_tree(), "stage/and is out of the room at once")
+	_ok(not cord_of_its_own.is_queued_for_deletion(), "stage/a part of the thing itself is not a cord in the room")
+	_ok(not bystander.is_queued_for_deletion(), "stage/and nothing else that is in the room is touched")
+	# What its own sockets hold: a cover that is in the room goes with it, the
+	# cable a seated plug ends is freed whole, and a thing that merely hangs
+	# somewhere under something in the room is LEFT ALONE (the first version
+	# climbed to a child of the room and freed it: the menu's own panel).
+	var zone_scene := load("res://addons/godot-xr-tools/objects/snap_zone.tscn") as PackedScene
+	var room := get_tree().current_scene
+	var cover := Node3D.new()
+	cover.name = "Cover"
+	room.add_child(cover)
+	cover.add_to_group("spawned")
+	var cable := Node3D.new()
+	cable.name = "Cable"
+	room.add_child(cable)
+	var plug := Node3D.new()
+	cable.add_child(plug)
+	var panel := Node3D.new()
+	panel.name = "NotACable"
+	room.add_child(panel)
+	var deep := Node3D.new()
+	panel.add_child(deep)
+	var hanging := Node3D.new()
+	deep.add_child(hanging)
+	var zones: Array[XRToolsSnapZone] = []
+	for held: Node3D in [cover, plug, hanging]:
+		var zone := zone_scene.instantiate() as XRToolsSnapZone
+		pictured.add_child(zone)
+		zone.picked_up_object = held
+		zones.append(zone)
+	pictured.set("_cable_instance", null)
+	MenuThumbBaker.free_companions(pictured)
+	_ok(cover.get_parent() == zones[0] and not cover.is_in_group("spawned"),
+		"stage/a cover seated on a pictured thing goes with it, out of the room and its groups")
+	_ok(cable.is_queued_for_deletion() and not cable.is_inside_tree(), "stage/the cable a seated plug ends is freed whole")
+	_ok(not panel.is_queued_for_deletion() and panel.is_inside_tree() and hanging.get_parent() == deep,
+		"stage/and what only hangs under something in the room is left alone, with all above it")
+	# These stand-ins are not pickables: a zone letting go of one would call
+	# what it does not have.
+	for zone: XRToolsSnapZone in zones:
+		zone.picked_up_object = null
+	panel.queue_free()
+	pictured.queue_free()
+	bystander.queue_free()
+
+	# A thing on the stage is scenery: the laser must pass through it to the tile.
+	var thing := RigidBody3D.new()
+	thing.collision_layer = 5
+	thing.collision_mask = 3
+	var area := Area3D.new()
+	area.collision_layer = 1 << 19
+	thing.add_child(area)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = BoxMesh.new()
+	mesh.position = Vector3(0.1, 0.0, 0.0)
+	thing.add_child(mesh)
+	var stage := MenuTileStage.new()
+	stage._strip(thing)
+	_eq([thing.collision_layer, thing.collision_mask, area.collision_layer], [0, 0, 0],
+		"stage/a thing on the stage collides with nothing, its areas included")
+	_ok(not thing.input_ray_pickable, "stage/and no ray picks it")
+	_ok(mesh.layers & MenuTileStage.LIGHT_LAYER != 0 and mesh.layers & 1 != 0,
+		"stage/it is drawn as before, and on the stage light's layer too")
+	_eq(mesh.cast_shadow, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "stage/and casts no shadow into the room")
+
+	# The box a thing is fitted by, for a tree that is not in the scene yet.
+	var box := MenuThumbBaker.visual_box(thing)
+	_ok(box.get_center().is_equal_approx(Vector3(0.1, 0.0, 0.0)) and box.size.is_equal_approx(Vector3.ONE),
+		"stage/a thing's box is where its meshes are")
+	thing.free()
+	stage.free()
+
+
+# ── modmenu/ — themes and pages a mod adds (ModApi, the two catalogs, ModSettings) ─
+
+func _mod_api(mod_id: String) -> ModApi:
+	return ModApi.new(ModManifest.parse({"id": mod_id, "api_version": 1,
+		"entry": "res://mods/%s/m.gd" % mod_id, "name": mod_id, "version": "1.0.0"}),
+		ModHooks.new(get_tree()))
+
+
+func _group_mod_menu() -> void:
+	MenuThemeCatalog.clear_mods()
+	MenuPageCatalog.clear_mods()
+	ModSettings.forget_all()
+	var settings_file := "user://mods/t.menu/settings.json"
+	var saved: Variant = _snapshot_file(settings_file)
+	if FileAccess.file_exists(settings_file):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(settings_file))
+	_eq(SpawnMenu2D.page_ids().size(), 9, "modmenu/the menu has nine pages of its own")
+	_eq(MenuThemeCatalog.PAGE_IDS, SpawnMenu2D.page_ids(), "modmenu/and the theme catalog names the same nine")
+
+	var api := _mod_api("t.menu")
+	# ── a theme ──
+	_ok(not _mod_api("t.bad").register_menu_theme("amber", {"label": "Amber"}),
+		"modmenu/a theme's id carries its mod's name")
+	_ok(api.register_menu_theme("t.menu:amber", {"label": "Amber",
+		"tokens": {"colors": {"accent": "#ffb000", "no_such": "#fff"}}}), "modmenu/a mod registers a theme")
+	_ok(MenuThemeCatalog.has_theme("t.menu:amber") and MenuThemeCatalog.owner_of("t.menu:amber") == "t.menu",
+		"modmenu/and it is in the catalog under its mod")
+	_ok("
+".join(api.problems()).contains("no_such"), "modmenu/a color the game does not know is said, not refused")
+	_ok(not api.failed(), "modmenu/and the mod still loads")
+	_ok(not MenuThemeCatalog.is_scripted("t.menu:amber"), "modmenu/a theme of tokens alone brings no code")
+	_ok((api.contributions().get("menu_theme", []) as Array).has("Amber"), "modmenu/the Mods page will list the theme")
+
+	var other := _mod_api("t.other")
+	_ok(not other.register_menu_theme("t.other:x", {"label": "X", "shell": "res://mods/t.menu/shell.gd"}),
+		"modmenu/a theme's shell must be the mod's own file")
+	_ok(not other.register_menu_theme("t.other:y", {"label": "Y", "pages": {"nope": "res://mods/t.other/p.tscn"}}),
+		"modmenu/a theme can replace only a page the menu has")
+	_ok(other.register_menu_theme("t.other:z", {"label": "Z", "pages": {"about": "res://mods/t.other/p.tscn"}}),
+		"modmenu/and may replace one of those with a scene of its own")
+	_ok(MenuThemeCatalog.is_scripted("t.other:z"), "modmenu/which makes it a theme with code, the kind the menu guards")
+	# A scene that is not there: the shell falls back rather than failing.
+	MenuThemeCatalog.register_mod_theme("t.other:shelled", {"label": "S", "shell": "res://mods/t.other/none.gd"}, "t.other")
+	MenuTheme.use("t.other:shelled")
+	_ok(MenuShell.create() is MenuShell.Rail, "modmenu/a theme whose shell will not load gets the built-in frame")
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+
+	# ── a page ──
+	_ok(not api.register_menu_page("t.menu:a", {"label": "", "settings": [{"type": "switch", "key": "k"}]}),
+		"modmenu/a page needs a label")
+	_ok(not api.register_menu_page("t.menu:b", {"label": "B", "under": "graphics",
+		"settings": [{"type": "switch", "key": "k"}]}), "modmenu/a page goes under a page that has tabs")
+	_ok(not api.register_menu_page("t.menu:c", {"label": "C"}), "modmenu/a page is a scene or settings")
+	_ok(not api.register_menu_page("t.menu:d", {"label": "D", "scene": "res://mods/t.menu/p.tscn",
+		"settings": [{"type": "switch", "key": "k"}]}), "modmenu/and not both")
+	_ok(not api.register_menu_page("t.menu:e", {"label": "E", "settings": [{"type": "knob", "key": "k"}]}),
+		"modmenu/a setting is one of the kinds the menu builds")
+	_ok(not api.register_menu_page("t.menu:f", {"label": "F", "settings": [{"type": "slider"}]}),
+		"modmenu/and has a key to be kept under")
+	_ok(not api.register_menu_page("t.menu:g", {"label": "G", "scene": "res://Scenes/UI/spawn_menu.tscn"}),
+		"modmenu/a page's scene must be the mod's own file")
+	var rows := [
+		{"type": "switch", "key": "loud", "label": "Loud", "default": false, "hint": "Louder."},
+		{"type": "slider", "key": "gain", "label": "Gain", "default": 0.5, "min": 0.0, "max": 2.0, "step": 0.1},
+		{"type": "note", "label": "That is all."},
+	]
+	_ok(api.register_menu_page("t.menu:options", {"label": "My Mod", "under": "options", "settings": rows}),
+		"modmenu/a mod adds a page of settings under OPTIONS")
+	_ok(api.register_menu_page("t.menu:own", {"label": "Mine", "settings": [{"type": "switch", "key": "x", "label": "X"}]}),
+		"modmenu/and a page of its own on the rail")
+	_eq(MenuPageCatalog.pages_under("options"), ["t.menu:options"], "modmenu/the catalog knows which page is whose tab")
+	_eq(MenuPageCatalog.pages_under(""), ["t.menu:own"], "modmenu/and which stand on the rail")
+
+	MenuTheme.use(MenuThemeTokens.DARK_ID)
+	var tabs := TabContainer.new()
+	_stage.add_child(tabs)
+	MenuPageCatalog.add_tabs("options", tabs, null)
+	_eq(tabs.get_tab_count(), 1, "modmenu/the page is added to its host's tabs")
+	_eq(tabs.get_tab_title(0), "My Mod", "modmenu/titled with its label")
+	await get_tree().process_frame
+
+	var settings := api.settings()
+	_ok(settings == ModSettings.for_mod("t.menu"), "modmenu/a mod's settings are one object, whoever asks")
+	var heard: Array = []
+	settings.changed.connect(func(key: String, value: Variant) -> void: heard.append([key, value]))
+	var toggles := tabs.find_children("*", "VRToggle", true, false)
+	_eq(toggles.size(), 1, "modmenu/a switch row is built for a switch setting")
+	(toggles[0] as VRToggle).button_pressed = true
+	_eq(settings.get_value("loud", false), true, "modmenu/flipping it sets the mod's setting")
+	_eq(heard, [["loud", true]], "modmenu/and tells whoever listens, once")
+	settings.set_value("loud", true)
+	_eq(heard.size(), 1, "modmenu/setting it to what it is tells nobody")
+	var sliders := tabs.find_children("*", "HSlider", true, false)
+	_eq((sliders[0] as HSlider).value, 0.5, "modmenu/a slider starts at its default")
+	(sliders[0] as HSlider).value = 1.5
+	_eq(settings.get_value("gain"), 1.5, "modmenu/and moving it sets its setting")
+
+	ModSettings.forget_all()
+	_eq(ModSettings.for_mod("t.menu").get_value("gain"), 1.5, "modmenu/settings are kept between runs")
+	tabs.queue_free()
+
+	# A page's scene that will not load is a line saying so, not a broken menu.
+	MenuPageCatalog.register_mod_page("t.menu:broken", {"label": "Broken", "scene": "res://mods/t.menu/none.tscn"}, "t.menu")
+	var broken := MenuPageCatalog.build("t.menu:broken", null)
+	_ok(broken != null and not broken.find_children("*", "Label", true, false).is_empty(),
+		"modmenu/a page whose scene is missing says so in its place")
+	broken.free()
+
+	# ── the session's mod check ──
+	_ok(api.menu_only(), "modmenu/a mod of themes and pages alone is left out of the netplay mod check")
+	_ok(not _mod_api("t.none").menu_only(), "modmenu/a mod that registered nothing is not: it is counted")
+	var hooked := _mod_api("t.hooked")
+	hooked.register_menu_theme("t.hooked:x", {"label": "X"})
+	hooked.on_node_added(&"RetroSystem", func(_n: Node) -> void: pass)
+	_ok(not hooked.menu_only(), "modmenu/nor is one that also watches the room")
+	var rec := ModRecord.new()
+	rec.api = api
+	_ok(Mods._menu_only(rec), "modmenu/the mod manager passes such a mod over")
+	rec.api = null
+	_ok(not Mods._menu_only(rec), "modmenu/and counts one whose registrations are gone")
+	hooked.withdraw()
+
+	api.withdraw()
+	other.withdraw()
+	_ok(not MenuThemeCatalog.has_theme("t.menu:amber") and MenuPageCatalog.ids().is_empty(),
+		"modmenu/a withdrawn mod takes its themes and its pages with it")
+	MenuThemeCatalog.clear_mods()
+	MenuPageCatalog.clear_mods()
+	ModSettings.forget_all()
+	_restore_file(settings_file, saved)
+
+
+# ── guard/ — a theme that brings code is used once on trust ───────────────────
+
+func _group_guard() -> void:
+	var scene := load("res://Scenes/UI/spawn_menu.tscn") as PackedScene
+	var guard := SpawnMenu2D.THEME_GUARD
+	var saved_guard: Variant = _snapshot_file(guard)
+	var saved_theme := AppPrefs.menu_theme
+	MenuThemeCatalog.clear_mods()
+	# A page that is not there: the theme still counts as one with code.
+	MenuThemeCatalog.register_mod_theme("t.guard:coded", {"label": "Coded",
+		"pages": {"about": "res://mods/t.guard/none.tscn"}}, "t.guard")
+	AppPrefs.menu_theme = "t.guard:coded"
+
+	# The last build with it never finished: its marker is still there.
+	var f := FileAccess.open(guard, FileAccess.WRITE)
+	f.store_string("t.guard:coded")
+	f.close()
+	var menu := scene.instantiate() as Control
+	_stage.add_child(menu)
+	_eq(MenuTheme.active_id(), MenuThemeTokens.DEFAULT_ID, "guard/a theme that did not come up is not used again")
+	_eq(AppPrefs.menu_theme, "t.guard:coded", "guard/the player's choice is kept, not rewritten")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(not FileAccess.file_exists(guard), "guard/the marker is spent")
+	menu.queue_free()
+	await get_tree().process_frame
+
+	# So the next build tries it again, and this time it comes up.
+	menu = scene.instantiate() as Control
+	_stage.add_child(menu)
+	_eq(MenuTheme.active_id(), "t.guard:coded", "guard/the next menu tries the theme again")
+	_ok(FileAccess.file_exists(guard), "guard/with the marker down while it is built")
+	_ok(menu.current_page() == "spawn", "guard/a page scene that will not load leaves the built-in page")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(not FileAccess.file_exists(guard), "guard/and lifted once the menu is up")
+	menu.queue_free()
+	await get_tree().process_frame
+
+	# A theme whose mod is gone: the default, and the choice kept.
+	MenuThemeCatalog.clear_mods()
+	menu = scene.instantiate() as Control
+	_stage.add_child(menu)
+	_eq(MenuTheme.active_id(), MenuThemeTokens.DEFAULT_ID, "guard/a theme whose mod is gone shows the default")
+	await get_tree().process_frame
+	menu.queue_free()
+	await get_tree().process_frame
+
+	AppPrefs.menu_theme = saved_theme
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+	_restore_file(guard, saved_guard)
+
+
+# ── assets/ — the files a theme brings: fonts, pictures, sounds ───────────────
+
+func _group_assets() -> void:
+	MenuThemeCatalog.clear_mods()
+	var api := _mod_api("t.assets")
+	_ok(not api.register_menu_theme("t.assets:a", {"label": "A", "fonts": {"body": "res://fonts/Michroma-Regular.ttf"}}),
+		"assets/a theme's font must be the mod's own file")
+	_ok(not api.register_menu_theme("t.assets:b", {"label": "B", "background": "res://Textures/vr_splash.png"}),
+		"assets/and its background")
+	_ok(not api.register_menu_theme("t.assets:c", {"label": "C", "sounds": {"press": "res://Audio/cases/jewel_close_01.wav"}}),
+		"assets/and its sounds")
+	_ok(not _mod_api("t.assets2").register_menu_theme("t.assets2:d", {"label": "D",
+		"fonts": {"title": "res://mods/t.assets2/f.ttf"}}), "assets/a font goes in a slot the menu has")
+	_ok(not _mod_api("t.assets3").register_menu_theme("t.assets3:e", {"label": "E",
+		"sounds": {"boom": "res://mods/t.assets3/b.wav"}}), "assets/and a sound on a moment the menu has")
+
+	# The game's own files stand in for a mod's: the catalog takes any path.
+	MenuThemeCatalog.register_mod_theme("t.assets:full", {"label": "Full",
+		"fonts": {"heading": "res://fonts/Michroma-Regular.ttf", "icons": "res://fonts/RetroXR-Sockets.ttf",
+			"body": "res://mods/t.assets/none.ttf"},
+		"icons": {"spawn": "res://Textures/vr_splash.png"},
+		"background": "res://Textures/vr_splash.png", "background_opacity": 0.5,
+		"sounds": {"press": "res://Audio/cases/jewel_close_01.wav", "page": "res://Audio/cases/jewel_close_02.wav"},
+	}, "t.assets")
+	_ok(MenuTheme.use("t.assets:full"), "assets/a theme with files is used")
+	var heading := MenuTheme.font("heading")
+	_ok(heading != null, "assets/its heading font loads")
+	var worn := MenuTheme.theme().get_font(&"font", &"HeaderLabel") as FontVariation
+	_ok(worn != null and worn.base_font == heading, "assets/and is what a heading is drawn in")
+	_ok(worn != null and not worn.fallbacks.is_empty(), "assets/with the game's glyphs still behind it")
+	_ok(MenuTheme.font("body") == null, "assets/a font that is not there is gone without")
+	_ok(MenuTheme.theme().default_font == null, "assets/and leaves the menu's text as it was")
+	_ok(MenuIcons.symbols().fallbacks[0] == MenuTheme.font("icons"), "assets/its glyph font is tried before the game's")
+	_ok(MenuTheme.background() != null and is_equal_approx(MenuTheme.background_opacity(), 0.5),
+		"assets/its background loads, with its opacity")
+	var with_art := MenuShell.page_icon("spawn", MenuIcons.PLUS, 30)
+	var with_glyph := MenuShell.page_icon("net", MenuIcons.PLUS, 30)
+	_ok(with_art is TextureRect, "assets/a page it has a picture for shows the picture")
+	_ok(with_glyph is Label, "assets/and every other page its glyph")
+	with_art.free()
+	with_glyph.free()
+
+	var holder := Control.new()
+	_stage.add_child(holder)
+	var shell := MenuShell.create()
+	shell.build(holder, {"pages": SpawnMenu2D.PAGES, "banner": Control.new(), "content": Control.new(),
+		"footer": Control.new(), "on_page": func(_id: String) -> void: pass, "on_close": func() -> void: pass})
+	var back := holder.find_child("Background", true, false) as TextureRect
+	_ok(back != null and back.texture == MenuTheme.background(), "assets/the frame draws the background behind the menu")
+	_ok(back != null and back.get_index() == 0, "assets/under everything else")
+
+	# ── sounds ──
+	var early := Button.new()
+	holder.add_child(early)
+	var sounds := MenuSounds.create(holder, MenuThemeCatalog.row_of("t.assets:full"))
+	_ok(sounds != null, "assets/a theme with sounds gets a player")
+	holder.add_child(sounds)
+	var wired_before := sounds.wired
+	_ok(wired_before > 0 and early.has_meta(&"menu_sounds"), "assets/every button already in the menu is heard")
+	early.pressed.emit()
+	_eq(sounds.last_played, "press", "assets/a press plays the press sound")
+	var late := Button.new()
+	holder.add_child(late)
+	_eq(sounds.wired, wired_before + 1, "assets/a button built later is heard too")
+	holder.remove_child(late)
+	holder.add_child(late)
+	_eq(sounds.wired, wired_before + 1, "assets/and a recycled one only once")
+	sounds.last_played = ""
+	late.mouse_entered.emit()
+	_eq(sounds.last_played, "", "assets/a moment the theme has no sound for is silent")
+	sounds.play("page")
+	_eq(sounds.last_played, "page", "assets/the menu plays the page sound by name")
+	holder.queue_free()
+	await get_tree().process_frame
+
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+	_ok(MenuTheme.font("heading") == null and MenuTheme.background() == null, "assets/the default theme brings no files")
+	_ok(MenuIcons.symbols().base_font == ThemeDB.fallback_font, "assets/and the icon font is the game's again")
+	_ok(MenuSounds.create(_stage, MenuThemeCatalog.row_of(MenuThemeTokens.DEFAULT_ID)) == null,
+		"assets/and no sounds: the game's own menu is silent")
+	MenuThemeCatalog.clear_mods()
+
+
+# ── rebuild/ — Apply Theme builds the menu again in place ─────────────────────
+
+func _group_rebuild() -> void:
+	# The pick is SAVED (it is the next launch's theme), so the player's file
+	# is put back byte for byte, as is the choice in memory.
+	var prefs_file: Variant = _snapshot_file(AppPrefs.PREFS_PATH)
+	var theme_before := AppPrefs.menu_theme
+	AppPrefs.menu_theme = ""
+	MenuThemeCatalog.clear_mods()
+	# The production controller and its real menu, as power_tests builds them;
+	# "test" names no room, so it restores no slot.
+	var scene_before := str(SceneManager.current_scene_id)
+	SceneManager.current_scene_id = "test"
+	var room := Node3D.new()
+	add_child(room)
+	var ctl := Node3D.new()
+	ctl.name = "SpawnMenuController"
+	ctl.set_script(load("res://Scripts/UI/spawn_menu/spawn_menu_controller.gd"))
+	var panel := (load("res://addons/godot-xr-tools/objects/viewport_2d_in_3d.tscn") as PackedScene) 		.instantiate() as XRToolsViewport2DIn3D
+	panel.name = "SpawnMenuViewport"
+	panel.scene = load("res://Scenes/UI/spawn_menu.tscn")
+	ctl.add_child(panel)
+	room.add_child(ctl)
+	for i in 8:
+		await get_tree().process_frame
+	var first: SpawnMenu2D = ctl._get_menu()
+	_ok(first != null and MenuTheme.active_id() == MenuThemeTokens.DEFAULT_ID, "rebuild/the menu comes up in the default theme")
+	if first == null:
+		room.queue_free()
+		return
+
+	# Picking is not applying.
+	var options := first.options_view()
+	var apply := options.find_child("ApplyTheme", true, false) as Button
+	var drop := options.find_child("MenuThemePick", true, false) as VRDropdown
+	_ok(apply != null and not apply.visible, "rebuild/Apply Theme is out of sight while the theme is the one worn")
+	_ok(drop != null, "rebuild/the theme dropdown is on the General page")
+	if apply == null or drop == null:
+		room.queue_free()
+		return
+	drop.item_selected.emit(MenuThemeTokens.CLASSIC_ID)
+	_eq(AppPrefs.menu_theme, MenuThemeTokens.CLASSIC_ID, "rebuild/a pick is saved as the choice")
+	_ok(apply.visible, "rebuild/and offers Apply Theme")
+	await get_tree().process_frame
+	_ok(ctl._get_menu() == first and MenuTheme.active_id() == MenuThemeTokens.DEFAULT_ID,
+		"rebuild/but the menu is not rebuilt under the pointer")
+	drop.item_selected.emit(MenuThemeTokens.DEFAULT_ID)
+	_ok(not apply.visible, "rebuild/picking the worn theme again takes Apply away")
+	drop.item_selected.emit(MenuThemeTokens.CLASSIC_ID)
+
+	apply.pressed.emit()
+	for i in 12:
+		await get_tree().process_frame
+	var second: SpawnMenu2D = ctl._get_menu()
+	_ok(second != null and second != first, "rebuild/Apply builds a new menu on the same panel")
+	_ok(not is_instance_valid(first), "rebuild/and the old one is gone")
+	_eq(MenuTheme.active_id(), MenuThemeTokens.CLASSIC_ID, "rebuild/the new menu wears the theme that was picked")
+	_ok(second != null and second._shell is MenuShell.Top, "rebuild/laid out as that theme lays it out")
+	_ok(second != null and second.theme_apply_requested.get_connections().size() == 1
+		and second.close_requested.get_connections().size() >= 1,
+		"rebuild/and is wired to the controller as the first was, once")
+	_eq(AppPrefs.mains_region_changed.get_connections().filter(
+		func(c: Dictionary) -> bool: return (c["callable"] as Callable).get_object() == ctl).size(), 1,
+		"rebuild/with nothing the controller hears connected twice")
+
+	room.queue_free()
+	await get_tree().process_frame
+	SceneManager.current_scene_id = scene_before
+	AppPrefs.menu_theme = theme_before
+	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
+	_restore_file(AppPrefs.PREFS_PATH, prefs_file)

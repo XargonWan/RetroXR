@@ -107,6 +107,9 @@ const SYNC_ON   := 0xF063F   # md-cloud_sync      — kept in step with RomM
 const SYNC_OFF  := 0xF0164   # md-cloud_off_outline — local only
 const UPDATE    := 0xF01B    # fa-circle_up       — installed, but newer on the buildbot
 const EXPAND    := 0xF0140   # md-chevron_down    — open a row's picker
+const VIEW_TILES := 0xF0570  # md-view_grid       — show a list as tiles
+const VIEW_LIST := 0xF0572   # md-view_list       — show it as rows
+const FOLDED    := 0xF0142   # md-chevron_right   — a folded group; press to open it
 const COLLAPSE  := 0xF0143   # md-chevron_up      — close it again
 const MOVE_UP   := 0xF0737   # md-arrow_up_bold   — earlier in a priority list
 const MOVE_DOWN := 0xF072E   # md-arrow_down_bold — later in it
@@ -122,6 +125,7 @@ const ROTATE_CW  := 0xF01E   # fa-rotate_right
 const BACKSPACE := 0xF006E   # md-backspace       — on-menu keypad
 const LOCK      := 0xF033E   # md-lock            — pinned where it stands
 const LOCK_OPEN := 0xF033F   # md-lock_open       — free to be picked up
+const PALETTE := 0xF03D8     # md-palette         — held, a thing's shells and colors
 const NETPLAY   := 0xF06F3   # md-network         — this core can hold a session
 const PLAY      := 0xF04B    # fa-play            — run a minigame off a VMU
 const STOP      := 0xF04D    # fa-stop            — power that minigame off
@@ -137,14 +141,37 @@ const DISC_BOXES := {
 	6: 0xF03B3, 7: 0xF03B6, 8: 0xF03B9, 9: 0xF03BC, 10: 0xF0F7D,
 }
 
-const TINT_DOWNLOAD := Color(0.45, 0.70, 1.00)
-const TINT_BUSY     := Color(1.00, 0.75, 0.25)
-const TINT_DELETE   := Color(0.95, 0.40, 0.40)
-const TINT_OK       := Color(0.40, 0.85, 0.45)
-const TINT_WARN     := Color(1.00, 0.72, 0.20)
-const TINT_MUTED    := Color(0.45, 0.45, 0.58)
+# Status tints, from the menu theme in use (MenuTheme writes them: refresh).
+static var TINT_DOWNLOAD: Color
+static var TINT_BUSY: Color
+static var TINT_DELETE: Color
+static var TINT_OK: Color
+static var TINT_WARN: Color
+static var TINT_MUTED: Color
 ## The SCENE menu's Locate: the cyan of the outline and arrow it raises.
-const TINT_LOCATE   := Color(0.2, 0.9, 1.0)
+static var TINT_LOCATE: Color
+
+static var _tints_loaded := false
+
+
+static func refresh() -> void:
+	_tints_loaded = true
+	# The fonts are the theme's too: built again the next time one is asked for.
+	_font = null
+	_wrapped.clear()
+	TINT_DOWNLOAD = MenuTheme.color(&"download")
+	TINT_BUSY = MenuTheme.color(&"busy")
+	TINT_DELETE = MenuTheme.color(&"bad")
+	TINT_OK = MenuTheme.color(&"ok")
+	TINT_WARN = MenuTheme.color(&"warn")
+	TINT_MUTED = MenuTheme.color(&"muted")
+	TINT_LOCATE = MenuTheme.color(&"locate")
+
+
+static func _static_init() -> void:
+	if not _tints_loaded:
+		MenuTheme.active_id()
+
 
 ## Built once and shared — the ROM list recycles rows, so a FontVariation per
 ## row (or per bind) would churn resources on every scroll.
@@ -163,7 +190,8 @@ static func symbols() -> FontVariation:
 	if _font != null:
 		return _font
 	_font = FontVariation.new()
-	_font.base_font = ThemeDB.fallback_font
+	var body := MenuTheme.font("body")
+	_font.base_font = body if body != null else ThemeDB.fallback_font
 	_font.fallbacks = _glyph_fallbacks()
 	return _font
 
@@ -171,6 +199,11 @@ static func symbols() -> FontVariation:
 ## Flags first: that font holds nothing but flags, so it cannot shadow a glyph.
 static func _glyph_fallbacks() -> Array[Font]:
 	var out: Array[Font] = []
+	# A theme's own glyphs first: where it has one at a codepoint of the
+	# game's, its is the one drawn.
+	var own := MenuTheme.font("icons")
+	if own != null:
+		out.append(own)
 	var flags := flags_font()
 	if flags != null:
 		out.append(flags)
@@ -224,6 +257,27 @@ static func region_flag(region: String) -> String:
 		return ""
 	return String.chr(0x1F1E6 + iso.unicode_at(0) - 65) \
 		+ String.chr(0x1F1E6 + iso.unicode_at(1) - 65)
+
+
+## The regions a file name says, the way No-Intro and Redump write them: the
+## first bracketed group naming any, "(USA, Europe)" both. Only whole names (and
+## "UK"): a two-letter group is the languages, "(En,Fr,De)", not France and
+## Germany. Empty when the name says none.
+static func regions_in_name(file_name: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	if _group_re == null:
+		_group_re = RegEx.create_from_string("\\(([^()]*)\\)")
+	for m: RegExMatch in _group_re.search_all(file_name):
+		for part: String in m.get_string(1).split(",", false):
+			var key := part.strip_edges().to_lower()
+			if (key.length() > 2 or key == "uk") and (REGION_FLAGS.has(key) or REGION_GLYPHS.has(key)):
+				out.append(key)
+		if not out.is_empty():
+			return out
+	return out
+
+
+static var _group_re: RegEx = null
 
 
 ## Each distinct flag for a row's regions, in order.

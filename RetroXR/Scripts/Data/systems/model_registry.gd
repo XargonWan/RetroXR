@@ -124,15 +124,15 @@ const _ROWS: Dictionary = {
 	# an AV lead.
 	"game_boy_color_primitive": {"platform": "gbc", "label": "Game Boy Color", "handheld": true,
 		"scene": _SCENES + "game_boy_color_primitive.tscn"},
-	# The detailed shell FIRST, so it is the platform's default. Own work: the
-	# debranded mobile LOD0 of RetroXR-models/nintendo/gba/console, fitted to a laser scan. The id is
-	# the one the unbundled model it replaces had, so a save from before that
-	# model was removed spawns this one.
+	# The Game Boy Advance's ONE model, as the Game Boy has one: a mod (xenu.gba)
+	# replaces it in place. Own work: the debranded mobile LOD0 of
+	# RetroXR-models/nintendo/gba/console, fitted to a laser scan. The id is the one
+	# the unbundled model it replaces had, so a save from before that model was
+	# removed spawns this one; the block stand-in it shared the card with is RETIRED
+	# onto it (below).
 	"game_boy_advance":     {"platform": "gba", "label": "Game Boy Advance", "handheld": true,
 		"scene": _SCENES + "game_boy_advance.tscn",
 		"requires": ["res://imported-assets/consoles/game_boy_advance/gba_console.glb"]},
-	"game_boy_advance_primitive": {"platform": "gba", "label": "Game Boy Advance (primitive)", "handheld": true,
-		"scene": _SCENES + "game_boy_advance_primitive.tscn"},
 	"game_boy_advance_sp_primitive": {"platform": "gba", "label": "Game Boy Advance SP", "handheld": true,
 		"scene": _SCENES + "game_boy_advance_sp_primitive.tscn"},
 	"nds_primitive":        {"platform": "nds", "label": "DS", "handheld": true,
@@ -273,12 +273,18 @@ static func variant_of(node: Object) -> String:
 
 ## Give a thing its color. Before it enters the room: that is when a model is
 ## built and when a mod's hook dresses what it dresses.
+##
+## A thing with a `model_variant` of its own (a LightGun, a pad's RETRO XR colorways)
+## is given it there AND as the meta: a mod dressing that class reads the meta
+## (docs/modding.md), and with the property alone the GunCon, GunCon 2, both Saturn
+## pads and the SNES multitap never learned the color they were asked for -- an
+## "orange" GunCon came out gray, in the room and on its menu tile.
 static func set_variant_of(node: Object, variant: String) -> void:
 	if node == null:
 		return
 	if VARIANT_KEY in node:
 		node.set(VARIANT_KEY, variant)
-	elif variant.is_empty():
+	if variant.is_empty():
 		node.remove_meta(VARIANT_KEY)
 	else:
 		node.set_meta(VARIANT_KEY, variant)
@@ -379,6 +385,24 @@ static func drop_mod(owner_id: String) -> void:
 	_overlay.drop_owner(owner_id)
 
 
+## Model ids that are gone, each with the row that took its place. A save or a
+## peer naming one gets that row, and the machine ADOPTS the new id (current_id),
+## so its power profile and next save are the new model's. Without this the
+## unknown-id fallback picks the platform's first row, which is right, but the
+## stale id stays on the machine: PowerProfiles then found no row for it and
+## took the gba platform's other stand-in, the SP, with its built-in battery.
+const RETIRED := {
+	# 2026-11-28: the block GBA stand-in, which sat on the card beside the detailed
+	# shell and which no mod replaced, so a modded room still had a primitive GBA.
+	"game_boy_advance_primitive": "game_boy_advance",
+}
+
+
+## The id this build knows `model_id` as: itself, or what a retired id became.
+static func current_id(model_id: String) -> String:
+	return str(RETIRED.get(model_id, model_id))
+
+
 ## The row for `model_id`, or the best available stand-in. Never returns empty.
 ##
 ## Four rules, none of them special cases:
@@ -395,6 +419,7 @@ static func resolve(model_id: String, platform: String) -> Dictionary:
 	# "Primitive System" row were both doing.
 	if model_id == PLACEHOLDER_ID:
 		return placeholder_row()
+	model_id = current_id(model_id)
 	if not model_id.is_empty():
 		if _table().has(model_id):
 			if is_available(model_id):

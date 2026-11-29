@@ -118,6 +118,8 @@ const _SIZE_MAX       := Vector2(2.2, 1.8)     # double it
 var _grab_active: bool = false
 var _grab_ctrl: XRController3D = null
 var _grab_distance: float = 0.0  # distance along pointer ray
+## Each hand's grip last frame (controller -> held): the menu is taken on a press, never by a grip held from before.
+var _grip_was: Dictionary = {}
 
 ## The "press this for the menu" popup. Lives on the player — by the left hand
 ## in VR, in the corner of the view on desktop — not on any spawned object.
@@ -190,8 +192,10 @@ func _deferred_setup() -> void:
 		if ctrl.tracker == &"left_hand":
 			_left_ctrl = ctrl
 			_left_ctrl.button_pressed.connect(_on_controller_button)
+			_left_ctrl.button_pressed.connect(_on_turn_button.bind(true))
 		elif ctrl.tracker == &"right_hand":
 			_right_ctrl = ctrl
+			_right_ctrl.button_pressed.connect(_on_turn_button.bind(false))
 		if _left_ctrl and _right_ctrl:
 			break
 
@@ -249,7 +253,19 @@ func _connect_menu_signals() -> void:
 	var spawn_menu := vp.get_child(0) as SpawnMenu2D
 	if not spawn_menu:
 		return
-	spawn_menu.spawn_view().spawn_requested.connect(_on_spawn_requested)
+	_wire_menu(spawn_menu)
+	_menu_connected = true
+	await _after_first_wire()
+
+
+## Everything the controller hears from the menu. Run once for the menu the rig
+## came with and again for each one built in its place (_rebuild_menu).
+func _wire_menu(spawn_menu: SpawnMenu2D) -> void:
+	_menu_signature = _menu_mod_signature()
+	spawn_menu.spawn_view().spawn_requested.connect(func(token: String) -> void:
+		_on_spawn_requested(token))
+	# A tile's picture of a spawnable is of the thing this builds.
+	spawn_menu.spawn_view().set_token_builder(build_for_picture)
 	spawn_menu.close_requested.connect(_hide_menu)
 	spawn_menu.spawn_cartridge_requested.connect(_on_spawn_cartridge_requested)
 	spawn_menu.spawn_view().spawn_manual_requested.connect(_on_spawn_manual_requested)
@@ -259,6 +275,7 @@ func _connect_menu_signals() -> void:
 	spawn_menu.spawn_view().spawn_video_requested.connect(_on_spawn_video_requested)
 	spawn_menu.spawn_view().spawn_dvd_requested.connect(_on_spawn_dvd_requested)
 	spawn_menu.spawn_view().spawn_cd_requested.connect(_on_spawn_cd_requested)
+	spawn_menu.spawn_view().spawn_media_case_requested.connect(_on_spawn_media_case_requested)
 	spawn_menu.spawn_view().spawn_cassette_requested.connect(_on_spawn_cassette_requested)
 	spawn_menu.spawn_view().spawn_record_requested.connect(_on_spawn_record_requested)
 	spawn_menu.options_view().turn_style_changed.connect(_on_turn_style_changed)
@@ -270,6 +287,7 @@ func _connect_menu_signals() -> void:
 	spawn_menu.scene_slot_rename_requested.connect(_on_slot_rename)
 	spawn_menu.mods_apply_requested.connect(_on_mods_apply_requested)
 	spawn_menu.welcome_requested.connect(_on_welcome_requested)
+	spawn_menu.theme_apply_requested.connect(_on_theme_apply_requested)
 	spawn_menu.options_view().auto_save_changed.connect(_on_auto_save_changed)
 	spawn_menu.options_view().hud_changed.connect(_on_hud_changed)
 	spawn_menu.options_view().aim_crosshair_changed.connect(_on_aim_crosshair_changed)
@@ -281,7 +299,8 @@ func _connect_menu_signals() -> void:
 	spawn_menu.options_view().passthrough_room_mesh_changed.connect(_on_passthrough_room_mesh_changed)
 	spawn_menu.options_view().xr_display_mode_changed.connect(_on_xr_display_mode_changed)
 	spawn_menu.options_view().controller_hands_changed.connect(_on_controller_hands_changed)
-	AppPrefs.mains_region_changed.connect(_on_mains_region_changed)
+	if not AppPrefs.mains_region_changed.is_connected(_on_mains_region_changed):
+		AppPrefs.mains_region_changed.connect(_on_mains_region_changed)
 	spawn_menu.options_view().snap_angle_changed.connect(_on_snap_angle_changed)
 	spawn_menu.options_view().height_offset_changed.connect(_on_height_offset_changed)
 	spawn_menu.options_view().fov_changed.connect(_on_fov_changed)
@@ -290,8 +309,45 @@ func _connect_menu_signals() -> void:
 	spawn_menu.controller_bindings_changed.connect(_on_controller_bindings_changed)
 	spawn_menu.rebind_started.connect(_on_rebind_started)
 	spawn_menu.pad_rebind_started.connect(_on_pad_rebind_started)
-	_menu_connected = true
 
+
+## What a mod adds to the MENU ITSELF: its pages and its themes. The menu is
+## built with these, so when they change it is built again.
+var _menu_signature := ""
+
+
+static func _menu_mod_signature() -> String:
+	return "%s|%s" % [",".join(MenuPageCatalog.ids()), ",".join(MenuThemeCatalog.ids())]
+
+
+## Build the menu again in place: another theme, or mods that add or take away
+## pages. The rig, the room and everything in it are left alone; only the 2D
+## scene on the panel is swapped, and wired as the first one was. Open, it comes
+## back open on `page`.
+func _rebuild_menu(page := "options") -> void:
+	var was_open := _viewport_node.visible
+	if was_open:
+		_hide_menu()
+	print("[SpawnMenu] rebuilding the menu (theme %s)" % (AppPrefs.menu_theme if not AppPrefs.menu_theme.is_empty() else "default"))
+	# Setting the panel's scene frees the old menu and builds a new one.
+	_viewport_node.set_scene(_viewport_node.scene)
+	var spawn_menu: SpawnMenu2D = null
+	for _i in 30:
+		await get_tree().process_frame
+		spawn_menu = _get_menu()
+		if spawn_menu != null and spawn_menu.spawn_view() != null:
+			break
+	if spawn_menu == null or spawn_menu.spawn_view() == null:
+		push_error("[SpawnMenu] the rebuilt menu did not come up in 30 frames")
+		return
+	_wire_menu(spawn_menu)
+	print("[SpawnMenu] menu rebuilt with %s" % MenuTheme.active_id())
+	if was_open:
+		_show_menu()
+		spawn_menu.show_page(page)
+
+
+func _after_first_wire() -> void:
 	# Persisted OPTIONS switches that need the rig or the scene tree, so they
 	# can't be applied in AppPrefs._ready() the way the static-backed ones are.
 	_on_auto_save_changed(AppPrefs.auto_save_scene)
@@ -401,6 +457,14 @@ func _finish_pad_rebind(target: String, binding: String) -> void:
 # ── Button handler ────────────────────────────────────────────────────────────
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Desktop: Q and E turn the tile under the crosshair to its previous / next
+	# color. Only then are they the menu's; a held poster's are its own.
+	var turn_key := event as InputEventKey
+	if turn_key != null and turn_key.pressed and not turn_key.echo and _viewport_node.visible \
+			and (turn_key.physical_keycode == KEY_Q or turn_key.physical_keycode == KEY_E):
+		if _turn_pointed_tile(1 if turn_key.physical_keycode == KEY_E else -1):
+			get_viewport().set_input_as_handled()
+			return
 	# Gamepad rebinding: capture the next joypad button / axis push.
 	if _pad_rebinding_target != "":
 		var target := _pad_rebinding_target
@@ -503,6 +567,24 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
+## A face button of a controller that is pointing at the menu: the tile it
+## points at turns to its next color (primary, A / X) or the one before
+## (secondary, B / Y). Nothing when it points at no such tile.
+func _on_turn_button(action_name: String, left: bool) -> void:
+	if action_name != "ax_button" and action_name != "by_button":
+		return
+	if not _viewport_node.visible or not _pointer_over_menu(_left_pointer if left else _right_pointer):
+		return
+	_turn_pointed_tile(1 if action_name == "ax_button" else -1)
+
+
+func _turn_pointed_tile(dir: int) -> bool:
+	var menu := _get_menu()
+	if menu == null or menu.spawn_view() == null:
+		return false
+	return menu.spawn_view().turn_pointed_tile(dir)
+
+
 func _on_controller_button(action_name: String) -> void:
 	if action_name == "primary_click":
 		var host := _get_pointed_options_host(_left_pointer)
@@ -534,6 +616,12 @@ func _note_menu_verb_used() -> void:
 # ── Scroll driving ────────────────────────────────────────────────────────────
 
 func _process(delta: float) -> void:
+	var cost := MenuFrameCosts.begin()
+	_process_menu(delta)
+	MenuFrameCosts.end("controller", cost)
+
+
+func _process_menu(delta: float) -> void:
 	_tick_height_key(delta)
 	var menu_visible: bool = _viewport_node.visible
 
@@ -541,6 +629,7 @@ func _process(delta: float) -> void:
 	# VRInputMapper owns locomotion nodes when disabled — only touch them here
 	# if a pointer is actually aimed at a core options panel.
 	if not menu_visible:
+		_note_grips()
 		_process_core_options_scroll(delta)
 		return
 
@@ -874,6 +963,15 @@ func _process_grab(delta: float, right_over: bool, left_over: bool) -> void:
 			_try_start_grab(_right_ctrl, _right_pointer, true)
 		if not _grab_active and left_over and _left_ctrl:
 			_try_start_grab(_left_ctrl, _left_pointer, true)
+	_note_grips()
+
+
+## Each hand's grip as it was this frame, the menu open or not: a grab of the menu
+## starts on a PRESS, and a grip held since before the menu opened is not one.
+func _note_grips() -> void:
+	for ctrl: XRController3D in [_right_ctrl, _left_ctrl]:
+		if ctrl != null:
+			_grip_was[ctrl] = ctrl.get_float("grip") >= _GRIP_THRESHOLD
 
 
 func _try_start_grab(ctrl: XRController3D, _pointer: XRToolsFunctionPointer, over_menu: bool) -> void:
@@ -881,9 +979,18 @@ func _try_start_grab(ctrl: XRController3D, _pointer: XRToolsFunctionPointer, ove
 		return
 	if ctrl.get_float("grip") < _GRIP_THRESHOLD:
 		return
-	# Don't steal the grip if the controller's FunctionPickup is already ray-grabbing an object
+	# Only a grip pressed while pointing at the menu takes it. Started by a grip
+	# that was HELD, a hand carrying a console grabbed the menu the moment its ray
+	# swept across it, and dragged the menu off with the console (2026-11-29).
+	if bool(_grip_was.get(ctrl, false)):
+		return
+	# Nor from a hand that holds something, or is pulling something in by its ray.
 	for child in ctrl.get_children():
-		if child is XRToolsFunctionPickup and child.is_ray_grabbing():
+		if child is XRToolsFunctionPickup and (child.is_ray_grabbing()
+				or is_instance_valid((child as XRToolsFunctionPickup).picked_up_object)):
+			print("[SpawnMenu] grip pressed over the menu by a hand holding %s: the menu is not taken" % (
+				(child as XRToolsFunctionPickup).picked_up_object.name if is_instance_valid(
+					(child as XRToolsFunctionPickup).picked_up_object) else "a ray grab"))
 			return
 	_grab_active = true
 	_grab_ctrl = ctrl
@@ -1329,14 +1436,33 @@ func _is_vr_runtime() -> bool:
 	return xr != null and xr.is_initialized()
 
 
-func _on_spawn_requested(raw: String) -> void:
+## `capture` takes the thing instead of the room: func(obj: Node3D, type: String).
+## It is how a picture of a spawnable is made (build_for_picture): the SAME code
+## builds it, so the picture is of what a press would give, and nothing is
+## placed, announced to a session or handed to a hand.
+func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 	# SpawnCatalog reads every prefixed token back (it writes them): this only
 	# instantiates. A row asked for in one of its colors ("as:<variant>:...")
 	# spawns as its own token, and _place_spawned gives the thing its color.
 	var parsed := SpawnCatalog.parse_token(raw)
-	_spawn_variant = parsed["variant"]
+	# Kept on the call, not only on the controller: a picture's build waits on
+	# model loads, and a real spawn made meanwhile must not get its color.
+	var variant: String = parsed["variant"]
+	if not capture.is_valid():
+		_spawn_variant = variant
 	var type: String = parsed["token"]
 	var obj: Node3D
+	# A PocketStation holding a card off the PlayStation's shelf: the card's id set
+	# before it enters the tree, as a saved card comes back (TokenKind.MEMCARD).
+	if raw.begins_with(SpawnMenuSpawnView.POCKETSTATION_CARD):
+		var card_id := raw.substr(SpawnMenuSpawnView.POCKETSTATION_CARD.length())
+		var unit := ScenePersistence.POCKETSTATION_SCENE.instantiate() as Node3D
+		unit.set("family", SpawnMenuSpawnView.POCKETSTATION_FAMILY)
+		unit.set("card_id", card_id)
+		unit.set("card_label", card_id)
+		print("[Spawn] a PocketStation holding card %s" % card_id)
+		_deliver(capture, variant, unit, SpawnMenuSpawnView.POCKETSTATION_TOKEN)
+		return
 	match parsed["kind"]:
 		SpawnCatalog.TokenKind.MODEL:
 			var model_id: String = parsed["model_id"]
@@ -1351,19 +1477,21 @@ func _on_spawn_requested(raw: String) -> void:
 			# never suspends.
 			for path: String in SystemModelRegistry.resolve(model_id, systemid).get("requires", []):
 				await ModelWarmer.acquire(path)
-			if not is_inside_tree():
+			# Gone while the model loaded. (A picture's build is not placed in the
+			# room, so it does not need the controller to be in one.)
+			if not is_inside_tree() and not capture.is_valid():
 				return
 			var sys := SYSTEM_SCENE.instantiate() as RetroSystem
 			sys.systemid = systemid
 			sys.model_id = model_id
 			sys.model_variant = parsed["model_variant"]
-			_place_spawned(sys, type)
+			_deliver(capture, variant, sys, type)
 			return
 		# A machine that bolts onto a console.
 		SpawnCatalog.TokenKind.EXPANSION:
 			var unit := EXPANSION_SCENE.instantiate() as RetroExpansion
 			unit.expansion_id = parsed["expansion_id"]
-			_place_spawned(unit, type)
+			_deliver(capture, variant, unit, type)
 			return
 		# What the hold sub-menu asked a lead to be: a key of RcaJack.PLUG_COLORS
 		# for its plugs, and a length in metres. Both are set before the lead
@@ -1374,7 +1502,7 @@ func _on_spawn_requested(raw: String) -> void:
 				lead.plug_color_id = StringName(parsed["color"])
 				if parsed["has_length"]:
 					lead.cord_length = parsed["length"]
-				_place_spawned(lead, "speaker_cable")
+				_deliver(capture, variant, lead, "speaker_cable")
 			return
 		# A mains extension cable, cut to the length its row asked for before it
 		# enters the tree (ExtensionCable._ready lays the rope).
@@ -1382,7 +1510,7 @@ func _on_spawn_requested(raw: String) -> void:
 			var ext := ScenePersistence.instantiate("extension_cable") as ExtensionCable
 			if ext != null:
 				ext.cord_length = parsed["length"]
-				_place_spawned(ext, "extension_cable")
+				_deliver(capture, variant, ext, "extension_cable")
 			return
 		# Bring an EXISTING card back into the room rather than minting a blank
 		# one. The id is the card's filename, so the object lands already
@@ -1398,7 +1526,7 @@ func _on_spawn_requested(raw: String) -> void:
 				held.expansion_id = memory_unit
 				held.card_id = card_id
 				held.card_label = card_id
-				_place_spawned(held, "expansion:%s" % memory_unit)
+				_deliver(capture, variant, held, "expansion:%s" % memory_unit)
 				return
 			# By property rather than by class: this shelf serves both a MemoryCard
 			# and an N64 ControllerPak, which share these three fields and no ancestor.
@@ -1406,7 +1534,7 @@ func _on_spawn_requested(raw: String) -> void:
 			card.set("family", family)
 			card.set("card_id", card_id)
 			card.set("card_label", card_id)
-			_place_spawned(card, "%s_memory_card" % family)
+			_deliver(capture, variant, card, "%s_memory_card" % family)
 			return
 		# A new blank card of that family.
 		SpawnCatalog.TokenKind.BLANK_MEMCARD:
@@ -1415,11 +1543,28 @@ func _on_spawn_requested(raw: String) -> void:
 			if not memory_unit.is_empty():
 				var fresh := EXPANSION_SCENE.instantiate() as RetroExpansion
 				fresh.expansion_id = memory_unit
-				_place_spawned(fresh, "expansion:%s" % memory_unit)
+				_deliver(capture, variant, fresh, "expansion:%s" % memory_unit)
 				return
 			var card := _card_scene_for(family).instantiate() as Node3D
 			card.set("family", family)
-			_place_spawned(card, type)
+			_deliver(capture, variant, card, type)
+			return
+		# A case by itself, empty (SPAWN > Objects, with the option on). Its models off the main thread first, as a
+		# game's case has them.
+		SpawnCatalog.TokenKind.CASE:
+			var family: String = parsed["family"]
+			var case_variant: String = parsed["case_variant"]
+			if GameCaseModel.variant_contract(family, case_variant).is_empty():
+				push_warning("[Spawn] no %s case '%s'" % [family, case_variant])
+				return
+			for path in GameCaseModel.model_paths(family, case_variant):
+				await ModelWarmer.acquire(path)
+			if not is_inside_tree():
+				return
+			var empty_case := GAME_CASE_SCENE.instantiate() as RetroGameCase
+			empty_case.case_family = family
+			empty_case.case_variant = case_variant
+			_deliver(capture, variant, empty_case, "game_case")
 			return
 		# A receiver for one physical gamepad. The pad is set BEFORE _place_spawned
 		# for the same reason the set's shell is: that call is what adds the child,
@@ -1431,7 +1576,7 @@ func _on_spawn_requested(raw: String) -> void:
 			var live := GamepadBindings.resolve_device(rx.pad_guid, rx.pad_ordinal)
 			if live >= 0:
 				rx.pad_name = str(GamepadBindings.identify_device(live)["name"])
-			_place_spawned(rx, "pad_receiver")
+			_deliver(capture, variant, rx, "pad_receiver")
 			return
 		# A set wearing a cabinet variant. Assigned BEFORE _place_spawned, which
 		# is what calls add_child: RetroTV loads its shell from _ready, so a
@@ -1440,14 +1585,14 @@ func _on_spawn_requested(raw: String) -> void:
 		SpawnCatalog.TokenKind.TV_SHELL:
 			var shelled := TV_SCENE.instantiate() as RetroTV
 			shelled.tv_model = parsed["shell"]
-			_place_spawned(shelled, "tv")
+			_deliver(capture, variant, shelled, "tv")
 			return
 		# A console stand. Its id BEFORE _place_spawned, which adds the child: the
 		# stand builds its parts and its mount from the id in _ready.
 		SpawnCatalog.TokenKind.CONSOLE_STAND:
 			var stand := CONSOLE_STAND_SCENE.instantiate() as ConsoleStand
 			stand.stand_id = parsed["stand_id"]
-			_place_spawned(stand, "console_stand")
+			_deliver(capture, variant, stand, "console_stand")
 			return
 		# An AC adapter, its id and its region's model BEFORE it enters the tree: it
 		# builds its body, its plugs and its cords from them in _ready.
@@ -1455,7 +1600,7 @@ func _on_spawn_requested(raw: String) -> void:
 			var brick := ScenePersistence.instantiate("power_brick") as PowerBrick
 			brick.brick_id = parsed["brick_id"]
 			brick.variant = parsed["variant"]
-			_place_spawned(brick, "power_brick")
+			_deliver(capture, variant, brick, "power_brick")
 			return
 		# A mod prop. The token IS the registered persistence type, so the thing that
 		# spawns and the thing that is saved cannot drift apart — the scene and the
@@ -1466,7 +1611,7 @@ func _on_spawn_requested(raw: String) -> void:
 			if prop == null:
 				push_warning("[mods] cannot spawn '%s' — no such registered object" % mod_type)
 				return
-			_place_spawned(prop, type)
+			_deliver(capture, variant, prop, type)
 			return
 	# These tokens are the SAME strings ScenePersistence keys its restore table
 	# by, on purpose. A new object needs a row there as well, or it spawns and
@@ -1532,7 +1677,27 @@ func _on_spawn_requested(raw: String) -> void:
 				sys.systemid = type
 				obj = sys
 	if obj:
+		_deliver(capture, variant, obj, type)
+
+
+## Where a built thing goes: the room, or whoever asked for it instead.
+func _deliver(capture: Callable, variant: String, obj: Node3D, type: String) -> void:
+	if not capture.is_valid():
 		_place_spawned(obj, type)
+		return
+	if obj == null:
+		return
+	if not variant.is_empty():
+		SystemModelRegistry.set_variant_of(obj, variant)
+	capture.call(obj, type)
+
+
+## What a spawn token gives, built and NOT placed: for MenuThumbBaker, which
+## takes its picture. Null for a token that builds nothing. The caller owns it.
+func build_for_picture(token: String) -> Node3D:
+	var box: Array = []
+	await _on_spawn_requested(token, func(obj: Node3D, _type: String) -> void: box.append(obj))
+	return box[0] as Node3D if not box.is_empty() else null
 
 
 func _on_spawn_cartridge_requested(rom_path: String, game_label: String, systemid := "",
@@ -1677,6 +1842,31 @@ func _on_spawn_dvd_requested(dvd_path: String) -> void:
 	disc.dvd_path = dvd_path
 	disc.dvd_label = dvd_path.get_file().get_basename()
 	_place_spawned(disc, "dvd_disc")
+
+
+## A music CD in its jewel case, or a DVD in its keep case, the disc on the hub. The case's paper is the player's
+## own pictures beside the album or the DVD, RetroXR's for whatever is missing (MediaCaseArt).
+func _on_spawn_media_case_requested(kind: String, media_path: String) -> void:
+	if not MediaCaseArt.is_kind(kind) or media_path.is_empty():
+		return
+	var family := MediaCaseArt.family_of(kind)
+	var variant := MediaCaseArt.variant_of(kind)
+	var label := media_path.get_file().get_basename()        # as the bare disc is named
+	var models := GameCaseModel.model_paths(family, variant)
+	ModelWarmer.prefetch(Array(models))
+	var img := await MediaCaseArt.decode(self, kind, media_path, label, family, variant)
+	for path in models:
+		await ModelWarmer.acquire(path)
+	var c := GAME_CASE_SCENE.instantiate() as RetroGameCase
+	c.media_kind = kind
+	c.media_path = media_path
+	c.game_label = label
+	c.case_family = family
+	c.case_variant = variant
+	c.box_image = img
+	_place_spawned(c, "game_case")
+	if is_instance_valid(c) and c.is_inside_tree() and not c.is_queued_for_deletion():
+		c.spawn_contents_over_frames(PackedStringArray([media_path]))
 
 
 func _on_spawn_cd_requested(album_path: String) -> void:
@@ -1984,9 +2174,35 @@ func _on_mods_apply_requested(restart: bool) -> void:
 		_hide_menu()
 
 
+## Apply Theme was pressed. The menu is built from its theme, so it is built
+## again, in place. (It was the room that was reloaded at first, which did
+## nothing: the rig, and the menu on it, are carried across a reload.) Not while
+## something the menu owns is still coming down.
+func _on_theme_apply_requested() -> void:
+	var spawn_menu := _get_menu()
+	if spawn_menu == null:
+		return
+	var why: String = spawn_menu.busy_reason()
+	if not why.is_empty():
+		print("[MenuTheme] not applied yet: %s" % why)
+		spawn_menu.notify("theme:apply", "⏳", "%s The new theme shows after that, or at the next start." % why,
+			-1.0, MenuToasts.DWELL_FAIL)
+		return
+	_rebuild_menu("options")
+
+
 ## Runs between the rooms. A mod that mounted and failed to register is said out
 ## loud: its page has the reason, but nobody is looking at the page now.
 func _apply_mods_live() -> void:
+	_apply_mods_and_report()
+	# A mod that adds or takes away a menu page or theme: the menu is built
+	# with those, so it is built again once the room is back.
+	if _menu_mod_signature() != _menu_signature:
+		print("[SpawnMenu] the mods changed the menu's pages or themes")
+		_rebuild_menu.call_deferred("mods")
+
+
+func _apply_mods_and_report() -> void:
 	for rec: ModRecord in Mods.apply_live():
 		# LOADED, or switched off / removed on purpose (unloaded live).
 		if rec.status == ModRecord.Status.LOADED or (rec.unloaded and not rec.loaded):

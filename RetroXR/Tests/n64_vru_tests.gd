@@ -10,6 +10,10 @@
 extends "res://Tests/test_suite.gd"
 
 const VRU_SCENE := preload("res://Scenes/Objects/controllers/n64/n64_vru.tscn")
+const HOLDERS := {
+	"controller": preload("res://Scenes/Objects/controllers/n64/n64_vru_mic_holder_controller.tscn"),
+	"neck": preload("res://Scenes/Objects/controllers/n64/n64_vru_mic_holder_neck.tscn"),
+}
 
 var _only := ""
 
@@ -35,10 +39,14 @@ func _ready() -> void:
 		await _test_mic()
 	if _wants("drop"):
 		await _test_drop()
+	if _wants("holder"):
+		await _test_holder()
 	if _wants("catalog"):
 		_test_catalog()
 	if _wants("persist"):
 		await _test_persist()
+	if _wants("speech"):
+		_test_speech()
 
 	_finish()
 
@@ -168,6 +176,12 @@ func _test_faces() -> void:
 	_ok(mic_hits.is_empty(), "faces/nor two of the microphone's",
 		", ".join(PackedStringArray(mic_hits)))
 	lead.free()
+
+	for kind: String in HOLDERS:
+		var holder := (HOLDERS[kind] as PackedScene).instantiate() as Node3D
+		var hits := _coplanar_pairs(holder)
+		_ok(hits.is_empty(), "faces/nor two of the %s holder's" % kind, ", ".join(PackedStringArray(hits)))
+		holder.free()
 
 
 func _test_device() -> void:
@@ -344,6 +358,64 @@ func _test_drop() -> void:
 	await get_tree().process_frame
 
 
+## The power-on notice when the speech a VRU needs is missing. A scratch system
+## dir, never the player's, and Windows x86_64 named outright so the answer does
+## not depend on the machine running the suite.
+func _test_speech() -> void:
+	const CORE := "mupen64plus_next"
+	const PIKACHU := "D3F10E5D-052EA579"
+	const GENKI := "3F245305-FC0B74AA"
+	var dir := OS.get_user_data_dir().path_join("vru_speech_test")
+	_rm_tree(dir)
+	DirAccess.make_dir_recursive_absolute(dir)
+	var gap := func(crc: String, core := CORE, os_name := "Windows", arch := "x86_64") -> Dictionary:
+		return SystemAssetCatalog.vru_speech_gap(core, dir, crc, os_name, arch)
+
+	var none: Dictionary = gap.call(PIKACHU)
+	_ok(str(none.get("title", "")) == "Speech language missing"
+			and str(none.get("text", "")).contains("English"),
+		"speech/Hey You, Pikachu! with nothing installed asks for English", str(none))
+	var unknown: Dictionary = gap.call("")
+	_ok(str(unknown.get("title", "")) == "No speech language installed",
+		"speech/an unknown game with nothing installed asks for any language", str(unknown))
+	_ok((gap.call(PIKACHU, "parallel_n64") as Dictionary).is_empty(),
+		"speech/another core is not spoken for")
+	_ok(str((gap.call(PIKACHU, CORE, "Linux", "arm64") as Dictionary).get("title", "")) 			== "Voice recognition unavailable",
+		"speech/a platform with no Vosk build says so")
+
+	# The library and the English model, as the pack lays them out.
+	for marker: String in ["vru/libvosk.dll", "vru/model-en-us/am/final.mdl"]:
+		var at := dir.path_join(marker)
+		DirAccess.make_dir_recursive_absolute(at.get_base_dir())
+		var f := FileAccess.open(at, FileAccess.WRITE)
+		f.store_8(0)
+		f.close()
+	_ok((gap.call(PIKACHU) as Dictionary).is_empty(),
+		"speech/English installed: Hey You, Pikachu! is satisfied")
+	_ok((gap.call("") as Dictionary).is_empty(),
+		"speech/and so is a game not in the table")
+	var ja: Dictionary = gap.call(GENKI)
+	_ok(str(ja.get("title", "")) == "Speech language missing"
+			and str(ja.get("text", "")).contains("Japanese"),
+		"speech/but Pikachu Genki Dechu still asks for Japanese", str(ja))
+	# Model without its library is not installed: the pack fetches both.
+	DirAccess.remove_absolute(dir.path_join("vru/libvosk.dll"))
+	_ok(not (gap.call(PIKACHU) as Dictionary).is_empty(),
+		"speech/a model with no library still warns")
+	_rm_tree(dir)
+
+
+func _rm_tree(path: String) -> void:
+	var d := DirAccess.open(path)
+	if d == null:
+		return
+	for sub in d.get_directories():
+		_rm_tree(path.path_join(sub))
+	for file in d.get_files():
+		d.remove(file)
+	DirAccess.remove_absolute(path)
+
+
 func _test_catalog() -> void:
 	var rows: Array = SpawnCatalog.items_for("n64")
 	var found := false
@@ -353,6 +425,75 @@ func _test_catalog() -> void:
 	_ok(found, "catalog/the N64 card offers a Voice Recognition Unit")
 	_ok(ScenePersistence.PLAIN_SCENES.has("n64_vru"),
 		"catalog/and a saved room knows how to build one")
+	for token: String in ["n64_vru_mic_holder", "n64_vru_neck_holder"]:
+		var listed := false
+		for row: Variant in rows:
+			if SpawnCatalog.spawn_token("n64", row as Dictionary) == token:
+				listed = true
+		_ok(listed and ScenePersistence.PLAIN_SCENES.has(token), "catalog/the N64 card offers %s, and a save builds it" % token)
+
+
+## Each holder takes the microphone into its seat and nothing else: not the microphone's plug.
+func _test_holder() -> void:
+	var unit := await _spawn_unit()
+	var mic := unit.get_mic()
+	for kind: String in HOLDERS:
+		var holder := (HOLDERS[kind] as PackedScene).instantiate() as N64VruMicHolder
+		holder.freeze = true
+		holder.position = Vector3(0.3, 0.0, 0.0)
+		add_child(holder)
+		await get_tree().process_frame
+		var seat := holder.get_node("MicSeat") as XRToolsSnapZone
+		_ok(holder.kind == kind and mic.is_in_group(seat.snap_require) and not unit.get_mic_plug().is_in_group(seat.snap_require),
+			"holder/the %s holder's seat takes the microphone and not its plug" % kind)
+		seat.pick_up_object(mic)
+		for i in range(10):
+			await get_tree().physics_frame
+		_ok(holder.held_mic() == mic and holder.held_unit() == unit
+				and mic.global_position.distance_to(seat.global_position) < 0.002,
+			"holder/the %s holder holds it, on its seat" % kind)
+		seat.drop_object()
+		holder.queue_free()
+		await get_tree().process_frame
+
+	# NUS-025 on an N64 controller's middle grip: its bottom level with the tip, behind the grip; not NUS-022; and no
+	# pak while it is on, nor it while a pak is in.
+	var pad := preload("res://Scenes/Objects/controllers/n64/n64_controller.tscn").instantiate() as RigidBody3D
+	pad.freeze = true
+	pad.position = Vector3(-0.3, 0.2, 0.0)
+	add_child(pad)
+	await get_tree().process_frame
+	var mount := pad.get_node("MicHolderMount") as XRToolsSnapZone
+	var port := pad.get_node("ExpansionPort") as XRToolsSnapZone
+	var nus025 := HOLDERS["controller"].instantiate() as N64VruMicHolder
+	var nus022 := HOLDERS["neck"].instantiate() as N64VruMicHolder
+	add_child(nus025)
+	add_child(nus022)
+	var pak := preload("res://Scenes/Objects/controllers/n64/rumble_pak.tscn").instantiate() as RigidBody3D
+	add_child(pak)
+	await get_tree().process_frame
+	_ok(not mount.snap_filter.call(nus022), "holder/the grip refuses the neck holder")
+	port.pick_up_object(pak)
+	await get_tree().physics_frame
+	_ok(port.picked_up_object == pak and not mount.snap_filter.call(nus025), "holder/and NUS-025 while a pak is in")
+	port.drop_object()
+	await get_tree().physics_frame
+	mount.pick_up_object(nus025)
+	for i in range(10):
+		await get_tree().physics_frame
+	var at := pad.global_transform.affine_inverse() * nus025.global_transform
+	_ok(mount.picked_up_object == nus025 and nus025.mounted_on == pad and at.origin.distance_to(Vector3(-0.00095, -0.0628, -0.0809)) < 0.002
+			and at.basis.x.dot(Vector3.FORWARD) > 0.99 and at.basis.y.dot(Vector3.UP) > 0.99,
+		"holder/NUS-025 caps the controller's middle grip, behind it, the socket up", str(at.origin))
+	_ok(not port.snap_filter.call(pak), "holder/and the port takes no pak while it is on")
+	mount.drop_object()
+	await get_tree().physics_frame
+	_ok(nus025.mounted_on == null and port.snap_filter.call(pak), "holder/taken off, the port takes a pak again")
+	for n: Node in [nus025, nus022, pak, pad]:
+		n.queue_free()
+	unit.drop_and_free()
+	for i in range(3):
+		await get_tree().process_frame
 
 
 func _test_persist() -> void:
@@ -365,6 +506,20 @@ func _test_persist() -> void:
 	var unit := await _spawn_unit()
 	sys.restore_controller_plug(3, unit)
 	await get_tree().process_frame
+	var holder := HOLDERS["neck"].instantiate() as N64VruMicHolder
+	holder.position = Vector3(0.4, 0.0, 0.0)
+	add_child(holder)
+	await get_tree().process_frame
+	(holder.get_node("MicSeat") as XRToolsSnapZone).pick_up_object(unit.get_mic())
+	var pad := preload("res://Scenes/Objects/controllers/n64/n64_controller.tscn").instantiate() as RigidBody3D
+	pad.position = Vector3(-0.4, 0.0, 0.0)
+	add_child(pad)
+	var on_pad := HOLDERS["controller"].instantiate() as N64VruMicHolder
+	add_child(on_pad)
+	await get_tree().process_frame
+	(pad.get_node("MicHolderMount") as XRToolsSnapZone).pick_up_object(on_pad)
+	for i in range(5):
+		await get_tree().physics_frame
 
 	var sp := ScenePersistence.new("arcade")
 	_ok(sp.save_slot(self, SLOT), "persist/the room saves")
@@ -395,6 +550,18 @@ func _test_persist() -> void:
 	_ok(back_unit != null and back_sys != null and back_unit.seated_system == back_sys
 			and back_unit.seated_port_index == 3,
 		"persist/and comes back in that socket")
+	var back_holder: N64VruMicHolder = null
+	for n in get_tree().get_nodes_in_group("spawned"):
+		if n is N64VruMicHolder and (n as N64VruMicHolder).kind == "neck":
+			back_holder = n as N64VruMicHolder
+	_ok(back_holder != null and back_holder.kind == "neck" and back_unit != null
+			and back_holder.held_mic() == back_unit.get_mic(),
+		"persist/the neck holder comes back holding that unit's microphone")
+	var back_on_pad := false
+	for n in get_tree().get_nodes_in_group("spawned"):
+		if n is N64VruMicHolder and (n as N64VruMicHolder).kind == "controller":
+			back_on_pad = (n as N64VruMicHolder).mounted_on is N64Controller
+	_ok(back_on_pad, "persist/and NUS-025 comes back on its controller's grip")
 
 	sp.clear_scene(self)
 	for i in range(10):

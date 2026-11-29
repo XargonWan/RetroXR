@@ -15,6 +15,11 @@ const GROUP := &"game_case"
 const DISC_SCENE := preload("res://Scenes/Objects/media/disc.tscn")
 const UMD_SCENE := preload("res://Scenes/Objects/media/umd_disc.tscn")
 const BOOK_SCENE := preload("res://Scenes/Objects/media/pdf_book.tscn")
+const AUDIO_DISC_SCENE := preload("res://Scenes/Objects/media/audio_disc.tscn")
+const DVD_DISC_SCENE := preload("res://Scenes/Objects/media/dvd_disc.tscn")
+## Every 12 cm disc is in this group (its scene's): a game's, a music CD, a DVD. A case's hub takes any of them, as
+## a real case does. One group, because a snap zone previews only for the group it names.
+const DISC_GROUP := "case_disc"
 ## A seat a hand can reach: the panel over it turned this far off it.
 const REACH_DEG := 25.0
 const MASS := {"jewel": 0.075, "keep": 0.11}
@@ -60,12 +65,16 @@ const KEEP_COVER_T := 0.002
 ## far as this in a tick. Never past its stops. A panel is that thick to a fingertip.
 const LID_SKIN := 0.0015
 const LID_YIELD_DEG := 14.0
+## A half resting against the world is asked this far on (deg) whether the world is still there.
+const WORLD_REST_PROBE_DEG := 1.5
 const PANEL_POKE_T := 0.004
 ## A grip on an open case nearer its lid than its base, and within this of the lid, has the case by its lid.
 const LID_GRIP_REACH := 0.12
 ## Where a grip takes the manual out (XRToolsSnapZone.reach_box): the booklet itself and this far above it into the
 ## open case, this far beside it. Never behind it: that is the lid (the owner, 2026-11-22).
 const MANUAL_REACH_UP := 0.06
+## A fingertip within this of the booklet's face is on the paper: it presses the lid the booklet lies in.
+const MANUAL_PRESS_OVER := 0.004
 ## A hand this far behind the panel a seat is on is not reaching for what is on it.
 const SEAT_BEHIND := 0.01
 const MANUAL_REACH_SIDE := 0.01
@@ -96,6 +105,8 @@ static var _asked_art: Dictionary = {}
 ## A case let go a little way into what it should lie on is lifted out onto it (HeldObjectPhysics.lift_out): no
 ## farther than this, and not one moving faster than this (thrown, not put down).
 const LIFT_MAX := 0.06
+## A pushed back half let go still swinging is given this long to come to rest before the case is a body again.
+const BASE_PUSH_SETTLE_MS := 3000
 const LIFT_MAX_SPEED := 1.0
 const LATCH_HAPTIC_KEY := &"game_case_latch"
 ## A popped disc rides this far up off its hub, tilted this much, loose on the catches.
@@ -126,12 +137,20 @@ const CARD_BASIS := {"ps2": Basis(Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(1,
 @export var rom_path := ""
 @export var game_label := ""
 @export var systemid := ""
+## A music CD's case ("cd") or a DVD's ("dvd") instead of a game's: `media_path` is the album or the DVD, and
+## `game_label` its name. The case and its paper are MediaCaseArt's.
+@export var media_kind := ""
+@export var media_path := ""
 ## Which case: set before _ready (GameCase.pick, or a save); empty picks from the game with no box art to measure.
 @export var case_family := ""
 @export var case_variant := ""
 @export var case_color := ""
 ## The decoded box-texture, handed in by whoever already loaded it; else the case loads its own.
 var box_image: Image
+## Built to have its picture taken (MenuThumbBaker), not to be in the room: it
+## asks for nothing. A case in the room asks the scraper for the panels its
+## game lacks, and a page of tiles would have started a page of scrapes.
+var for_picture := false
 
 var model: GameCaseModel
 var sim := CaseHingeSim.new()
@@ -177,6 +196,10 @@ var _lid_hand := Transform3D()                   # ... where it is in the lid's 
 var _base_hinge: CaseHinge                       # the lid's hinge again, by its other half: the base's handle
 var _base_probe: BoxShape3D
 var _top_grip: CaseHinge                         # which of its two handles a hand last had the lid's hinge by
+var _base_push := false                          # nothing holds the case and its BACK is pushed: the lid is the still half ...
+var _base_anchor := Transform3D()                # ... where the lid stays, in the world
+var _base_unfreeze := false                      # ... the body was loose before, and is again after
+var _base_push_until := 0                        # ... when to stop waiting for the back to come to rest (msec)
 var _manual_in := -1.0                           # which way is into the case along the manual seat's z
 ## The manual lies on a tray, not under the lid's tabs (the North American fat case: in the black tray's front
 ## recess, on its disc). `_manual_on` is that tray's hinge. The lid's own Booklet is then the front sheet, there
@@ -220,6 +243,9 @@ func _ready() -> void:
 	# them in the same frame. At the default 0 the discs were placed where their trays had been, a frame behind
 	# (the owner, 2026-11-21: "the disk lags behind slightly").
 	process_physics_priority = -100
+	if case_variant.is_empty() and MediaCaseArt.is_kind(media_kind):
+		case_family = MediaCaseArt.family_of(media_kind)
+		case_variant = MediaCaseArt.variant_of(media_kind)
 	if case_variant.is_empty():
 		var pick := GameCase.pick(systemid, GameCase.market_of(systemid, rom_path),
 			GameCase.discs_of(rom_path).size(), Vector2i.ZERO, GameCase.release_of(systemid, rom_path))
@@ -248,7 +274,7 @@ func _ready() -> void:
 	_apply_angles()
 	if box_image != null:
 		_apply_art(box_image)
-	elif not rom_path.is_empty():
+	elif not rom_path.is_empty() or MediaCaseArt.is_kind(media_kind):
 		_load_art.call_deferred()
 	_want_panels.call_deferred()
 
@@ -307,10 +333,32 @@ func _content_steps(disc_paths: PackedStringArray) -> Array[Callable]:
 func _spawn_disc(disc_path: String, seat: XRToolsSnapZone, umd: bool) -> void:
 	if not is_instance_valid(seat) or is_instance_valid(seat.picked_up_object):
 		return
+	if MediaCaseArt.is_kind(media_kind):
+		_spawn_media_disc(disc_path, seat)
+		return
 	var disc := (UMD_SCENE if umd else DISC_SCENE).instantiate() as RetroCartridge
 	disc.rom_path = disc_path
 	disc.game_label = game_label
 	disc.systemid = systemid
+	get_parent().add_child(disc)
+	disc.add_to_group("spawned")
+	disc.global_transform = seat.global_transform
+	seat.pick_up_object(disc)
+
+
+## A music CD's or a DVD's own disc, on its hub.
+func _spawn_media_disc(path: String, seat: XRToolsSnapZone) -> void:
+	var disc: Node3D = null
+	if media_kind == "dvd":
+		var dvd := DVD_DISC_SCENE.instantiate() as DVDDisc
+		dvd.dvd_path = path
+		dvd.dvd_label = game_label
+		disc = dvd
+	else:
+		var cd := AUDIO_DISC_SCENE.instantiate() as AudioDisc
+		cd.album_path = path
+		cd.album_label = game_label
+		disc = cd
 	get_parent().add_child(disc)
 	disc.add_to_group("spawned")
 	disc.global_transform = seat.global_transform
@@ -522,6 +570,7 @@ func _build_hinges() -> void:
 		(_rigs[i][2] as CaseHinge).max_deg = rad_to_deg(sim.stop(i))
 	var top_rig: Array = _rigs[_rigs.size() - 1]
 	(top_rig[2] as CaseHinge).quiet_at = _lid_quiet
+	(top_rig[2] as CaseHinge).push_quiet_at = _lid_push_quiet
 	(top_rig[2] as CaseHinge).cede_at = _tray_has
 	(top_rig[2] as CaseHinge).face_gate = _lid_face_free
 	_lid_handle_at = (top_rig[2] as Node3D).position
@@ -547,7 +596,8 @@ func _build_hinges() -> void:
 	_base_hinge.min_deg = 0.0
 	_base_hinge.max_deg = rad_to_deg(sim.open_max)
 	_base_hinge.engage_radius = 0.05
-	_base_hinge.gate = func() -> bool: return _lid_grab != null
+	_base_hinge.gate = func() -> bool: return _lid_grab != null or _base_free()
+	_base_hinge.trigger_gate = func() -> bool: return _lid_grab != null
 	_base_hinge.quiet_at = _base_quiet
 	_base_hinge.face_gate = _base_face_free
 	base_angle.add_child(_base_hinge)
@@ -775,7 +825,7 @@ func _build_zones() -> void:
 	for i in model.disc_seat_count():
 		var seat := model.disc_seat(i + 1)
 		var row: Dictionary = seats[i] if i < seats.size() else {}
-		var zone := _zone("DiscZone%d" % (i + 1), seat, "disc", 0.05, _accepts_disc.bind(i))
+		var zone := _zone("DiscZone%d" % (i + 1), seat, DISC_GROUP, 0.05, _accepts_disc.bind(i))
 		_zones.append(zone)
 		_popped.append(false)
 		_seat_spin.append(0.0)
@@ -885,7 +935,7 @@ func _build_hub_button(seat: Node3D, i: int) -> void:
 
 ## Pop the disc on seat i up off its hub: it rides up and tilts on its zone, loose for a hand to lift out.
 func pop_disc(i: int) -> bool:
-	if i >= _zones.size() or _popped[i] or not _held(_zones[i]) is RetroDisc or not _seat_reachable(i):
+	if i >= _zones.size() or _popped[i] or not is_disc(_held(_zones[i])) or not _seat_reachable(i):
 		return false
 	_popped[i] = true
 	_zones[i].transform = Transform3D(Basis(Vector3.RIGHT, deg_to_rad(POP_TILT_DEG)) * Basis(Vector3.UP, _seat_spin[i]),
@@ -918,6 +968,12 @@ func _seat_disc(i: int, disc: Node3D = null) -> void:
 		if d != null and seat != null and d.can_visually_spin() and d.released_by_hand_just_now():
 			_seat_spin[i] = RetroDisc.spin_of(Basis.IDENTITY, d.release_basis_in(seat))
 		_zones[i].transform = Transform3D(Basis(Vector3.UP, _seat_spin[i]), Vector3.ZERO)
+		# The zone had the disc before this ran, on the seat as it stood (square): put it on the turned seat now,
+		# not on its driver's next tick. A disc put on at an angle showed square for the frame between (the owner,
+		# 2026-11-25).
+		var driver := (d._grab_driver if d != null else null) as XRToolsGrabDriver
+		if is_instance_valid(driver) and _held(_zones[i]) == d:
+			driver.snap_now()
 		_update_reach.call_deferred()
 
 
@@ -1094,7 +1150,12 @@ func _carrier_of(parent: String) -> int:
 
 
 func _accepts_disc(obj: Node3D, seat: int) -> bool:
-	return obj is RetroDisc and not obj is RetroUMD and _seat_reachable(seat)
+	return is_disc(obj) and _seat_reachable(seat)
+
+
+## A 12 cm disc of any kind: a game's (not a UMD, which has its own holder), a music CD, a DVD.
+static func is_disc(obj: Node) -> bool:
+	return (obj is RetroDisc and not obj is RetroUMD) or obj is AudioDisc or obj is DVDDisc
 
 
 func _lid_open() -> bool:
@@ -1146,7 +1207,7 @@ func _update_reach() -> void:
 		if obj != null:
 			obj.enabled = ok
 		if i < _hub_buttons.size() and _hub_buttons[i].is_inside_tree():
-			_hub_buttons[i].set_active(ok and obj is RetroDisc and not _popped[i])
+			_hub_buttons[i].set_active(ok and is_disc(obj) and not _popped[i])
 	for z: XRToolsSnapZone in [_holder_zone, _manual_zone, _card_zone]:
 		if z == null:
 			continue
@@ -1159,6 +1220,12 @@ func _update_reach() -> void:
 
 # ------------------------------------------------------------------ art
 func _load_art() -> void:
+	if MediaCaseArt.is_kind(media_kind):
+		# A CD's or a DVD's: the player's own pictures beside it, RetroXR's paper for the rest.
+		var sheet := await MediaCaseArt.decode(self, media_kind, media_path, game_label, case_family, case_variant)
+		if sheet != null and is_inside_tree():
+			_apply_art(sheet)
+		return
 	var img: Image = null
 	# The case's three panels as ScreenScraper cut them, when the scraper has them; else the one wrap, split by the
 	# layout.
@@ -1178,6 +1245,8 @@ func _load_art() -> void:
 ## spawn menu owns the scraper, and a case put back by a save is here before it (pending_art). Once a game a
 ## session, found or not.
 func _want_panels() -> void:
+	if for_picture:
+		return
 	if case_family != "jewel" or rom_path.is_empty() or systemid.is_empty() or not is_inside_tree():
 		return
 	if _asked_art.has(rom_path) or missing_panels(systemid, rom_path).is_empty():
@@ -1309,10 +1378,18 @@ func _physics_process(delta: float) -> void:
 			grip = _base_hinge
 		var held := grip.is_held()
 		if held:
+			var to := grip.get_rotation_deg()
 			if top:
 				_top_grip = grip
+				if grip != _base_hinge:
+					_end_base_push()                         # the lid is taken: the back is the still half again
+				elif _lid_grab == null:
+					if not _base_push:
+						_begin_base_push()
+					_base_push_until = Time.get_ticks_msec() + BASE_PUSH_SETTLE_MS
+					to = _base_clear_toward(sim.angle_deg(i), to)
 			sim.set_held(i, true)
-			sim.set_held_angle_deg(i, grip.get_rotation_deg(), delta)
+			sim.set_held_angle_deg(i, to, delta)
 			moved = true
 		elif _was_held[i]:
 			sim.set_held(i, false, (_top_grip if top and _top_grip != null else hinge).release_speed_deg)
@@ -1335,11 +1412,19 @@ func _physics_process(delta: float) -> void:
 	var top_spin := NAN
 	if _lid_grab != null:
 		top_spin = _hand_spin if absf(_hand_spin) > SPIN_QUIET else 0.0
+	elif _base_push:
+		top_spin = 0.0                                   # the lid stands still
 	if moved or not sim.settled(g, spin, top_spin):
 		sim.step(delta, g, spin, top_spin)
 		_apply_angles()
+	elif _base_push:
+		_end_base_push()                                 # the back has come to rest
+	if _base_push and not _base_hinge.is_held() and Time.get_ticks_msec() > _base_push_until:
+		_end_base_push()
 	if _lid_gives_way():
 		_apply_angles()
+		if _base_push and not _base_hinge.is_held():
+			_end_base_push()                             # the back has met the world: the case is a body again
 	_hold_by_lid()
 	if sim.clicked:
 		sim.clicked = false
@@ -1438,6 +1523,7 @@ func _on_lid(p: Vector3) -> bool:
 func pick_up(by: Node3D) -> void:
 	# Where the hand is as it closes: a grip brings the case's own origin into the hand, so afterwards the grab
 	# no longer says which half was taken.
+	_end_base_push()                                 # before the grip notes whether the body was frozen
 	var hand := global_transform.affine_inverse() * by.global_transform if by != null else Transform3D()
 	var was_held := is_picked_up()
 	super(by)
@@ -1472,13 +1558,26 @@ func _free_lid() -> void:
 		_base_hinge.drop_hold()
 
 
-## Over the manual lying in the lid, a hand is reaching for the manual: there the lid's handle takes no trigger,
-## shows no open hand, and is not pushed by a fingertip (CaseHinge.quiet_at). The grip's own box, so nothing behind
+## Over the manual lying in the lid, a hand is reaching for the manual: there the lid's handle takes no trigger and
+## shows no open hand (CaseHinge.quiet_at; a fingertip: _lid_push_quiet). The grip's own box, so nothing behind
 ## the booklet: the lid is still pushed shut from outside, and worked anywhere once the manual is out.
 func _lid_quiet(at: Vector3) -> bool:
 	if _manual_zone == null or _manual_loose or not is_instance_valid(_manual_zone.picked_up_object) or not _lid_open():
 		return false
 	return _manual_zone.reach_box.has_point(_manual_zone.global_transform.affine_inverse() * at) and _clear_of_base(at)
+
+
+## A fingertip ON the booklet presses the lid it lies in, as it would the bare lid. All of _lid_quiet was a
+## fingertip's too, and the booklet covers the lid's inside: with a manual in, the lid could not be pressed from
+## inside at all (the owner, 2026-11-25). Only a finger still over the paper pushes nothing: that hand is
+## reaching for the manual, and a push begun a centimeter early turned the lid away from it.
+func _lid_push_quiet(at: Vector3) -> bool:
+	if not _lid_quiet(at):
+		return false
+	var z := (_manual_zone.global_transform.affine_inverse() * at).z
+	var paper := _manual_zone.reach_core
+	var over := z - paper.end.z if _manual_in > 0.0 else paper.position.z - z
+	return over > MANUAL_PRESS_OVER
 
 
 ## A hand behind the panel a seat is on is not reaching for what is on it. A hub's reach is a ball round the hub,
@@ -1584,6 +1683,57 @@ func held_by_lid() -> bool:
 	return _lid_grab != null
 
 
+## Whether a fingertip may push the BACK half of the case: nothing holds it (a hand has it by its back, or a seat,
+## and the back is going nowhere), nobody has its lid's handle, and this is not a netplay guest (the host stands
+## the body). The front has always been pushed; resting on its lid with its back in the air, a case answered a
+## finger on the half that was up with nothing (the owner, 2026-11-25).
+func _base_free() -> bool:
+	return not is_picked_up() and not NetworkManager.is_client() and not hinge(sim.top()).is_held()
+
+
+## The back is pushed with nothing holding the case: the lid stays where it is in the world and the back turns
+## from it, as when a hand has the lid (_lid_grab). The body is the back, so it is frozen and stood by the lid
+## each tick (_apply_angles) until the finger has gone and the back has come to rest.
+func _begin_base_push() -> void:
+	_base_push = true
+	sim.clear_world_stop()                           # the other half is the one that meets things now
+	_base_anchor = global_transform * _lid_swing()
+	_base_unfreeze = not freeze
+	freeze = true
+	sim.base_swings = true
+	_base_push_until = Time.get_ticks_msec() + BASE_PUSH_SETTLE_MS
+
+
+func _end_base_push() -> void:
+	if not _base_push:
+		return
+	_base_push = false
+	sim.clear_world_stop()
+	sim.base_swings = _lid_grab != null
+	if _base_hinge != null and _lid_grab == null:
+		_base_hinge.drop_hold()
+	if _base_unfreeze:
+		freeze = false
+		linear_velocity = Vector3.ZERO
+		angular_velocity = Vector3.ZERO
+		sleeping = false
+		_on_let_go()                                     # out of anything it was left standing in
+
+
+## How far toward `to` the pushed back may turn from `from` (deg) before it meets the world. It is the body, frozen
+## while it is pushed: turned into a table it would shove the table.
+func _base_clear_toward(from: float, to: float) -> float:
+	if _lid_blocked(from):
+		return to                                        # in something already: free to leave it
+	var at := from
+	while absf(to - at) > 0.01:
+		var next := move_toward(at, to, 1.0)
+		if _lid_blocked(next):
+			break
+		at = next
+	return at
+
+
 ## The hand keeps the lid: where it is from the base's side, for the lid as it now stands.
 func _hold_by_lid() -> void:
 	if _lid_grab == null:
@@ -1604,12 +1754,15 @@ func _lid_blocked(deg: float) -> bool:
 		_base_probe.size = (_base_box.size - Vector3.ONE * LID_SKIN * 2.0).max(Vector3.ONE * 0.0005)
 		_lid_query = PhysicsShapeQueryParameters3D.new()
 		_lid_query.collide_with_areas = false
-	if _lid_grab != null and is_instance_valid(_lid_grab.by):
-		# Held by its lid, it is the BASE that turns into things: tested where the grab driver will stand the case
-		# with the hinge at `deg` (it re-poses the body after this in the tick, so the body's own place is a swing
-		# behind).
+	if (_lid_grab != null and is_instance_valid(_lid_grab.by)) or _base_push:
+		# Held by its lid, or its back pushed with the lid lying still, it is the BASE that turns into things:
+		# tested where the case will stand with the hinge at `deg` (the body is re-posed after this in the tick,
+		# so its own place is a swing behind).
 		_lid_query.shape = _base_probe
-		var body := (_lid_grab.by as Node3D).global_transform * (_swing_at(deg) * _lid_hand).affine_inverse()
+		var lid_at := _base_anchor
+		if _lid_grab != null:
+			lid_at = (_lid_grab.by as Node3D).global_transform * _lid_hand.affine_inverse()
+		var body := lid_at * _swing_at(deg).affine_inverse()
 		_lid_query.transform = body * Transform3D(Basis.IDENTITY, _base_box.get_center())
 	else:
 		_lid_query.shape = _lid_probe
@@ -1634,12 +1787,22 @@ func _lid_blocked(deg: float) -> bool:
 func _lid_gives_way() -> bool:
 	var top := sim.top()
 	if sim.latched or top < 0 or sim.held[top] or not is_inside_tree():
+		sim.clear_world_stop()
 		return false
 	# In a seat, or weightless while a save is put back (no holder, no mask): nothing to give way to.
 	var by := get_picked_up_by()
 	if by is XRToolsSnapZone or (by == null and collision_mask == 0):
+		sim.clear_world_stop()
 		return false
 	var at := sim.angle_deg(top)
+	if sim.has_world_stop():
+		# Resting against something: there until it swings off by itself, or the thing has gone (the case lifted
+		# or tipped, the thing taken away).
+		var rest := rad_to_deg(sim.world_lo if sim.world_lo > 0.0 else sim.world_hi)
+		var into := -1.0 if sim.world_lo > 0.0 else 1.0
+		if absf(at - rest) > 0.2 or not _lid_blocked(at + into * WORLD_REST_PROBE_DEG):
+			sim.clear_world_stop()
+		return false
 	if not _lid_blocked(at):
 		return false
 	var hi := rad_to_deg(sim.open_max)
@@ -1653,7 +1816,21 @@ func _lid_gives_way() -> bool:
 					continue
 			if not _lid_blocked(to):
 				_lid_yield = way
+				# Where it first clears, to a sixteenth of a degree, and the probe's own skin further: on the thing,
+				# not in it. It rests there (the sim's world stop) until the thing has gone.
+				var hit := to - way
+				for _r in 4:
+					var mid := (to + hit) * 0.5
+					if _lid_blocked(mid):
+						hit = mid
+					else:
+						to = mid
+				to = clampf(to + way * rad_to_deg(LID_SKIN / maxf(_closed_box.size.x, 0.05)), lo, hi)
 				sim.push_to_deg(top, to)
+				if way > 0.0:
+					sim.world_lo = deg_to_rad(to)
+				else:
+					sim.world_hi = deg_to_rad(to)
 				return true
 	return false
 
@@ -1705,6 +1882,8 @@ func _apply_angles() -> void:
 	# The base's handle reads the same angle; writing it is also what keeps its frame on the base.
 	if _base_hinge != null and not _base_hinge.is_held():
 		_base_hinge.set_angle_quiet(sim.angle_deg(sim.top()))
+	if _base_push:
+		global_transform = _base_anchor * _lid_swing().affine_inverse()      # the lid stays; the body is the back
 	_follow_lid()
 	_shape_body(sim.angle_deg(sim.top()))
 	_carry_contents()

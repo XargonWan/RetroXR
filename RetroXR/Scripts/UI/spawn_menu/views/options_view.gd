@@ -11,6 +11,8 @@ extends VBoxContainer
 ## The active sub-tab's scroll changed — the menu drives thumbstick scrolling
 ## from this, the same way the CORES view reports its own sub-tabs.
 signal scroll_changed(scroll: ScrollContainer)
+## Another menu theme was picked: the menu is to be built again with it.
+signal menu_theme_picked(theme_id: String)
 
 signal turn_style_changed(value: String)
 signal snap_angle_changed(degrees: float)
@@ -53,6 +55,7 @@ var scraper_config: ScraperConfig = null
 var _scrape_queue: ScrapeQueue = null
 var _scrape_threads_label: Label = null
 var web_server: WebFileServer = null
+var _server_toggle: VRToggle = null
 ## Read here like its siblings; this one was fetched off the menu at the point
 ## of use instead, which is the drift the others avoid.
 var romm_downloader: RommDownloader = null
@@ -90,6 +93,8 @@ var _tabs: TabContainer = null
 ## "Don't Show Again".
 var _welcome_toggle: VRToggle = null
 var _pages: Array[ScrollContainer] = []
+## Each page's column of rows, in tab order: what MenuSettingGrid lays out.
+var _page_boxes: Array[VBoxContainer] = []
 ## The Console Names dropdown, reselected when the outlet region moves an unpicked one.
 var _region_names_drop: VRDropdown = null
 ## The Player Name field, whose placeholder shows the automatic name.
@@ -198,8 +203,12 @@ func _build() -> void:
 	_build_scraper_options(_page("Scraper"))
 	_build_retroachievements_options(_page("RetroAchievements"))
 	_build_debug_options(_page("Debug"))
+	for box: VBoxContainer in _page_boxes:
+		MenuSettingGrid.arrange(box)
 
 	_tabs.tab_changed.connect(func(_i: int) -> void: scroll_changed.emit(active_scroll()))
+	# A mod may add a tab of its own here (ModApi.register_menu_page).
+	MenuPageCatalog.add_tabs("options", _tabs, null)
 	add_child(TabStrip.wrap(_tabs))
 
 	# What the headset can do is known only once its session is up: asked again
@@ -208,6 +217,43 @@ func _build() -> void:
 		if is_visible_in_tree():
 			_refresh_support_rows())
 	_refresh_support_rows.call_deferred()
+
+
+## The menu's own look: the shipped themes, then every one a mod registered.
+## The menu is BUILT from its theme, so a pick is applied by building the menu
+## again (the room is reloaded round it, as it is for a mod).
+func _build_menu_theme_option(vbox: VBoxContainer) -> void:
+	var items: Array = []
+	for theme_id: String in MenuThemeCatalog.ids():
+		items.append([MenuThemeCatalog.label_of(theme_id), theme_id])
+	var drop := VRDropdown.create("Menu Theme", items, MenuTheme.active_id(), 1,
+		Vector2(300, 52), MenuStyle.MENU_NAME_SIZE)
+	drop.name = "MenuThemePick"
+	vbox.add_child(drop)
+	vbox.add_child(MenuStyle.hint("How the menu looks. Pick one, then press Apply Theme: the menu "
+		+ "closes and comes back in it. Mods can add themes."))
+	# Picking is not applying: rebuilding the menu under the pointer that just
+	# chose from a list is a surprise. The choice is saved at once (it is the
+	# next launch's theme either way) and Apply shows only while it differs
+	# from what the menu is wearing.
+	var apply := Button.new()
+	apply.name = "ApplyTheme"
+	apply.text = "Apply Theme"
+	apply.theme_type_variation = &"PrimaryButton"
+	apply.focus_mode = Control.FOCUS_NONE
+	apply.custom_minimum_size = Vector2(0, 52)
+	apply.add_theme_font_size_override("font_size", MenuStyle.MENU_NAME_SIZE)
+	apply.visible = false
+	vbox.add_child(apply)
+	drop.item_selected.connect(func(id: Variant) -> void:
+		var theme_id := str(id)
+		# "" keeps a fresh install on whatever the default becomes.
+		AppPrefs.set_menu_theme("" if theme_id == MenuThemeTokens.DEFAULT_ID else theme_id)
+		apply.visible = theme_id != MenuTheme.active_id())
+	apply.pressed.connect(func() -> void:
+		var wanted := AppPrefs.menu_theme if not AppPrefs.menu_theme.is_empty() else MenuThemeTokens.DEFAULT_ID
+		print("[MenuTheme] apply pressed: %s (wearing %s)" % [wanted, MenuTheme.active_id()])
+		menu_theme_picked.emit(wanted))
 
 
 ## A row (or its hint) shown only where `supported` says this headset can do it.
@@ -230,6 +276,7 @@ func _option_row(vbox: VBoxContainer, text: String, height := 68, subtitle := ""
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	row.custom_minimum_size = Vector2(0, height)
+	MenuSettingGrid.mark(row)
 	vbox.add_child(row)
 	if supported.is_valid():
 		_support_row(row, supported)
@@ -268,6 +315,9 @@ func _build_welcome_option(vbox: VBoxContainer) -> VRToggle:
 	return _welcome_toggle
 
 
+var _cases_toggle: VRToggle = null
+
+
 func _on_show_welcome_changed(on: bool) -> void:
 	if is_instance_valid(_welcome_toggle) and _welcome_toggle.button_pressed != on:
 		_welcome_toggle.button_pressed = on
@@ -292,6 +342,7 @@ func _page(title: String, icon: Texture2D = null) -> VBoxContainer:
 	page.add_child(vbox)
 	_tabs.add_child(page)
 	_pages.append(page)
+	_page_boxes.append(vbox)
 	if icon != null:
 		_tabs.set_tab_icon(_tabs.get_tab_count() - 1, icon)
 	return vbox
@@ -322,6 +373,7 @@ func _build_general_options(vbox: VBoxContainer) -> void:
 ## reaches for when the room does not fit them.
 func _build_comfort_options(vbox: VBoxContainer) -> void:
 	vbox.add_child(MenuStyle.spacer(10))
+	MenuStyle.section(vbox, "View")
 
 	if MenuStyle.is_vr_mode():
 		# Turn Style option (XR only)
@@ -391,6 +443,12 @@ func _build_comfort_options(vbox: VBoxContainer) -> void:
 			AppPrefs.save_prefs()
 		)
 
+		# Left drag on a held object turns it (desktop only). Read at each press.
+		_toggle_row(vbox, "Left-Drag Turns Held Object", AppPrefs.left_drag_turn, func(on: bool) -> void:
+			AppPrefs.left_drag_turn = on
+			AppPrefs.save_prefs()
+		)
+
 		vbox.add_child(HSeparator.new())
 
 	# Height Offset slider
@@ -445,6 +503,7 @@ func _build_comfort_options(vbox: VBoxContainer) -> void:
 		# Inside the guard too, or hiding the slider leaves two rules stacked.
 		vbox.add_child(HSeparator.new())
 
+	MenuStyle.section(vbox, "Saving")
 	# Auto-save scene on switch option
 	# Named for when it fires now that there is a second auto-save below it: on its
 	# own, "Auto-save Scene" reads as though it covers both.
@@ -526,6 +585,7 @@ static func _input_label_short(device: String) -> String:
 
 func _build_audio_and_movement_options(vbox: VBoxContainer) -> void:
 	vbox.add_child(HSeparator.new())
+	MenuStyle.section(vbox, "Audio")
 
 	# Spatial audio backend. Desktop only: in a headset the SDK's binaural
 	# rendering is simply right, and offering the swap there would only be a way
@@ -581,8 +641,12 @@ func _build_audio_and_movement_options(vbox: VBoxContainer) -> void:
 	)
 	vbox.add_child(mic_drop)
 
+	# A headset's choice: at a desk the keys walk and there is no teleport arc.
+	if not MenuStyle.is_vr_mode():
+		return
 	vbox.add_child(HSeparator.new())
 
+	MenuStyle.section(vbox, "Movement")
 	# Movement style. Both verbs are on the left stick and only one can be live,
 	# so this is a choice, not a switch — hence a dropdown rather than a toggle.
 	# VRDropdown, never OptionButton: every Viewport2Din3D click fires twice.
@@ -602,6 +666,7 @@ func _build_audio_and_movement_options(vbox: VBoxContainer) -> void:
 ## hints, and which of the hands and controllers are shown.
 func _build_hud_options(vbox: VBoxContainer) -> void:
 	vbox.add_child(HSeparator.new())
+	MenuStyle.section(vbox, "Interface")
 
 	# Whether that movement still works in passthrough. XR only, like Turn Style:
 	# passthrough is not reachable outside a headset. Each passthrough row is shown
@@ -712,6 +777,14 @@ func _build_hud_options(vbox: VBoxContainer) -> void:
 		AppPrefs.save_prefs()
 	)
 	_build_welcome_option(vbox)
+	_build_menu_theme_option(vbox)
+	MenuStyle.section(vbox, "Room")
+	# Every case by itself on SPAWN > Objects (SpawnCatalog.case_rows). Off by default.
+	var cases_toggled := func(on: bool) -> void:
+		if not AppPrefs.set_cases_in_objects(on):
+			push_warning("[Options] could not save Cases in the Objects List = %s" % on)
+	_cases_toggle = _toggle_row(vbox, "Cases in the Objects List", AppPrefs.cases_in_objects,
+		cases_toggled, Callable(), 68, "Every jewel and poly case, empty, on SPAWN > Objects")
 
 	vbox.add_child(HSeparator.new())
 
@@ -740,6 +813,7 @@ func _build_hud_options(vbox: VBoxContainer) -> void:
 		"On: devices need power: plug them in, put cells in (turning this on switches off anything running unplugged). Off: everything powers as if plugged in.")
 	vbox.add_child(HSeparator.new())
 
+	MenuStyle.section(vbox, "Hands and Controllers")
 	# Physical XR device presentation. The mode updates the live rig; without
 	# runtime hand joints a hand is posed from the controller's touch sensors, and
 	# without controller art the controller modes are grayed out and draw as Hands.
@@ -1361,6 +1435,7 @@ func _on_cleanup_removed(res: Dictionary) -> void:
 ## affected: every regional folder name still merges into its tile, and every
 ## regional name still finds it.
 func _build_region_names_option(vbox: VBoxContainer) -> void:
+	MenuStyle.section(vbox, "Names and Language")
 	vbox.add_child(MenuStyle.spacer(10))
 	var drop := VRDropdown.create("Console Names", _region_names_items(),
 		_region_names_shown(), 1, Vector2(340, 52), MenuStyle.MENU_NAME_SIZE)
@@ -1373,9 +1448,8 @@ func _build_region_names_option(vbox: VBoxContainer) -> void:
 	_region_names_drop = drop
 	AppPrefs.mains_region_changed.connect(_on_mains_for_region_names)
 	vbox.add_child(drop)
-	vbox.add_child(MenuStyle.label(
-		"Genesis or Mega Drive, TurboGrafx-16 or PC Engine. Also the cartridge a game with no known region gets. Starts from your outlet region.",
-		16, MenuStyle.COLOR_LICENSE))
+	vbox.add_child(MenuStyle.hint(
+		"Genesis or Mega Drive, TurboGrafx-16 or PC Engine. Also the cartridge a game with no known region gets. Starts from your outlet region."))
 
 
 ## The dropdown's rows, each with its flag; Original has no region to fly.
@@ -1419,9 +1493,8 @@ func _build_core_identity_options(vbox: VBoxContainer) -> void:
 	drop.item_selected.connect(func(id: Variant) -> void:
 		AppPrefs.set_core_language("" if str(id) == "auto" else str(id)))
 	vbox.add_child(drop)
-	vbox.add_child(MenuStyle.label(
-		"The system language a console starts in where it has one (GameCube, Wii, PSP, DS, Dreamcast), and the language of core options that are translated. Takes effect the next time a console is switched on.",
-		16, MenuStyle.COLOR_LICENSE))
+	vbox.add_child(MenuStyle.hint(
+		"The system language a console starts in where it has one (GameCube, Wii, PSP, DS, Dreamcast), and the language of core options that are translated. Takes effect the next time a console is switched on."))
 
 	vbox.add_child(MenuStyle.spacer(10))
 	_player_name_edit = _add_options_text_field(vbox, "Player Name", AppPrefs.player_name,
@@ -1430,12 +1503,13 @@ func _build_core_identity_options(vbox: VBoxContainer) -> void:
 			if is_instance_valid(_player_name_edit):
 				_player_name_edit.text = AppPrefs.player_name)
 	_player_name_edit.max_length = 32
+	# A name and its field: a setting, so its small print goes on the hint bar.
+	MenuSettingGrid.mark(_player_name_edit.get_parent())
 	_refresh_player_name_placeholder()
 	if RA.is_available():
 		RA.login_changed.connect(_on_ra_login_for_player_name)
-	vbox.add_child(MenuStyle.label(
-		"The name emulators are given: a PSP's nickname, a DS's owner name, a netplay handle. Left empty it is your RetroAchievements name, else your computer's login name, else \"Player\" (shown in the field).",
-		16, MenuStyle.COLOR_LICENSE))
+	vbox.add_child(MenuStyle.hint(
+		"The name emulators are given: a PSP's nickname, a DS's owner name, a netplay handle. Left empty it is your RetroAchievements name, else your computer's login name, else \"Player\" (shown in the field)."))
 
 
 func _refresh_player_name_placeholder() -> void:
@@ -1450,6 +1524,7 @@ func _on_ra_login_for_player_name(_logged_in: bool, _display: String, _error: St
 ## System Filter option — off shows the media players, test core and
 ## single-game cores that SystemFilter keeps out of the Download grid.
 func _build_system_filter_options(vbox: VBoxContainer) -> void:
+	MenuStyle.section(vbox, "Systems Shown")
 	vbox.add_child(MenuStyle.spacer(10))
 
 	_toggle_row(vbox, "Libretro System Filter", AppPrefs.system_filter, func(on: bool) -> void:
@@ -1466,41 +1541,24 @@ func _build_system_filter_options(vbox: VBoxContainer) -> void:
 
 ## The switch that makes a switched-on arcade cabinet show its game instead of running it.
 func _build_arcade_attract(vbox: VBoxContainer) -> void:
+	MenuStyle.section(vbox, "Arcade")
 	vbox.add_child(MenuStyle.spacer(10))
 
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	row.custom_minimum_size = Vector2(0, 68)
-	vbox.add_child(row)
-
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 0)
-	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(col)
-
-	col.add_child(MenuStyle.label("Arcade Attract Mode", 22, MenuStyle.COLOR_TITLE))
-	col.add_child(MenuStyle.label(
-		"Cabinets, when turned on, show their game's video instead of starting the core until a coin or controller is used.",
-		16, MenuStyle.COLOR_LICENSE))
-
-	row.add_child(VRToggle.create(AppPrefs.arcade_attract_mode, func(on: bool) -> void:
+	_toggle_row(vbox, "Arcade Attract Mode", AppPrefs.arcade_attract_mode, func(on: bool) -> void:
 		AppPrefs.arcade_attract_mode = on
 		# Every cabinet's power button is a switch or a start button by this option.
 		get_tree().call_group("spawned", "refresh_power_switch")
 		AppPrefs.save_prefs()
-	))
+	, Callable(), 68,
+		"Cabinets, when turned on, show their game's video instead of starting the core until a coin or controller is used.")
 
 
 ## How a gun game's foot pedal is worked in a headset, which reads no feet (AppPrefs.arcade_pedal_mode). You are
 ## out of cover while you hold the gun; the gun hand's A or X and the pedal key take cover in every mode.
 func _build_arcade_pedal(vbox: VBoxContainer) -> void:
 	vbox.add_child(MenuStyle.spacer(10))
-	vbox.add_child(MenuStyle.label("Gun Game Pedal", 22, MenuStyle.COLOR_TITLE))
-	vbox.add_child(MenuStyle.label(
-		"Time Crisis and its kin: holding the gun you are out of cover. A or X (Space, or RB on a pad) always takes cover.",
-		16, MenuStyle.COLOR_LICENSE))
 	# VRDropdown, never OptionButton: every Viewport2Din3D click fires twice.
-	var drop := VRDropdown.create("Take cover", [
+	var drop := VRDropdown.create("Gun Game Pedal", [
 			["A or X only", AppPrefs.PEDAL_BUTTON],
 			["Also the other hand's trigger", AppPrefs.PEDAL_FREE_HAND],
 			["Also by ducking", AppPrefs.PEDAL_DUCK],
@@ -1510,17 +1568,15 @@ func _build_arcade_pedal(vbox: VBoxContainer) -> void:
 		AppPrefs.save_prefs()
 	)
 	vbox.add_child(drop)
+	vbox.add_child(MenuStyle.hint(
+		"Time Crisis and its kin: holding the gun you are out of cover. A or X (Space, or RB on a pad) always takes cover; this picks what else does."))
 
 
 ## Whether a sit-down cabinet on a moving base moves (AppPrefs.arcade_motion): After Burner's deluxe, Out Run's, Power Drift's, Space Harrier's. Its seat and
 ## cabin tilt a few degrees with the stick or the wheel, and the player in the seat goes with them.
 func _build_arcade_motion(vbox: VBoxContainer) -> void:
 	vbox.add_child(MenuStyle.spacer(10))
-	vbox.add_child(MenuStyle.label("Cabinet Motion", 22, MenuStyle.COLOR_TITLE))
-	vbox.add_child(MenuStyle.label(
-		"Cockpits that were on a moving base tilt a few degrees with the stick or the wheel, and take you with them. Automatic is on at a desk and off in a headset.",
-		16, MenuStyle.COLOR_LICENSE))
-	var drop := VRDropdown.create("Motion", [
+	var drop := VRDropdown.create("Cabinet Motion", [
 			["Automatic", AppPrefs.MOTION_AUTO],
 			["Always", AppPrefs.MOTION_ON],
 			["Never", AppPrefs.MOTION_OFF],
@@ -1530,6 +1586,8 @@ func _build_arcade_motion(vbox: VBoxContainer) -> void:
 		AppPrefs.save_prefs()
 	)
 	vbox.add_child(drop)
+	vbox.add_child(MenuStyle.hint(
+		"Cockpits that were on a moving base tilt a few degrees with the stick or the wheel, and take you with them. Automatic is on at a desk and off in a headset."))
 
 
 ## The switch that hands the BIOS-boot core options back to the player.
@@ -1537,6 +1595,7 @@ func _build_arcade_motion(vbox: VBoxContainer) -> void:
 ## Nothing to emit: the pins are re-read when a machine powers on and when an
 ## options list is populated, so an open panel does not need telling.
 func _build_bios_boot_override(vbox: VBoxContainer) -> void:
+	MenuStyle.section(vbox, "BIOS")
 	vbox.add_child(MenuStyle.spacer(10))
 
 	_toggle_row(vbox, "Override BIOS Boot Options", AppPrefs.bios_boot_override, func(on: bool) -> void:
@@ -1549,13 +1608,21 @@ func _build_bios_boot_override(vbox: VBoxContainer) -> void:
 func _build_file_server_options(vbox: VBoxContainer) -> void:
 	vbox.add_child(MenuStyle.spacer(10))
 
-	_toggle_row(vbox, "Web File Manager", scraper_config.web_server_enabled, func(on: bool) -> void:
-		if on:
-			web_server.start()
-		else:
+	# The switch IS the server: it reads whether it is listening and is never saved,
+	# so every launch starts with it off (a saved ON once showed a server that a room
+	# change had stopped). A start that fails flips it back off.
+	var running := web_server != null and web_server.is_running()
+	_server_toggle = _toggle_row(vbox, "Web File Manager", running, func(on: bool) -> void:
+		if web_server == null:
+			push_warning("[Options] Web File Manager switch with no server (not Android?)")
+			return
+		if on and not web_server.start():
+			push_warning("[Options] Web File Manager failed to start; switch back off")
+			_server_toggle.set_deferred("button_pressed", false)
+			return
+		if not on:
 			web_server.stop()
-		scraper_config.web_server_enabled = on
-		scraper_config.save_config()
+		print("[Options] Web File Manager %s" % ("on" if on else "off"))
 		_server_address_label.visible = on
 	)
 
@@ -1565,12 +1632,14 @@ func _build_file_server_options(vbox: VBoxContainer) -> void:
 	# Both: the LAN address for a phone or PC, and localhost for the headset's own
 	# browser, which a player in the headset reaches without another device.
 	_server_address_label.text = WebFileServer.address_text(scraper_config.ensure_web_server_pin())
-	_server_address_label.visible = scraper_config.web_server_enabled
+	_server_address_label.visible = running
 	vbox.add_child(_server_address_label)
 
 
 ## ScreenScraper.fr credentials and scrape preferences.
 func _build_scraper_options(vbox: VBoxContainer) -> void:
+	# For now every option here is ScreenScraper's: one group, under its name.
+	MenuStyle.section(vbox, "ScreenScraper.fr")
 	vbox.add_child(MenuStyle.spacer(10))
 
 	# User credentials

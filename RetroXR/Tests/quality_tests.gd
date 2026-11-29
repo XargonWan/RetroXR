@@ -16,14 +16,14 @@
 ## user://graphics_prefs.json, which is snapshotted and restored byte for byte.
 ##
 ## Not covered: anything that needs OpenXR initialised (eye buffer, refresh rate,
-## perf levels, foveation) beyond "not offered on a desktop", and how a tier looks.
+## foveation) beyond "not offered on a desktop", and how a tier looks.
 extends "res://Tests/test_suite.gd"
 
 const QM := preload("res://Scripts/Rendering/quality_manager.gd")
 
 ## The live autoload's fields this suite moves, put back as found.
 const LIVE_FIELDS := ["msaa_3d", "post_aa", "preset", "shadow_quality", "ao_quality",
-	"frame_cap", "cpu_level", "gpu_level", "glow_enabled", "screen_lights_enabled",
+	"frame_cap", "auto_adjust", "glow_enabled", "screen_lights_enabled",
 	"device", "path_tracing", "pt_bounces", "pt_samples", "upscaler", "render_scale"]
 
 var _only := ""
@@ -58,6 +58,9 @@ func _ready() -> void:
 	_group_effective()
 	_group_lights()
 	_group_foveation()
+	_group_auto()
+	_group_governor_line()
+	_group_up()
 	await _group_rtx()
 	await _group_decals()
 
@@ -144,19 +147,16 @@ func _group_custom() -> void:
 		(rows[label] as Callable).call()
 		_eq(_live.preset, QM.Preset.CUSTOM, "custom/moving %s makes the preset Custom" % label)
 
-	# The control: performance levels are not a quality row, so they leave it alone.
+	# The control: the automatic adjuster is not a quality row, so it leaves the preset alone.
 	_live.apply_preset(QM.Preset.HIGH, false)
-	_live.set_cpu_level(QM.PerfLevel.BOOST)
-	_eq(_live.preset, QM.Preset.HIGH, "custom/a CPU level is not a quality row and keeps the preset")
+	_live.set_auto_adjust(false)
+	_eq(_live.preset, QM.Preset.HIGH, "custom/auto adjust is not a quality row and keeps the preset")
+	_live.set_auto_adjust(true)
 
 
 # ── clamps/ — every setter keeps its value in range ──────────────────────────
 
 func _group_clamps() -> void:
-	_live.set_cpu_level(99)
-	_eq(_live.cpu_level, QM.PerfLevel.BOOST, "clamps/a CPU level past BOOST is BOOST")
-	_live.set_gpu_level(-4)
-	_eq(_live.gpu_level, QM.PerfLevel.POWER_SAVINGS, "clamps/a GPU level below the lowest is the lowest")
 	_live.set_shadow_quality(17)
 	_eq(_live.shadow_quality, QM.ShadowQuality.HIGH, "clamps/a shadow tier past HIGH is HIGH")
 	_live.set_msaa(-1)
@@ -196,6 +196,7 @@ func _group_persist() -> void:
 		"msaa_3d": 99, "post_aa": 7, "preset": 42, "shadow_quality": -3, "ao_quality": 9,
 		"frame_cap": -30, "zoom": 50.0, "render_scale": 9.0, "eye_buffer_scale": 9.0,
 		"display_rate": -5.0, "cpu_level": 10, "gpu_level": -10, "foveation_level": 12,
+		"auto_adjust": 0,
 		"glow_enabled": "yes", "screen_lights_enabled": 0,
 	}))
 	f.close()
@@ -212,14 +213,12 @@ func _group_persist() -> void:
 	_ok(odd.frame_cap == 0 and odd.zoom == QM.ZOOM_MAX and odd.display_rate == 0.0
 			and odd.eye_buffer_scale == QM.EYE_BUFFER_SCALE_MAX,
 		"persist/so do the frame cap, zoom, refresh rate and eye buffer")
-	_ok(odd.cpu_level == QM.PerfLevel.BOOST and odd.gpu_level == QM.PerfLevel.POWER_SAVINGS
-			and odd.foveation_level == QM.Foveation.MAX,
-		"persist/and the performance and foveation levels")
+	_eq(odd.foveation_level, QM.Foveation.MAX, "persist/and the foveation level")
 	# Forced to 1.0 off Forward+, so a desktop value synced to a headset cannot
 	# bring the broken scaling path back with it.
 	var want_scale: float = QM.RENDER_SCALE_MAX if odd.supports_post_effects() else 1.0
 	_eq(odd.render_scale, want_scale, "persist/render scale is clamped on Forward+ and 1.0 elsewhere")
-	_ok(odd.glow_enabled == glow_default and odd.screen_lights_enabled == lights_default,
+	_ok(odd.glow_enabled == glow_default and odd.screen_lights_enabled == lights_default and odd.auto_adjust,
 		"persist/a switch that is not a bool in the file keeps its default")
 	odd.free()
 
@@ -317,9 +316,175 @@ func _group_effective() -> void:
 	qm.free()
 
 	if _live.is_desktop():
-		_ok(not _live.supports_eye_buffer_scale() and not _live.supports_perf_levels()
+		_ok(not _live.supports_eye_buffer_scale() and not _live.supports_auto_adjust()
 				and not _live.supports_foveation(),
-			"effective/a desktop offers no eye buffer, perf levels or foveation")
+			"effective/a desktop offers no eye buffer, auto adjust or foveation")
+
+
+# ── auto/ — the player's switch on the quality governor ───────────────────────
+
+## Stands in for QualityManager under a governor: it records the levers pulled.
+class FakeQuality extends Node:
+	var eye_buffer_scale := 1.75
+	var msaa_3d := 1
+	var foveation_level := 2
+	var cull := -1.0
+	var eye := -1.0
+	var msaa_restored := 0
+	func set_runtime_detail_cull(k: float) -> void: cull = k
+	func set_runtime_eye_ceiling(c: float) -> void: eye = c
+	func apply_msaa() -> void: msaa_restored += 1
+	func effective_display_rate() -> float: return 72.0
+
+
+func _group_auto() -> void:
+	var first := _fresh()
+	_ok(first.auto_adjust, "auto/on by default")
+	first.free()
+	_live.set_auto_adjust(false)
+	var back := _fresh()
+	back.load_prefs()
+	_ok(not back.auto_adjust, "auto/switched off, it is saved off")
+	back.free()
+	_live.set_auto_adjust(true)
+	_ok(not JsonStore.read_dict(QM.PREFS_PATH, "quality").has("cpu_level"),
+		"auto/the retired performance levels are no longer written")
+
+	var gov_script := QM.QUALITY_GOVERNOR
+	gov_script.curtain_up = 0
+	# The old per-room levels file is deleted, once, at the first room.
+	var old_levels: Variant = _snapshot_file(gov_script.OLD_LEVELS_PATH)
+	JsonStore.write_dict(gov_script.OLD_LEVELS_PATH, {"quality_tests_room": 6}, "quality")
+	gov_script._old_memory_gone = false
+	var fake := FakeQuality.new()
+	var gov: Node = gov_script.new()
+	gov.set("qm", fake)
+	gov.set("on", false)
+	gov.set("gpu_ms_test", 0.0)
+	add_child(fake)
+	add_child(gov)
+	gov.set_process(false)
+	gov.call("room_entered", "quality_tests_room")
+	_ok(not FileAccess.file_exists(gov_script.OLD_LEVELS_PATH), "auto/the old per-room levels file is deleted")
+	_ok(fake.cull < 0.0 and fake.eye < 0.0 and int(gov.get("_level")) == 0, "auto/a room starts at the player's settings")
+	gov.set("_armed", true)
+	for i in 40:
+		gov.call("_process", 0.5)
+	_ok(fake.cull < 0.0 and int(gov.get("_level")) == 0, "auto/off, a room at 2 fps is left alone")
+	gov.call("set_on", true)
+	_ok(int(gov.get("_level")) == 0 and fake.cull < 0.0, "auto/switched on, it starts from the player's settings too")
+	for i in 40:
+		gov.call("_process", 0.5)
+	_ok(int(gov.get("_level")) > 0, "auto/and a slow room steps down (the control)")
+	gov.call("set_on", false)
+	_ok(fake.cull == -1.0 and fake.eye == -1.0 and fake.msaa_restored == 1 and int(gov.get("_level")) == 0,
+		"auto/switched off, the player's own settings come back at once")
+	gov.call("room_entered", "quality_tests_room_2")
+	_ok(int(gov.get("_level")) == 0, "auto/the next room starts from the player's settings: nothing is remembered")
+	fake.eye_buffer_scale = 2.0
+	gov.call("set_on", true)
+
+	# Behind a loading curtain nothing is judged, however slow; it counts once the curtain is down.
+	gov_script.curtain_up = 1
+	gov.set("_armed", true)
+	gov.set("_wait", 0.0)
+	for i in 40:
+		gov.call("_process", 0.5)
+	_ok(int(gov.get("_level")) == 0 and str((gov.call("status") as Dictionary)["state"]) == "loading",
+		"auto/behind a loading curtain a slow room is not stepped down", "level %d" % int(gov.get("_level")))
+	gov_script.curtain_up = 0
+	for i in 40:
+		gov.call("_process", 0.5)
+	_ok(int(gov.get("_level")) > 0, "auto/with the curtain down it is (the control)")
+	var st: Dictionary = gov.call("status")
+	_ok(int(st["level"]) == int(gov.get("_level")) and float(st["fps"]) > 0.0 and float(st["eye_set"]) == 2.0,
+		"auto/its live state says the step, the frame rate and the player's eye buffer", str(st))
+	# Asked for real (no switch), the governor finds the LoadingOverlay autoload by name.
+	gov_script.curtain_up = -1
+	LoadingOverlay.begin(&"quality_tests_curtain", "test")
+	_ok(bool(gov_script._curtain()), "auto/it sees a real loading curtain")
+	LoadingOverlay.end(&"quality_tests_curtain")
+	gov.free()
+	fake.free()
+	_restore_file(gov_script.OLD_LEVELS_PATH, old_levels)
+	gov_script._old_memory_gone = true
+	_live.apply_msaa()
+
+
+# ── up/ — the governor steps back up once the GPU has room ────────────────────
+
+func _group_up() -> void:
+	var gov_script := QM.QUALITY_GOVERNOR
+	gov_script.curtain_up = 0
+	var fake := FakeQuality.new()
+	var gov: Node = gov_script.new()
+	gov.set("qm", fake)
+	add_child(fake)
+	add_child(gov)
+	gov.set_process(false)
+	gov.set("_room_id", "quality_tests_up")
+	gov.set("_armed", true)
+	# A heavy core ran: four steps down, the eye buffer at 0.8.
+	for i in 4:
+		gov.call("_step", 30.0, 72.0)
+	_ok(int(gov.get("_level")) == 4 and fake.eye == 0.8, "up/four steps down: eye 0.8", "eye %s" % fake.eye)
+	var run := func(seconds: float) -> void:
+		for i in int(seconds * 72.0):
+			gov.call("_process", 1.0 / 72.0)
+	gov.set("_wait", 0.0)
+	# 12 ms: undoing eye 0.8 -> 0.9 costs (0.9/0.8)^2 = 1.27, 15.2 ms, past 75% of 13.9.
+	gov.set("gpu_ms_test", 12.0)
+	run.call(30.0)
+	_ok(int(gov.get("_level")) == 4, "up/72 fps with a busy GPU keeps the step", "level %d" % int(gov.get("_level")))
+	# No reading at all (a headless run, a GPU timer that says nothing): never up.
+	gov.set("gpu_ms_test", 0.0)
+	run.call(30.0)
+	_ok(int(gov.get("_level")) == 4, "up/no GPU reading, no step up")
+	# The core is off: 6 ms, 7.6 with the step undone.
+	gov.set("gpu_ms_test", 6.0)
+	gov.set("_frames", 0)
+	gov.set("_elapsed", 0.0)
+	run.call(11.0)
+	_ok(int(gov.get("_level")) == 4, "up/not before three steady windows")
+	run.call(4.0)
+	_ok(int(gov.get("_level")) == 3 and fake.eye == 0.9 and fake.cull == 60.0,
+		"up/with room on the GPU, one step back up: eye 0.9 again, the cull of the steps still taken",
+		"level %d eye %s cull %s" % [int(gov.get("_level")), fake.eye, fake.cull])
+	run.call(120.0)
+	_ok(int(gov.get("_level")) == 2 and fake.eye == 0.9,
+		"up/but not past what the GPU can pay for: 0.9x back to 1.75x is 3.8x the pixels, 22.7 ms",
+		"level %d eye %s" % [int(gov.get("_level")), fake.eye])
+	gov.set("gpu_ms_test", 2.0)
+	run.call(120.0)
+	_ok(int(gov.get("_level")) == 0 and fake.eye == -1.0 and fake.cull == -1.0,
+		"up/with room for it, on to the player's settings", "level %d" % int(gov.get("_level")))
+	_ok(str(SpawnMenuGraphicsView.governor_line(gov.call("status"))).contains("GPU 2.0 ms"),
+		"up/the Graphics line says the GPU time", SpawnMenuGraphicsView.governor_line(gov.call("status")))
+	# Slow again right after a step up: down, and the next step up waits twice as long.
+	gov.call("_step", 30.0, 72.0)
+	gov.set("_up_need", 3)
+	gov.call("_step_up", 1.0, 10.0)
+	for i in 40:
+		gov.call("_process", 0.5)
+	_ok(int(gov.get("_up_need")) == 6,
+		"up/a step down soon after a step up doubles the steady windows wanted", "%d" % int(gov.get("_up_need")))
+	gov.free()
+	fake.free()
+	_live.apply_msaa()
+
+
+## The line under the switch on the Graphics page.
+func _group_governor_line() -> void:
+	var line := func(st: Dictionary) -> String: return SpawnMenuGraphicsView.governor_line(st)
+	_ok(str(line.call({})).is_empty(), "line/no governor (a desk): nothing")
+	_ok(str(line.call({"on": false})).contains("off"), "line/off says so")
+	_ok(str(line.call({"on": true, "state": "loading"})).contains("loading screen"), "line/behind a curtain says it waits")
+	_ok(str(line.call({"on": true, "state": "watching", "level": 0, "fps": 72.0, "rate": 72.0})) 			== "Now: your settings in full. 72 fps of 72.", "line/at step 0, the player's settings in full",
+		str(line.call({"on": true, "state": "watching", "level": 0, "fps": 72.0, "rate": 72.0})))
+	var low := str(line.call({"on": true, "state": "lowest", "level": 6, "steps": 6, "fps": 70.0, "rate": 72.0,
+		"eye": 0.8, "eye_set": 2.0, "msaa": 0, "msaa_set": 1, "cull": 40.0}))
+	_ok(low.contains("step 6 of 6") and low.contains("0.80× (yours 2.00×)") and low.contains("Off (yours 2×)")
+			and low.contains("70 fps of 72"), "line/a lowered room names each thing lowered, and the player's own", low)
 
 
 # ── foveation/ — the density map's shape ─────────────────────────────────────

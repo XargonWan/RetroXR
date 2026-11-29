@@ -1,0 +1,444 @@
+## game_menu_probe — a game's menu, the card that opens IN FRONT of its tile.
+##
+## The card is its own quad a few centimeters off the spawn menu's, so it only
+## exists where the menu is on a real 3D panel: menu_look_probe, which draws the
+## menu flat, cannot show it. This one stands the real menu on its real quad in
+## front of a camera, opens a system's games, and opens a game's menu.
+##
+## WINDOWED (headless draws nothing):
+##
+##     "$godot" --path RetroXR --resolution 1100x900 --position 20,20 \
+##         res://DevTools/room/game_menu_probe.tscn -- --games=psx --out=/tmp/game_menu
+##
+## `--orbit` (with --live) records the camera moving round the panel, with one
+## tile pointed at part of the way: frames f_00000.png ... at 30 a second into
+## --out, half the window's size, for an mp4 (imageio, libx264, -crf 24).
+## `--live` photographs the games standing in front of their tiles instead
+## (MenuTileStage): live.png once they have been built, side.png from the side
+## where their depth shows, and hover.png with one pointed at. `--game=N` is which tile (0 is the first); `--press=delete` presses that
+## action and shoots the card again (delete only ASKS; nothing is deleted).
+## Writes menu.png (the card over its tile) and, with --press, pressed.png.
+extends Node3D
+
+const VIEWPORT_2D_IN_3D := preload("res://addons/godot-xr-tools/objects/viewport_2d_in_3d.tscn")
+const SPAWN_MENU := preload("res://Scenes/UI/spawn_menu.tscn")
+
+var _out := "user://game_menu_probe"
+var _games := "psx"
+var _game := 0
+var _press := ""
+var _live := false
+var _orbit := false
+
+
+## `--system=psx`: that system's own page, its tiles' things in their boxes.
+var _system := ""
+## `--wheel`: point at the game's tile and wait for its logo to come out.
+var _wheel := false
+## `--curved`: the panel bent round the player, as the room's is by default.
+var _curved := false
+## `--hold=PlayStation`: with --system, hold the tile of that name and shoot
+## the card its question is put on.
+var _hold := ""
+## `--turn=GameCube`: with --system, point at the tile of that name and turn it
+## to its next color twice and back once, shooting the carousel as it goes
+## (turn_NN.png, slowed tenfold). The defaults it writes are put back.
+var _scroll := 0
+var _turn := ""
+var _first_children: Array = []
+## `--then=psx`: after the first system's games, go back and open this one's.
+var _then := ""
+
+
+func _ready() -> void:
+	# The default theme, whatever the player's own menu wears (in memory only).
+	AppPrefs.menu_theme = ""
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--theme="):
+			AppPrefs.menu_theme = a.trim_prefix("--theme=")
+		if a.begins_with("--out="):
+			_out = a.trim_prefix("--out=")
+		elif a.begins_with("--games="):
+			_games = a.trim_prefix("--games=")
+		elif a.begins_with("--game="):
+			_game = int(a.trim_prefix("--game="))
+		elif a.begins_with("--system="):
+			_system = a.trim_prefix("--system=")
+		elif a.begins_with("--then="):
+			_then = a.trim_prefix("--then=")
+		elif a.begins_with("--hold="):
+			_hold = a.trim_prefix("--hold=")
+		elif a.begins_with("--scroll="):
+			_scroll = int(a.trim_prefix("--scroll="))
+		elif a.begins_with("--turn="):
+			_turn = a.trim_prefix("--turn=")
+		elif a == "--curved":
+			_curved = true
+		elif a == "--wheel":
+			_wheel = true
+		elif a == "--live":
+			_live = true
+		elif a == "--orbit":
+			_orbit = true
+		elif a.begins_with("--press="):
+			_press = a.trim_prefix("--press=")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_out))
+	get_tree().create_timer(120.0).timeout.connect(func() -> void:
+		print("[gamemenu] TIMEOUT")
+		get_tree().quit(1))
+	# Off a headset the start-up loading screen is a 2D layer over everything,
+	# and with no room loaded here nothing would take it down.
+	await get_tree().process_frame
+	for owner: Variant in LoadingOverlay.owners():
+		LoadingOverlay.end(owner)
+
+	var camera := Camera3D.new()
+	camera.position = Vector3(0, 0, 0.83)
+	camera.fov = 60.0
+	add_child(camera)
+	camera.make_current()
+
+	var panel := VIEWPORT_2D_IN_3D.instantiate() as XRToolsViewport2DIn3D
+	panel.name = "SpawnMenuViewport"
+	panel.screen_size = Vector2(1.1, 0.9)
+	panel.viewport_size = Vector2(2200, 1800)
+	panel.unshaded = true
+	# As the room's menu is: a tile's hole is seen through only on a panel that
+	# is drawn with its picture's alpha.
+	panel.transparent = XRToolsViewport2DIn3D.TransparancyMode.TRANSPARENT
+	panel.update_mode = XRToolsViewport2DIn3D.UpdateMode.UPDATE_ALWAYS
+	panel.scene = SPAWN_MENU
+	add_child(panel)
+	if _curved:
+		var bend := Node3D.new()
+		bend.name = "CurvedPanel"
+		bend.set_script(load("res://Scripts/UI/widgets/curved_panel.gd"))
+		bend.set("follow_prefs", false)
+		bend.set("show_controls", false)
+		bend.set("curved", true)
+		panel.add_child(bend)
+	await _settle(90)
+
+	var menu := panel.get_scene_instance() as Control
+	var view: Variant = menu.call("spawn_view")
+	if not _system.is_empty():
+		await _shoot_system(menu, view, camera)
+		get_tree().quit(0)
+		return
+	for node: Node in menu.find_children("*", "TabContainer", true, false):
+		var tabs := node as TabContainer
+		for i in tabs.get_tab_count():
+			if tabs.get_tab_title(i) == "Games":
+				tabs.current_tab = i
+	await _settle(20)
+	view._cartridges_browser.open_system(_games)
+	await _settle(120)
+	if (view._romm_rows as Array).size() <= _game:
+		print("[gamemenu] %s has no game %d here" % [_games, _game])
+		get_tree().quit(1)
+		return
+
+	var tile: Control = null
+	for cell: Control in view._romm_list._pool:
+		if cell.visible and view._romm_list._slot_index[view._romm_list._pool.find(cell)] == _game:
+			tile = cell
+	if tile == null:
+		print("[gamemenu] tile %d is not on screen" % _game)
+		get_tree().quit(1)
+		return
+	if not _then.is_empty():
+		await _settle(400)
+		var first_stage: Node = view._game_tiles._stage
+		print("[gamemenu] %s: stage=%s things=%d" % [_games, first_stage != null,
+			first_stage._things.size() if first_stage != null else 0])
+		await _shoot("first")
+		view._cartridges_browser._on_detail_back()
+		await _settle(30)
+		view._cartridges_browser.open_system(_then)
+		await _settle(500)
+		var second: Node = view._game_tiles._stage
+		print("[gamemenu] %s: stage=%s valid=%s things=%d tiles=%d hidden=%s rows=%d baker=%s" % [_then, second != null,
+			is_instance_valid(second), second._things.size() if is_instance_valid(second) else 0,
+			second._tiles.size() if is_instance_valid(second) else 0,
+			second._hidden() if is_instance_valid(second) else "-", (view._romm_rows as Array).size(), view._thumbs.stats()])
+		await _shoot("second")
+		get_tree().quit(0)
+		return
+	if _wheel:
+		(tile.get_node("Picture") as Button).mouse_entered.emit()
+		await _settle(12)
+		await _shoot("wheel_before")
+		await _settle(60)
+		var wheel: Node3D = view._game_tiles._wheel
+		print("[gamemenu] wheel: made=%s showing=%s" % [wheel != null, wheel != null and wheel.is_showing()])
+		await _shoot("wheel")
+		camera.position = Vector3(0.55, 0.05, 0.7)
+		camera.look_at(Vector3(-0.05, 0.05, 0.0))
+		await _settle(10)
+		await _shoot("wheel_side")
+		(tile.get_node("Picture") as Button).mouse_exited.emit()
+		await _settle(30)
+		print("[gamemenu] wheel after leaving: showing=%s" % (wheel != null and wheel.is_showing()))
+		get_tree().quit(0)
+		return
+	if _live:
+		# A thing a bake, a bake every 120 ms and a few frames each.
+		await _settle(600)
+		var stage: Node3D = view._game_tiles._stage
+		print("[gamemenu] stage: %s, %d things built, baker %s" % [stage != null,
+			stage._things.size() if stage != null else 0, view._thumbs.stats()])
+		if _orbit:
+			await _record_orbit(camera, stage, tile)
+			get_tree().quit(0)
+			return
+		await _shoot("live")
+		if stage != null:
+			stage.hover(tile, true)
+			await _settle(40)
+			await _shoot("hover")
+		camera.position = Vector3(0.62, 0.05, 0.62)
+		camera.look_at(Vector3(-0.05, 0.05, 0.0))
+		await _settle(10)
+		await _shoot("side")
+		get_tree().quit(0)
+		return
+	if _hold == "@game":
+		# Hold the game's picture: its cartridge's body and shell, on the card.
+		(tile.find_child("HoldPress", true, false) as HoldPress).held.emit()
+		var frame := tile.get_global_transform()
+		view._options_anchor = Rect2(frame.origin, tile.size * frame.get_scale())
+		view._fit_options_card()
+		await _settle(40)
+		view._fit_options_card()
+		await _settle(10)
+		var held_card: SpawnOptionsCard = view._options_popout.card_ui()
+		print("[gamemenu] game card: content needs %s, card is %s logical px wide" % [
+			held_card.content().get_combined_minimum_size(), SpawnOptionsCard.WIDTH])
+		await _shoot("game_card")
+		get_tree().quit(0)
+		return
+	view._game_tiles.show_menu(_game, tile)
+	await _settle(60)
+	var popout: Node3D = view._game_tiles._popout
+	print("[gamemenu] card: visible=%s at %s (panel-local, meters), %s px" % [
+		popout != null and popout.visible,
+		popout.position if popout != null else Vector3.ZERO,
+		popout._viewport.viewport_size if popout != null else Vector2.ZERO])
+	await _shoot("menu")
+
+	if not _press.is_empty():
+		view._game_tiles._do(_press, view._game_tiles._menu_facts)
+		await _settle(60)
+		await _shoot("pressed")
+	get_tree().quit(0)
+
+
+## A system's own page on the 3D panel: its tiles, then the things standing in
+## their boxes, one of them pointed at, and the page from the side.
+func _shoot_system(menu: Control, view: Variant, camera: Camera3D) -> void:
+	# The controller's spawn code, borrowed and never in the tree: a tile's
+	# thing is built the way a press would build it.
+	var ctl := Node3D.new()
+	ctl.set_script(load("res://Scripts/UI/spawn_menu/spawn_menu_controller.gd"))
+	view.set_token_builder(ctl.build_for_picture)
+	_first_children = get_children()
+	for node: Node in menu.find_children("*", "TabContainer", true, false):
+		var tabs := node as TabContainer
+		for i in tabs.get_tab_count():
+			if tabs.get_tab_title(i) == "Systems":
+				tabs.current_tab = i
+	await _settle(20)
+	view._systems_browser.open_system(_system)
+	await _settle(700)
+	var stages: Dictionary = view._spawn_stages
+	var built := 0
+	var stage: Node = null
+	for id: int in stages:
+		var one: Node = stages[id]
+		if is_instance_valid(one):
+			built += one._things.size()
+			if one._things.size() > 0:
+				stage = one
+	print("[gamemenu] system %s: %d stages, %d things standing, baker %s" % [_system, stages.size(),
+		built, view._thumbs.stats()])
+	# Anything a thing drew outside itself: a cord in the world's frame.
+	for id: int in stages:
+		var one: Node = stages[id]
+		if not is_instance_valid(one):
+			continue
+		for node: Node in one.find_children("*", "Node3D", true, false):
+			var n3 := node as Node3D
+			if n3.is_visible_in_tree() and (n3.top_level or n3.is_class("VerletRope") or str(n3.get_class()).contains("Rope")):
+				print("[gamemenu] loose: %s (%s) top_level=%s under %s" % [n3.name, n3.get_class(), n3.top_level, one.get_path_to(n3)])
+	# What building these things left in the ROOM (here, this probe's root): a
+	# picture's subject must leave nothing there.
+	for node: Node in get_children():
+		if not _first_children.has(node):
+			print("[gamemenu] LEFT IN THE ROOM: %s (%s) groups=%s" % [node.name, node.get_class(), node.get_groups()])
+			for part: Node in node.get_children():
+				var who: Variant = part.get("controller") if part.get_script() != null else null
+				print("[gamemenu]    part %s (%s) controller=%s" % [part.name, part.get_class(), who])
+				if part.is_class("VerletRope"):
+					var start: Variant = part.get("start_node")
+					if start is Node and is_instance_valid(start):
+						var holder: Node = (start as Node).get_parent()
+						var script := holder.get_script() as Script
+						var fields := PackedStringArray()
+						for prop: Dictionary in holder.get_property_list():
+							if str(prop["name"]).contains("cable") or str(prop["name"]).contains("cord"):
+								fields.append("%s=%s" % [prop["name"], holder.get(prop["name"])])
+						print("[gamemenu]    its cord starts on %s (%s, %s) in tree=%s path=%s fields: %s" % [holder.name,
+							holder.get_class(), script.resource_path if script != null else "-", holder.is_inside_tree(),
+							holder.get_path() if holder.is_inside_tree() else "-", ", ".join(fields)])
+	for node: Node in get_tree().get_nodes_in_group("spawned"):
+		print("[gamemenu] in the spawned group: %s" % node.get_path())
+	for id: int in stages:
+		var one: Node = stages[id]
+		if not is_instance_valid(one):
+			continue
+		for key: String in one._things:
+			if not key.contains("zzz"):
+				continue
+			var mic: Node3D = one._things[key]["thing"]
+			for node: Node in mic.find_children("*", "", true, false):
+				if node is Node3D and (node as Node3D).is_visible_in_tree() and not (node is CollisionShape3D):
+					print("[gamemenu] mic part: %s (%s) top=%s" % [mic.get_path_to(node), node.get_class(), (node as Node3D).top_level])
+	await _shoot("system_live")
+	# `--scroll=PX`: the list scrolled so a row stands half out of its window,
+	# where a tile's thing must not show past the list's edge.
+	if _scroll != 0:
+		for node: Node in (view as Node).find_children("*", "ScrollContainer", true, false):
+			var sc := node as ScrollContainer
+			if sc.is_visible_in_tree() and sc.get_v_scroll_bar().max_value > sc.size.y:
+				sc.scroll_vertical += _scroll
+				print("[gamemenu] scrolled %s by %d to %d" % [sc.name, _scroll, sc.scroll_vertical])
+				break
+		await _settle(120)
+		await _shoot("system_scrolled")
+		var side := camera.transform
+		camera.position += Vector3(0, -0.45, 0)
+		camera.look_at(camera.position + Vector3(0, 0.5, -1.2))
+		await _settle(30)
+		await _shoot("system_scrolled_below")
+		# From above, at the panel's bottom edge: what a cut bottom row leaves under the menu.
+		camera.transform = side
+		camera.position += Vector3(0, 0.55, -0.1)
+		camera.look_at(Vector3(camera.position.x, -0.45, -0.6))
+		await _settle(30)
+		await _shoot("system_scrolled_above")
+		camera.transform = side
+	if stage != null:
+		for tile: Control in stage._tiles:
+			if stage._things.has(str((stage._tiles[tile] as Dictionary)["key"])):
+				stage.hover(tile, true)
+				break
+		await _settle(40)
+		await _shoot("system_hover")
+	if not _turn.is_empty():
+		var turned: Button = null
+		for node: Node in (view as Node).find_children("*", "Button", true, false):
+			var label := node.get_node_or_null("TileName") as Label
+			if label != null and label.text == _turn and (node as Control).is_visible_in_tree():
+				turned = node
+		if turned == null:
+			print("[gamemenu] no tile named '%s' to turn" % _turn)
+			return
+		var before: Dictionary = AppPrefs.spawn_defaults.duplicate(true)
+		turned.mouse_entered.emit()
+		await _settle(30)
+		var shot := 0
+		for dir: int in [1, 1, 1, -1, -1]:
+			var ok: bool = view.turn_pointed_tile(dir)
+			print("[gamemenu] turn %+d: %s, shown %s, token %s" % [dir, ok,
+				turned.get_meta(&"hold_shown", ""), turned.get_meta(&"spawn_token", "")])
+			# Until the arriving thing has been built, then the slide slowed.
+			for i in 240:
+				await get_tree().process_frame
+				if stage != null and stage._things.has(MenuTileStage.key_of(
+						"token:" + str(turned.get_meta(&"spawn_token", "")), false)):
+					break
+			# The slide stepped by hand: a shot takes longer than the turn does.
+			if stage != null:
+				stage.set_process(false)
+				for i in 13:
+					if stage._tiles.has(turned):
+						(stage._tiles[turned] as Dictionary)["slide"] = i / 12.0 * 0.999
+					stage.place()
+					await _settle(2)
+					await _shoot("turn_%02d" % shot)
+					shot += 1
+				stage.set_process(true)
+			await _settle(30)
+			await _shoot("turn_%02d" % shot)
+			shot += 1
+		AppPrefs.spawn_defaults = before
+		AppPrefs.save_prefs()
+		print("[gamemenu] turn: defaults put back")
+		return
+	if not _hold.is_empty():
+		var held: Button = null
+		for node: Node in (view as Node).find_children("*", "Button", true, false):
+			var label := node.get_node_or_null("TileName") as Label
+			if label != null and label.text == _hold and (node as Control).is_visible_in_tree():
+				held = node
+		if held == null or not held.has_node("HoldPress"):
+			print("[gamemenu] no tile named '%s' that can be held" % _hold)
+		else:
+			if stage != null:
+				stage.hover(null, false)
+			(held.get_node("HoldPress") as HoldPress).held.emit()
+			# No pointer is over it here: say which tile was held.
+			var frame := held.get_global_transform()
+			view._options_anchor = Rect2(frame.origin, held.size * frame.get_scale())
+			view._fit_options_card()
+			await _settle(40)
+			var popout: Node3D = view._options_popout
+			print("[gamemenu] options card: made=%s visible=%s size=%s on_card=%s" % [popout != null,
+				popout != null and popout.visible, popout._viewport.viewport_size if popout != null else Vector2.ZERO,
+				view._on_options_card()])
+			await _shoot("card")
+			camera.position = Vector3(0.55, 0.05, 0.7)
+			camera.look_at(Vector3(-0.05, 0.05, 0.0))
+			await _settle(10)
+			await _shoot("card_side")
+			return
+	camera.position = Vector3(0.62, 0.05, 0.62)
+	camera.look_at(Vector3(-0.05, 0.05, 0.0))
+	await _settle(10)
+	await _shoot("system_side")
+
+
+## Six seconds of the camera swinging from one side of the panel to the other
+## and back, leaning in, with a tile pointed at through the middle of it: what
+## standing in front of the menu and moving your head shows.
+func _record_orbit(camera: Camera3D, stage: Node3D, tile: Control) -> void:
+	const FRAMES := 180
+	for i in FRAMES:
+		var t := float(i) / float(FRAMES - 1)
+		var swing := sin(t * TAU) * 0.62
+		var lean := 0.80 - 0.16 * sin(t * PI)
+		camera.position = Vector3(sin(swing) * lean, 0.04 + 0.10 * sin(t * TAU * 0.5), cos(swing) * lean)
+		camera.look_at(Vector3(0.0, 0.02, 0.0))
+		if stage != null:
+			if i == 50:
+				stage.hover(tile, true)
+			elif i == 120:
+				stage.hover(tile, false)
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		@warning_ignore("integer_division")
+		img.resize(img.get_width() / 2, img.get_height() / 2, Image.INTERPOLATE_BILINEAR)
+		img.save_png(_out.path_join("f_%05d.png" % i))
+	print("[gamemenu] orbit: %d frames in %s" % [FRAMES, _out])
+
+
+func _shoot(shot: String) -> void:
+	await RenderingServer.frame_post_draw
+	var err := get_viewport().get_texture().get_image().save_png(_out.path_join(shot + ".png"))
+	print("[gamemenu] %s.png %s" % [shot, error_string(err)])
+
+
+func _settle(frames: int) -> void:
+	for i in frames:
+		await get_tree().process_frame
