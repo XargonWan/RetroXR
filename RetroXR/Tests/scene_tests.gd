@@ -8,7 +8,7 @@ extends "res://Tests/test_suite.gd"
 ## Exits non-zero on failure, so it can gate a commit.
 ##
 ## What it deliberately does NOT do is drive a real transition. change_scene()
-## loads MainScene.tscn, whose SubViewports render every frame, and a headless run
+## loads the arcade room, whose SubViewports render every frame, and a headless run
 ## has no GPU to service them — the run hangs rather than fails. So the transition
 ## cases drive the state machine (_transitioning, _pending_scene_id) and assert the
 ## decisions it makes; what a loaded room looks like is a question for a probe with
@@ -214,6 +214,8 @@ func _ready() -> void:
 		_test_manifest()
 	if _want_group("registry"):
 		_test_save_registry()
+	if _want_group("scenes"):
+		_test_object_scenes()
 	if _want_group("thumbnail"):
 		await _test_thumbnail()
 	if _want_group("descendants"):
@@ -896,7 +898,7 @@ func _test_curtain() -> void:
 	_load_pressed.emit(SLOT_A, "arcade")
 	_eq(shows[0], 1, "curtain/an in-place load puts the loading screen up")
 	var panel: Node = LoadingOverlay._panel
-	_ok(panel != null and str(panel.get_node("Screen/TitleLabel").text) == "Arcade Room",
+	_ok(panel != null and str(panel.get_node("Screen/TitleLabel").text) == "Starlight Arcade",
 		"curtain/titled for the room, as a room change is")
 	_ok(panel != null and str(panel.get_node("Screen/StatusLabel").text).begins_with("RESTORING OBJECTS  "),
 		"curtain/saying what it is waiting on")
@@ -1071,7 +1073,7 @@ func _test_fixture() -> void:
 	# carried by the slot like anything else the player put down, so nothing in
 	# the room is a fixture any more. Read from the .tscn because the room cannot
 	# be loaded here: its SubViewports would hang a headless run.
-	var scene_src := FileAccess.get_file_as_string("res://Scenes/MainScene.tscn")
+	var scene_src := FileAccess.get_file_as_string("res://Scenes/StarlightArcadeScene.tscn")
 	var tv_line := ""
 	for line in scene_src.split("\n"):
 		if line.begins_with("[node name=\"TV\"") and line.contains("instance="):
@@ -1781,12 +1783,13 @@ func _test_thumbnail() -> void:
 ## PLAIN_SCENES types whose save row picks the type at save time (a peripheral,
 ## an audio deck, a battery, a cabinet, a stand, a seat, a DrawerFurniture or an arcade bay by its
 ## scene, a Virtual Boy pack or tap or a toy base by its kind), or that are an old name read back
-## only ("ray_gun").
-const _BUILT_TYPES := ["light_gun", "ray_gun", "retro_keyboard", "wiimote", "wiiu_gamepad", "wiiu_pro_controller",
+## only ("ray_gun", the retired robot mod's type).
+const _BUILT_TYPES := ["light_gun", "ray_gun", "xenu.robotgamer:robot", "retro_keyboard", "wiimote", "wiiu_gamepad", "wiiu_pro_controller",
 	"cd_player", "cassette_player", "record_player", "battery_aa", "battery_aaa", "battery_c",
+	"battery_d", "battery_9v", "battery_cr2032", "battery_cr2025",
 	"loudspeaker", "subwoofer", "speaker_stand_120", "speaker_stand_100",
 	"arcade_bay_jamma", "arcade_bay_mvs", "arcade_bay_laserdisc", "arcade_bay_discrete", "arcade_bay_naomi", "arcade_bay_naomi2", "arcade_bay_atomiswave", "jvs_jamma_converter", "naomi_dimm_board", "naomi_gd_drive", "naomi_key",
-	"vb_battery_pack", "vb_ac_tap",
+	"vb_battery_pack", "vb_ac_tap", "n64_vru_mic_holder", "n64_vru_neck_holder",
 	"skylanders_portal", "infinity_base", "dimensions_toypad",
 	"mission_nightstand", "mission_chest",
 	"tv_stand_mission", "tv_stand_wall_unit", "tv_stand_credenza", "tv_stand_bench", "tv_stand_corner", "tv_stand_cubby",
@@ -1827,6 +1830,53 @@ func _test_save_registry() -> void:
 				_ok(false, "registry/row %d (%s) is below its base class's row %d"
 					% [j, (row[0] as Script).get_global_name(), i])
 	_ok(rows.size() > 40, "registry/the table is populated (%d rows)" % rows.size())
+
+
+## The object scenes are PATHS behind one loader (Debug > "Load Objects in Background"): off, the
+## boot holds every one, as the preloads did; on, a restore prefetches each entry's own scene. A
+## table entry the path list misses would be neither held nor counted, and a load kind with no
+## scene in the prefetch would load on the main thread in the middle of a restore.
+func _test_object_scenes() -> void:
+	var paths := ScenePersistence.all_scene_paths()
+	_ok(paths.size() >= 240, "scenes/every object scene is listed (%d)" % paths.size())
+	var missing := PackedStringArray()
+	for path: String in paths:
+		if not ResourceLoader.exists(path):
+			missing.append(path)
+	_ok(missing.is_empty(), "scenes/every listed scene exists %s" % [missing])
+	var unlisted := PackedStringArray()
+	for table: Dictionary in [ScenePersistence.PLAIN_SCENES, ScenePersistence.LEAD_SCENES]:
+		for type: String in table:
+			if not paths.has(str(table[type])):
+				unlisted.append(type)
+	_ok(unlisted.is_empty(), "scenes/every table entry is in the boot list %s" % [unlisted])
+	if ScenePersistence.loads_in_background():
+		_ok(ScenePersistence._held_scenes.is_empty(), "scenes/background mode holds none")
+	else:
+		_ok(ScenePersistence._held_scenes.size() == paths.size(),
+			"scenes/the boot held all %d (%d)" % [paths.size(), ScenePersistence._held_scenes.size()])
+	_ok(ScenePersistence.load_scene("") == null and ScenePersistence.load_scene(null) == null,
+		"scenes/no path loads nothing")
+	var tv := ScenePersistence.load_scene(ScenePersistence.TV_SCENE)
+	_ok(tv != null and tv.resource_path == ScenePersistence.TV_SCENE, "scenes/a path loads its scene")
+	var unmapped := PackedStringArray()
+	for kind: String in ScenePersistence._LOAD_KINDS:
+		if not ScenePersistence._KIND_SCENES.has(kind) and ScenePersistence.scene_path_of(kind).is_empty():
+			unmapped.append(kind)
+	_ok(unmapped.is_empty(), "scenes/every load kind names the scenes a restore prefetches %s" % [unmapped])
+	var sp := ScenePersistence.new()
+	_ok(sp._entry_scene_paths({"type": "nightstand"}) == [ScenePersistence.PLAIN_SCENES["nightstand"]],
+		"scenes/a plain entry prefetches its own scene")
+	_ok((sp._entry_scene_paths({"type": "system"}) as Array).has(ScenePersistence.SYSTEM_SCENE),
+		"scenes/a built kind prefetches its builder's scene")
+	var lead_paths := sp._entry_scene_paths({"type": "composite_cable", "kind": "toslink_cable"})
+	_ok(lead_paths.has(ScenePersistence.LEAD_SCENES["toslink_cable"]), "scenes/a lead prefetches the scene its kind names")
+	_ok((sp._entry_scene_paths({"type": "no_such_type"}) as Array).is_empty(), "scenes/an unknown type prefetches nothing")
+	var nes_pad: String = ScenePersistence.CONTROLLER_SCENES[1]
+	_ok((sp._entry_scene_paths({"type": "retro_controller", "scene": nes_pad}) as Array).has(nes_pad),
+		"scenes/a pad prefetches the scene it names")
+	_ok(not (sp._entry_scene_paths({"type": "retro_controller", "scene": "res://Tests/scene_tests.tscn"}) as Array)
+		.has("res://Tests/scene_tests.tscn"), "scenes/a pad naming an unlisted scene prefetches only the generic pad")
 
 
 # ── Harness ───────────────────────────────────────────────────────────────────

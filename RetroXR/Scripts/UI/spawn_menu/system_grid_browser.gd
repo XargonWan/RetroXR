@@ -20,6 +20,10 @@ extends VBoxContainer
 signal active_scroll_changed(scroll: ScrollContainer)
 ## Emitted after a system tile is opened.
 signal system_opened(systemid: String)
+
+## On a child of the detail page: it is kept, hidden, when another page is opened
+## (open_system), for its owner's populator to show again.
+const META_KEPT := &"kept_across_pages"
 ## Emitted after a view preference the grids share is changed here — the hidden
 ## list, or the compact switch. A host with more than one grid repaints the rest.
 signal grid_prefs_changed()
@@ -202,7 +206,19 @@ func home_toolbar() -> HBoxContainer:
 func open_system(systemid: String) -> void:
 	_ensure_built()
 	_current_systemid = systemid
+	# Out of the page before it goes, as the toolbar's are below. Only queued, the old list stood in the vbox until
+	# the frame's end, so a refresh laid the new one out UNDER the old one's whole height: its rows were bound for
+	# the top of the page while the kept offset showed the middle, and when the old list went the new one moved up
+	# without a resize or a scroll to bind it again -- a blank page until the system was opened afresh (the owner,
+	# 2026-12-03: a GBC game downloaded from RomM and its auto scrape landing).
 	for c in _detail_vbox.get_children():
+		# A child its owner keeps for the next page (META_KEPT: the games page's tile list, whose
+		# tiles stay built and IN THE TREE) is hidden, not taken out: it is the populator's to
+		# show again, and out of the layout until it does.
+		if c.has_meta(META_KEPT):
+			(c as CanvasItem).visible = false
+			continue
+		_detail_vbox.remove_child(c)
 		c.queue_free()
 	for c in _detail_toolbar.get_children():
 		_detail_toolbar.remove_child(c)

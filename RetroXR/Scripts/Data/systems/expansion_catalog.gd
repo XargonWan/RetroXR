@@ -16,6 +16,10 @@
 ## ---------------
 ##   label       row text in the spawn menu, and the name printed on the unit
 ##   host        the console systemid this unit belongs to
+##   hosts       other consoles that also stand on it or take it, as `host` does; the
+##               Disk System's drive, which an NES (the game's stand-in) and a
+##               Famicom both stand on. `host` stays the one its spawn card and
+##               its save are filed under.
 ##   media       the systemid of the media its OWN bay takes ("nintendo_64dd" for
 ##               a 64DD disk). Empty when the unit takes no media of its own.
 ##   mount       MOUNT_BELOW — the console stands ON this unit (64DD, Mega-CD)
@@ -111,6 +115,16 @@
 ##               A/V IN takes the Genesis's A/V OUT through Sega's Video Link Cable
 ##               and its A/V OUT goes to the set (ExpansionAv, AvGraph).
 ##               Absent, the unit has no A/V sockets.
+##   dock_av     for a unit whose OWN A/V sockets carry the console docked in it, the
+##               console's own outputs then carrying nothing (ExpansionDockAv): the PC
+##               Engine CD-ROM²'s phono VIDEO and AUDIO L / R, the Super CD-ROM²'s 5-pin
+##               DIN. {socket name: {connector, channel, at, drawn}}: `connector`
+##               "composite_plug" (with `channel` "video", "audio_l" or "audio_r") or
+##               "pce_av_plug"; `at` where the shell draws it, a point in its GLB frame
+##               (an empty named "<socket name>Port" in the shell wins; neither, the
+##               back of the box). The socket name is saved: never renamed. A mod's
+##               shell sets its own, per variant. Absent, the console's own outputs
+##               stay its picture.
 ##   access_led  which of the core's LEDs (libretro's LED interface) is the unit's
 ##               ACCESS lamp, its shell's `AccessLed` mesh: 0 for snes9x's Satellaview,
 ##               1 for genesis_plus_gx's Sega CD (whose LED 0 is the Z80 running,
@@ -161,6 +175,10 @@
 ##               a cartridge goes in and out of the slot behind the lid. The console
 ##               grows the socket (RetroSystem._build_unit_sockets) and the model
 ##               places it (RetroSystemModel.configure_unit_socket). Absent, "".
+##   bus         the console connector the unit takes, for units that share one: a
+##               console with a unit of that bus on it takes no other. The PC Engine's
+##               EXT BUS ("pce_ext_bus"): the CD-ROM²'s Interface Unit and the AV
+##               Booster. Absent, "".
 ##   ethernet_port
 ##               a network adapter's RJ45 socket, on the face left outside the
 ##               console, and the link-bus port its core attaches the cable on:
@@ -211,6 +229,36 @@
 ##               the front (+Z). The hit box then sits on the face the cap is in.
 ##   eject_travel
 ##               how far that cap travels, in metres. Absent, 4 mm.
+##   media_kinds the media kinds (MediaForm.KIND_*) its own bay takes, for a unit
+##               of a system whose games came on several media: the Datasette's
+##               ["tape"], the 1541's ["floppy525"]. Empty takes every kind.
+##   lead_connector
+##               MOUNT_LEAD only: the connector of the plug on the end of its cord,
+##               and of the console socket that takes it (UnitLeadPort, placed by
+##               RetroSystemModel.configure_lead_socket): "cbm_cassette" for the
+##               Datasette's edge plug, "cbm_serial" for the 1541's 6-pin DIN.
+##   lead_length the cord's length, metres. Absent, 1.0.
+##   lead_anchor the shell's empty the cord leaves from, along its local -Z (out of
+##               the case). Absent, "CableAnchor"; without the empty, the middle of
+##               the box's back face.
+##   lead_plug_model, lead_plug_transform
+##               a model the cord's plug wears in place of its stand-in block, and
+##               where it goes in the plug's frame (the plug goes into its socket
+##               along its +Z; its cord leaves along -Z; +Y is the key side).
+##   media_anchor
+##               the shell's empty a seated medium's middle goes to, its basis the
+##               medium's own seated frame (a cassette's side A up and head edge
+##               toward the keys in the Datasette: CassetteAnchor; a disk's label up
+##               and head window in in the 1541: DiskAnchor). Absent, "DiscSeat" for
+##               a lidded tray and the slot's own SocketMarker.
+##   lever_node  the shell's node turned closed while a disk is in its slot, and
+##               open again when it comes out (the 1541's door lever: LeverPivot),
+##               by `lever_closed_deg` about `lever_axis` in its own frame.
+##   led_node    the shell's mesh lit by the core LED `access_led`. Absent,
+##               "AccessLed" (the 1541's is ActivityLED).
+##   swap_live   a medium changed in this unit's bay while the machine runs goes to
+##               the core through its disk control (ReplaceDiskImage), as a disk
+##               swap does, instead of waiting for the next power-on (the 1541).
 ##   default_occupant
 ##               this unit comes pre-installed on a bare console — a Jumper
 ##               Pak, not something a player goes looking for. RetroSystem
@@ -236,6 +284,7 @@ extends RefCounted
 const MOUNT_BELOW := ExpansionDefs.MOUNT_BELOW
 const MOUNT_ABOVE := ExpansionDefs.MOUNT_ABOVE
 const MOUNT_CARTRIDGE := ExpansionDefs.MOUNT_CARTRIDGE
+const MOUNT_LEAD := ExpansionDefs.MOUNT_LEAD
 const SAVE_OWNER_MEDIA := ExpansionDefs.SAVE_OWNER_MEDIA
 const SAVE_OWNER_UNIT := ExpansionDefs.SAVE_OWNER_UNIT
 
@@ -250,6 +299,7 @@ const _UNITS: Array = [
 	preload("res://Scripts/Data/systems/expansions/expansion_pak.gd"),
 	preload("res://Scripts/Data/systems/expansions/jumper_pak.gd"),
 	preload("res://Scripts/Data/systems/expansions/fds.gd"),
+	preload("res://Scripts/Data/systems/expansions/fds_ram_adapter.gd"),
 	preload("res://Scripts/Data/systems/expansions/satellaview.gd"),
 	preload("res://Scripts/Data/systems/expansions/bsx_cart.gd"),
 	preload("res://Scripts/Data/systems/expansions/sufami_turbo.gd"),
@@ -268,6 +318,7 @@ const _UNITS: Array = [
 	preload("res://Scripts/Data/systems/expansions/sega_saturn_ultraman_rom.gd"),
 	preload("res://Scripts/Data/systems/expansions/sega_saturn_vcd_card.gd"),
 	preload("res://Scripts/Data/systems/expansions/pc_engine_cd.gd"),
+	preload("res://Scripts/Data/systems/expansions/pce_av_booster.gd"),
 	preload("res://Scripts/Data/systems/expansions/jaguar_cd.gd"),
 	preload("res://Scripts/Data/systems/expansions/ereader.gd"),
 	preload("res://Scripts/Data/systems/expansions/ereader_plus.gd"),
@@ -275,6 +326,10 @@ const _UNITS: Array = [
 	preload("res://Scripts/Data/systems/expansions/gamecube_broadband_adapter.gd"),
 	preload("res://Scripts/Data/systems/expansions/ps2_network_adapter.gd"),
 	preload("res://Scripts/Data/systems/expansions/game_boy_player.gd"),
+	preload("res://Scripts/Data/systems/expansions/dreamcast_modem.gd"),
+	preload("res://Scripts/Data/systems/expansions/dreamcast_broadband_adapter.gd"),
+	preload("res://Scripts/Data/systems/expansions/c1541.gd"),
+	preload("res://Scripts/Data/systems/expansions/c64_datasette.gd"),
 ]
 
 ## The canonical order of the units, and it is LOAD-BEARING: sorted_ids() hands
@@ -283,13 +338,15 @@ const _UNITS: Array = [
 ## lookup just misses. Assembly walks this list rather than either source, so a
 ## unit file reordered in _UNITS cannot change it.
 const _ORDER: Array = [
-	"nintendo_64dd", "nintendo_64dd_dev", "expansion_pak", "jumper_pak", "fds", "satellaview",
+	"nintendo_64dd", "nintendo_64dd_dev", "expansion_pak", "jumper_pak", "fds", "fds_ram_adapter", "satellaview",
 	"bsx_cart", "sufami_turbo", "super_game_boy", "super_game_boy_2",
 	"sega_cd", "sega_cd_ram_cart", "sega_32x", "sonic_knuckles", "power_base_converter", "fm_sound_unit",
 	"sega_saturn_ram_cart", "sega_saturn_extram_1m", "sega_saturn_extram_4m",
 	"sega_saturn_kof95_rom", "sega_saturn_ultraman_rom", "sega_saturn_vcd_card",
-	"pc_engine_cd", "jaguar_cd", "ereader", "ereader_plus", "ereader_usa",
+	"pc_engine_cd", "pce_av_booster", "jaguar_cd", "ereader", "ereader_plus", "ereader_usa",
 	"gamecube_broadband_adapter", "ps2_network_adapter", "game_boy_player",
+	"dreamcast_modem", "dreamcast_broadband_adapter",
+	"c1541", "c64_datasette",
 ]
 
 
@@ -383,6 +440,7 @@ static func _static_init() -> void:
 const FIELDS := {
 	"label": null,
 	"host": "",
+	"hosts": [],
 	"media": "",
 	"passes": [],
 	"mount": MOUNT_BELOW,
@@ -426,8 +484,10 @@ const FIELDS := {
 	"av_socket": "",
 	"av_in": null,
 	"av_out": null,
+	"dock_av": {},
 	"cap_color": Color(0, 0, 0, 0),
 	"socket": "",
+	"bus": "",
 	"cover_socket": "",
 	"ethernet_port": -1,
 	"jack": null,
@@ -438,6 +498,18 @@ const FIELDS := {
 	"slot_pull_out": false,
 	"eject_axis": null,
 	"eject_travel": NAN,
+	"media_kinds": [],
+	"lead_connector": "",
+	"lead_length": 1.0,
+	"lead_anchor": "CableAnchor",
+	"lead_plug_model": "",
+	"lead_plug_transform": Transform3D.IDENTITY,
+	"media_anchor": "",
+	"lever_node": "",
+	"lever_axis": Vector3(0, 0, 1),
+	"lever_closed_deg": 0.0,
+	"led_node": "AccessLed",
+	"swap_live": false,
 }
 
 
@@ -512,6 +584,9 @@ const _SHELL_FIELDS := {
 	# Where the shell draws its A/V IN and A/V OUT (ExpansionAv), on a unit whose
 	# row has them.
 	"av_in": TYPE_VECTOR3, "av_out": TYPE_VECTOR3,
+	# The unit's own A/V sockets for the console docked in it (ExpansionDockAv), on a
+	# unit that has them: each market's molding has its own.
+	"dock_av": TYPE_DICTIONARY,
 	# Where the shell's link socket and plug are -- on a unit whose row has them;
 	# a shell does not give a unit a socket its hardware never had.
 	"link_socket": TYPE_TRANSFORM3D, "link_plug": TYPE_VECTOR3,
@@ -525,6 +600,13 @@ const _SHELL_FIELDS := {
 	# is not where the stand-in's is (the Sega CD Model 2's, pressed down on the swept
 	# corner, where the stand-in's plate presses into its sloped nose).
 	"eject_axis": TYPE_VECTOR3, "eject_travel": TYPE_FLOAT,
+	# A unit on a lead (MOUNT_LEAD): which empty its cord leaves from, and the model its
+	# plug wears and where; the empties a seated medium goes to and the lever a disk
+	# closes, and the mesh its access LED lights (see the row docs).
+	"lead_anchor": TYPE_STRING, "lead_length": TYPE_FLOAT,
+	"lead_plug_model": TYPE_STRING, "lead_plug_transform": TYPE_TRANSFORM3D,
+	"media_anchor": TYPE_STRING, "lever_node": TYPE_STRING, "lever_axis": TYPE_VECTOR3,
+	"lever_closed_deg": TYPE_FLOAT, "led_node": TYPE_STRING,
 }
 
 ## unit id -> {owner, fields, variants: {variant id -> fields}}.
@@ -544,6 +626,33 @@ static func shell_key(id: String, variant: String) -> String:
 			or not (_mod_shells[id]["variants"] as Dictionary).has(variant):
 		return id
 	return id + VARIANT_MARK + variant
+
+
+## A market -> the variant id a mod's shell gives that market (xenu.sgb names its
+## Super Famicom-style moldings by the code on their labels: "jpn", "ukv", ...).
+const MARKET_VARIANTS := {"jp": "jpn", "us": "usa", "eu": "eur", "au": "aus"}
+
+
+## The variant of a unit's shell for the market of the ROM that IS the unit (a
+## Super Game Boy dump, adapter_for_rom), or "" for the shell as it comes: a Japanese
+## dump is the Japanese unit. The market is read as the host's cartridges read it
+## (SnesCartShell: the scraped region, the file name's tag, the header), and a PAL
+## dump takes the molding of its own rear sticker where the shell has one. Only a
+## host whose cartridges know their market (the Super NES) has one to give.
+static func variant_for_rom(id: String, rom_path: String) -> String:
+	if rom_path.is_empty() or not _mod_shells.has(id):
+		return ""
+	var variants: Dictionary = _mod_shells[id]["variants"]
+	if variants.is_empty():
+		return ""
+	var host := host_of(id)
+	if host != SnesCartShell.SYSTEMID:
+		return ""
+	var market := SnesCartShell.rom_market(host, rom_path)
+	for candidate: String in [SnesCartShell.rear_sticker(host, rom_path), str(MARKET_VARIANTS.get(market, ""))]:
+		if not candidate.is_empty() and variants.has(candidate):
+			return candidate
+	return ""
 
 
 ## How far a unit's shell sits from the middle of its own bounds, in the unit's
@@ -571,6 +680,14 @@ static func av_socket_of(id: String) -> String:
 ## frame), or null.
 static func av_jack_of(id: String, which: String) -> Variant:
 	return _field(id, which)
+
+
+## The unit's own A/V sockets for the console docked in it (the row docs' `dock_av`),
+## {socket name: spec}, or {} for a unit whose console keeps its own outputs. `id` may
+## be a shell_key, for a variant whose molding has sockets of its own.
+static func dock_av_of(id: String) -> Dictionary:
+	var jacks: Variant = _field(id, "dock_av")
+	return (jacks as Dictionary).duplicate(true) if jacks is Dictionary else {}
 
 
 ## The socket that carries the console's link port up through the unit (the row
@@ -643,15 +760,23 @@ static func _check_shell_fields(fields: Dictionary, checked: Dictionary) -> Stri
 		if not _SHELL_FIELDS.has(key):
 			return "'%s' is not something a shell can set (%s)" % [key, ", ".join(_SHELL_FIELDS.keys())]
 		var value: Variant = fields[key]
-		if (key == "seat_yaw" or key == "seat_y") and value is int:
+		if (key == "seat_yaw" or key == "seat_y" or key == "lead_length" or key == "lever_closed_deg") and value is int:
 			value = float(value)
 		if typeof(value) != _SHELL_FIELDS[key]:
 			return "%s is the wrong type" % key
+		if key == "dock_av":
+			var why := ExpansionDockAv.problem(value)
+			if not why.is_empty():
+				return why
+			value = (value as Dictionary).duplicate(true)
 		checked[key] = value
 	if checked.has("shell"):
 		var shell := str(checked["shell"])
 		if shell.is_empty() or not ResourceLoader.exists(shell):
 			return "shell does not exist: %s" % shell
+	var plug_model := str(checked.get("lead_plug_model", ""))
+	if not plug_model.is_empty() and not ResourceLoader.exists(plug_model):
+		return "lead_plug_model does not exist: %s" % plug_model
 	if checked.has("size"):
 		var size: Vector3 = checked["size"]
 		if size.x <= 0.0 or size.y <= 0.0 or size.z <= 0.0:
@@ -688,6 +813,11 @@ static func display_label_of(id: String) -> String:
 
 static func host_of(id: String) -> String:
 	return str(_field(id, "host"))
+
+
+## Does `systemid` stand on (or take) unit `id`: its `host`, or one of its `hosts`.
+static func takes_host(id: String, systemid: String) -> bool:
+	return host_of(id) == systemid or (_field(id, "hosts") as Array).has(systemid)
 
 
 static func media_of(id: String) -> String:
@@ -1268,9 +1398,12 @@ static func cap_color_of(id: String) -> Color:
 ## with two rows both marked default_occupant would be a data error, not a
 ## real machine — so the first match wins rather than asserting, the same
 ## tolerance every other lookup here extends to a malformed row.
-static func default_occupant_for(host: String) -> String:
+##
+## `socket` picks the socket it comes in: "" the shared one (the N64's Jumper
+## Pak), or a unit socket's id (the Dreamcast's Modem Adapter, "dreamcast_bay").
+static func default_occupant_for(host: String, socket := "") -> String:
 	for id: String in ids_for_host(host):
-		if bool((ROWS[id] as Dictionary).get("default_occupant", false)):
+		if bool((ROWS[id] as Dictionary).get("default_occupant", false)) and socket_of(id) == socket:
 			return id
 	return ""
 
@@ -1289,6 +1422,11 @@ static func host_takes_top_unit(host: String) -> bool:
 		if mount_of(id) == MOUNT_ABOVE and socket_of(id).is_empty():
 			return true
 	return false
+
+
+## The console connector a unit takes, when units share one (the row docs' `bus`), or "".
+static func bus_of(id: String) -> String:
+	return str(_field(id, "bus"))
 
 
 ## Which console socket a MOUNT_ABOVE unit goes into: "" for the ExpansionSocket
@@ -1349,6 +1487,32 @@ static func unit_sockets_for_host(host: String) -> Array[String]:
 		if mount_of(id) == MOUNT_ABOVE and not socket.is_empty() and not out.has(socket):
 			out.append(socket)
 	return out
+
+
+## The media kinds a unit's bay takes (the row's `media_kinds`); empty takes all.
+static func media_kinds_of(id: String) -> Array:
+	return _field(id, "media_kinds")
+
+
+## The connector of a MOUNT_LEAD unit's plug (the row's `lead_connector`), or "".
+static func lead_connector_of(id: String) -> String:
+	return str(_field(id, "lead_connector")) if mount_of(id) == MOUNT_LEAD else ""
+
+
+## The connectors of the lead sockets this console grows, one per connector, in
+## ROWS order.
+static func lead_connectors_for_host(host: String) -> Array[String]:
+	var out: Array[String] = []
+	for id: String in ids_for_host(host):
+		var c := lead_connector_of(id)
+		if not c.is_empty() and not out.has(c):
+			out.append(c)
+	return out
+
+
+## A row field read through the unit's shell (the shell's own lead and anchor names).
+static func field_of(id: String, key: String) -> Variant:
+	return _field(id, key)
 
 
 ## True when the console itself stands on something — the reason it grows a foot

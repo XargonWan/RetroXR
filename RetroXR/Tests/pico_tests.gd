@@ -1,0 +1,439 @@
+## Sega Pico primitive self-tests: what the model tells Genesis Plus GX, against a stub core.
+##
+##     "$godot" --headless --path RetroXR res://Tests/pico_tests.tscn
+##
+## scene/  the registry's sega_pico row is the primitive, and it builds its controls;
+## pad/    a touch on the pad is the pointer at that point and the pen pressing (mouse left);
+## keys/   the four keys are the joypad's directions, the red button the mouse's right;
+## page/   turning pages sends one wheel notch a page (down on, up back), within the book;
+## pen/    the pen is captive gear on a cord into PenCordAnchor, lying in its channel, poking from its tip;
+## fit/    the lid's and the channel's collision, the cartridge going in down the lid's face.
+## system/ a RetroSystem spawned as sega_pico wears it: the pen built and wired, the slot at the lid's seat.
+## art/    page pictures found by the ROM's name, or by its header title with alias.txt and the prefix rule;
+## book/   a box cartridge seated gets card pages that turn by hand, top of either stack only; the page is the
+##         number turned; PicoDrive's spreads beside the ROM are printed on the pages' faces.
+##
+## Exits 0 when everything passes, 1 otherwise. Its page pictures go in user://pico_tests and are removed.
+extends "res://Tests/test_suite.gd"
+
+const SCENE := "res://Scenes/Objects/system_models/sega_pico_primitive.tscn"
+
+
+class LibStub extends RefCounted:
+	var pad: Array = []
+	var mouse: Array = []
+
+	func SetJoypadState(_port: int, mask: int, _a: int, _b: int, _c: int, _d: int) -> void:
+		pad.append(mask)
+
+	func SetMouseState(_port: int, _dx: int, _dy: int, buttons: int) -> void:
+		mouse.append(buttons)
+
+
+class HostStub extends Node3D:
+	var is_powered_on := true
+	var lib := LibStub.new()
+	var touches: Array = []
+
+	func get_libretro_node() -> Object:
+		return lib
+
+	func feed_touch_point(port: int, index: int, uv: Vector2, pressed: bool) -> void:
+		touches.append([port, index, uv, pressed])
+
+
+var _host: HostStub = null
+var _model: RetroSystemModelPico = null
+
+
+func _ready() -> void:
+	suite_tag = "pico"
+	await _scene()
+	await _pad()
+	await _keys()
+	await _pages()
+	await _pen()
+	await _fit()
+	await _system()
+	_art_lookup()
+	_finish()
+
+
+func _frames(n := 2) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+
+func _scene() -> void:
+	var row := SystemModelRegistry.resolve("", "sega_pico")
+	_ok(str(row.get("scene", "")) == SCENE, "scene/the platform's model is the primitive", str(row))
+	_host = HostStub.new()
+	add_child(_host)
+	_model = (load(SCENE) as PackedScene).instantiate() as RetroSystemModelPico
+	_ok(_model != null, "scene/the scene's root is the Pico model")
+	if _model == null:
+		return
+	_host.add_child(_model)
+	await _frames()
+	for node_name in ["PadTouch", "RedButton", "LidTurn/Lid/CartSeat", "LidTurn/Lid/LidGrab", "PenCordAnchor", "AvSeat"]:
+		_ok(_model.get_node_or_null(node_name) != null, "scene/it has %s" % node_name)
+	_ok(_model.get_controller_port_count() == 0, "scene/no controller ports: the pen is wired")
+
+
+func _pad() -> void:
+	var lib := _host.lib
+	lib.mouse.clear()
+	var pad := _model.get_node("PadTouch") as HandheldTouchPad
+	pad.send_local(0, Vector2(-RetroSystemModelPico.PAD_SIZE.x * 0.5, 0.0), true)
+	await _frames()
+	var t: Array = _host.touches.back()
+	_ok(t[0] == 0 and t[1] == 0 and (t[2] as Vector2).is_equal_approx(Vector2(0.0, 0.5)) and t[3],
+			"pad/a touch at the pad's left edge is the pointer at x 0, pressed", str(t))
+	_ok(not lib.mouse.is_empty() and (lib.mouse.back() & RetroSystemModelPico.MOUSE_LEFT) != 0,
+			"pad/and the pen is pressing (mouse left)", str(lib.mouse))
+	pad.send_local(0, Vector2.ZERO, false)
+	await _frames()
+	_ok((lib.mouse.back() & RetroSystemModelPico.MOUSE_LEFT) == 0, "pad/let go, the pen lifts", str(lib.mouse))
+
+
+func _keys() -> void:
+	var lib := _host.lib
+	var up := _model.get_node("Key%d" % ControllerBindings.JOYPAD_UP) as VRButton
+	up.set("_pointer_pressed", true)
+	await _frames()
+	_ok(not lib.pad.is_empty() and lib.pad.back() == 1 << ControllerBindings.JOYPAD_UP, "keys/the white key is up", str(lib.pad))
+	up.set("_pointer_pressed", false)
+	await _frames()
+	_ok(lib.pad.back() == 0, "keys/let go, nothing", str(lib.pad))
+	var red := _model.get_node("RedButton") as VRButton
+	red.set("_pointer_pressed", true)
+	await _frames()
+	_ok((lib.mouse.back() & RetroSystemModelPico.MOUSE_RIGHT) != 0, "keys/the red button is the mouse's right", str(lib.mouse))
+	red.set("_pointer_pressed", false)
+	await _frames()
+	_ok((lib.mouse.back() & RetroSystemModelPico.MOUSE_RIGHT) == 0, "keys/let go", str(lib.mouse))
+
+
+func _notches(calls: Array, bit: int) -> int:
+	var n := 0
+	for b: int in calls:
+		if b & bit:
+			n += 1
+	return n
+
+
+func _pages() -> void:
+	var lib := _host.lib
+	lib.mouse.clear()
+	_model.turn_pages(1)
+	_model.turn_pages(1)
+	await _frames(5)
+	_ok(_notches(lib.mouse, RetroSystemModelPico.MOUSE_WHEEL_DOWN) == 2, "page/two pages on, two notches down", str(lib.mouse))
+	_ok(_notches(lib.mouse, RetroSystemModelPico.MOUSE_WHEEL_UP) == 0, "page/and none up")
+	lib.mouse.clear()
+	_model.turn_pages(-1)
+	await _frames(3)
+	_ok(_notches(lib.mouse, RetroSystemModelPico.MOUSE_WHEEL_UP) == 1, "page/one back, one notch up", str(lib.mouse))
+	lib.mouse.clear()
+	_model.set_page(99)
+	await _frames(10)
+	_ok(_model.get_page() == RetroSystemModelPico.PAGE_COUNT - 1, "page/the book ends at its last page")
+	_ok(_notches(lib.mouse, RetroSystemModelPico.MOUSE_WHEEL_DOWN) == RetroSystemModelPico.PAGE_COUNT - 2,
+			"page/and the core is stepped there", str(lib.mouse))
+	_model.on_power_on()
+	_ok(_model.get_page() == 0, "page/power on is the cover")
+
+
+func _pen() -> void:
+	var rows := _model.captive_gear()
+	_ok(rows.size() == 1, "pen/one piece of gear")
+	if rows.is_empty():
+		return
+	var row: Dictionary = rows[0]
+	_ok(row["entry"] is Area3D and (row["entry"] as Node).get_parent() == _model.get_node("PenCordAnchor"),
+			"pen/its cord goes into PenCordAnchor, on its own collision object (so the cord meets the console)")
+	var rack := ArcadeGearRack.new(_host)
+	rack.spawn(rows, _model)
+	await _frames(3)
+	var items := rack.items()
+	_ok(items.size() == 1 and items[0] is PicoPen, "pen/the rack builds a PicoPen")
+	if items.size() == 1:
+		var pen := items[0] as PicoPen
+		_ok(pen.captive and not pen.is_in_group("spawned"), "pen/captive, saved by nobody")
+		_ok(is_instance_valid(pen.captive_well) and pen.captive_well.picked_up_object == pen, "pen/it lies in its channel")
+		var tip := _model.to_local(pen.poke_tool_tip())
+		_ok(tip.z < -0.05 and absf(tip.x - 0.158) < 0.002, "pen/its tip is under the hood, toward the lid", str(tip))
+		_ok(pen.cord() != null, "pen/it has its cord")
+	rack.free_all()
+	await _frames()
+
+
+func _fit() -> void:
+	var body := StaticBody3D.new()
+	body.name = "CollisionHost"
+	add_child(body)
+	var col := CollisionShape3D.new()
+	col.name = "CollisionShape3D"
+	col.shape = BoxShape3D.new()
+	body.add_child(col)
+	_model.configure_collision(body)
+	_ok(body.has_node("LidCollisionShape3D") and body.has_node("ChannelCollisionShape3D"), "fit/lid and channel boxes")
+	var lid := body.get_node("LidCollisionShape3D") as CollisionShape3D
+	_ok(lid.position.z < -0.15 and lid.position.y > 0.1, "fit/the lid box stands behind the hinge", str(lid.position))
+	var dir := _model.get_cartridge_insert_direction()
+	_ok(dir.y < -0.8 and dir.z > 0.4, "fit/a cartridge goes in down the lid's face", str(dir))
+	body.queue_free()
+	_host.queue_free()
+	await _frames()
+
+
+func _system() -> void:
+	var sys: RetroSystem = (load("res://Scenes/Objects/system.tscn") as PackedScene).instantiate()
+	sys.systemid = "sega_pico"
+	add_child(sys)
+	sys.freeze = true
+	for i in 60:
+		await get_tree().physics_frame
+	var model := sys.get("_model") as Node
+	_ok(model is RetroSystemModelPico, "system/a sega_pico system wears the Pico", str(model))
+	if not (model is RetroSystemModelPico):
+		sys.queue_free()
+		return
+	var rack := sys.get("_gear_rack") as ArcadeGearRack
+	var pens: Array = rack.items() if rack != null else []
+	_ok(pens.size() == 1 and pens[0] is PicoPen, "system/its pen is built", str(pens))
+	if pens.size() == 1:
+		var pen := pens[0] as PicoPen
+		_ok(pen.cord() != null and pen.cord().end_node == model.get_node("PenCordAnchor/CordEntry"), "system/on its cord into the console")
+		await _hang(pen, model)
+	var slot := sys.get("_cartridge_slot") as Node3D
+	var seat := (model as RetroSystemModelPico).lid_part("CartSeat")
+	_ok(slot != null and slot.global_position.distance_to(seat.global_position) < 0.001, "system/the slot is at the lid's seat")
+	var ports := sys.find_children("*", "MultiAvPort", true, false)
+	_ok(ports.size() == 1 and (ports[0] as Node3D).global_position.distance_to(
+			(model.get_node("AvSeat") as Node3D).global_position) < 0.001, "system/A/V OUT on the right side", str(ports))
+	var shown: Array[String] = []
+	for z in sys.find_children("ControllerPort*", "Node3D", true, false):
+		if (z as Node3D).is_visible_in_tree():
+			shown.append(str(z.name))
+	_ok(shown.is_empty(), "system/no controller port shown", str(shown))
+	await _book(sys, model as RetroSystemModelPico)
+	await _tabs(sys)
+	sys.queue_free()
+	for i in 3:
+		await get_tree().process_frame
+
+
+func _book(sys: RetroSystem, model: RetroSystemModelPico) -> void:
+	var dir := "user://pico_tests"
+	DirAccess.make_dir_recursive_absolute(dir)
+	var rom := ProjectSettings.globalize_path(dir.path_join("Book.md"))
+	for n in 7:
+		var img := Image.create(480 if n > 0 else 240, 240, false, Image.FORMAT_RGB8)
+		img.fill(Color(0.1 * n, 0.5, 0.9))
+		if n > 0:
+			img.fill_rect(Rect2i(240, 0, 240, 240), Color(0.9, 0.1 * n, 0.2))
+		img.save_png(ProjectSettings.globalize_path(dir.path_join("Book_%d.png" % n)))
+	var cart := (load("res://Scenes/Objects/media/cartridge.tscn") as PackedScene).instantiate() as RetroCartridge
+	cart.systemid = "sega_pico"
+	cart.rom_path = rom
+	add_child(cart)
+	for i in 10:
+		await get_tree().physics_frame
+	sys.restore_cartridge(cart)
+	for i in 30:
+		await get_tree().physics_frame
+	var pages: Array = cart.get_meta("pico_pages", [])
+	_ok(pages.size() == RetroSystemModelPico.TURNING, "book/a box cartridge gets six turning pages", str(pages.size()))
+	var faces := 0
+	for k in range(1, 7).map(func(n): return "PageFront%d" % n) + range(6).map(func(n): return "PageBack%d" % n):
+		if cart.find_child(k, true, false) != null:
+			faces += 1
+	_ok(faces == 12, "book/with twelve printed faces", str(faces))
+	if pages.size() == RetroSystemModelPico.TURNING:
+		var p0 := pages[0] as PicoPageHinge
+		var p1 := pages[1] as PicoPageHinge
+		_ok(p0._can_engage() and not p1._can_engage(), "book/only the cover turns first")
+		var cover := cart.find_child("Page0", true, false) as Node3D
+		var was := cover.global_position
+		p0._apply(179.0, true)
+		p1._apply(178.0, true)
+		await _frames(3)
+		_ok(model.get_page() == 2, "book/two turned read as page 2", str(model.get_page()))
+		_ok(not p0._can_engage() and p1._can_engage() and (pages[2] as PicoPageHinge)._can_engage(),
+				"book/then only the tops of the two stacks move")
+		var moved := cart.to_local(cover.global_position) - cart.to_local(was)
+		_ok(moved.x < -0.12, "book/the cover went over to the left", str(moved))
+		var second := cart.find_child("Page1", true, false) as Node3D
+		var above := cart.to_local(second.global_position).z - cart.to_local(cover.global_position).z
+		_ok(above > 0.0005, "book/the page turned last lies on the cover, not under it", str(above))
+		p1._apply(120.0, true)
+		for i in 60:
+			await get_tree().process_frame
+		_ok(p1.get_rotation_deg() > 170.0, "book/a page let go past upright falls over", str(p1.get_rotation_deg()))
+	for i in 30:
+		await get_tree().process_frame
+	var front := cart.find_child("PageFront1", true, false) as MeshInstance3D
+	var mat := front.get_surface_override_material(0) as BaseMaterial3D if front != null else null
+	_ok(mat != null and mat.albedo_texture != null, "book/a spread's right half is on the next page's front")
+	if mat != null and mat.albedo_texture != null:
+		var c := mat.albedo_texture.get_image().get_pixel(10, 10)
+		_ok(c.r > 0.8 and c.b < 0.4, "book/its own half, not the other", str(c))
+	var back := cart.find_child("PageBack0", true, false) as MeshInstance3D
+	var bmat := back.get_surface_override_material(0) as BaseMaterial3D if back != null else null
+	_ok(bmat != null and bmat.albedo_texture != null and bmat.albedo_texture.get_image().get_pixel(10, 10).b > 0.8,
+			"book/and its left half on the turned page's back")
+	await _lid(sys, model, cart)
+	sys.eject_cartridge() if sys.has_method("eject_cartridge") else null
+	cart.queue_free()
+	for f in DirAccess.get_files_at(dir):
+		DirAccess.remove_absolute(dir.path_join(f))
+	DirAccess.remove_absolute(dir)
+
+
+func _fake_rom(path: String, title: String) -> void:
+	var data := PackedByteArray()
+	data.resize(0x200)
+	data.fill(0x20)
+	var t := title.to_ascii_buffer()
+	for i in t.size():
+		data[0x150 + i] = t[i]
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer(data)
+	f.close()
+
+
+func _art_lookup() -> void:
+	var dir := ProjectSettings.globalize_path("user://pico_art_tests")
+	var art := dir.path_join("Storyware")
+	DirAccess.make_dir_recursive_absolute(art)
+	var img := Image.create(4, 4, false, Image.FORMAT_RGB8)
+	for f in ["sonic the hedgehog's_0.png", "sonic the hedgehog's_1.png", "sonic_1.png", "Crayola Create A World_2.PNG"]:
+		img.save_png(art.path_join(f))
+	var alias := FileAccess.open(art.path_join("alias.txt"), FileAccess.WRITE)
+	alias.store_string("# comment\nCrayola: Create A World = Crayola Create A World\n")
+	alias.close()
+	_fake_rom(dir.path_join("Sonic Gameworld (USA).md"), "SONIC THE HEDGEHOG'S  GAMEWORLD")
+	_fake_rom(dir.path_join("Crayola (USA).md"), "Crayola: Create A World")
+	_fake_rom(dir.path_join("Other (USA).md"), "NOTHING LIKE IT")
+	img.save_png(dir.path_join("Other (USA)_3.png"))
+	var sonic := RetroSystemModelPico.page_art_files(dir.path_join("Sonic Gameworld (USA).md"))
+	_ok(sonic.size() == 2 and str(sonic.get(1, "")).ends_with("sonic the hedgehog's_1.png"),
+			"art/the header's title finds the longest picture name it begins with", str(sonic))
+	var crayola := RetroSystemModelPico.page_art_files(dir.path_join("Crayola (USA).md"))
+	_ok(crayola.size() == 1 and crayola.has(2), "art/alias.txt renames a title", str(crayola))
+	var other := RetroSystemModelPico.page_art_files(dir.path_join("Other (USA).md"))
+	_ok(other.size() == 1 and other.has(3), "art/pictures named for the ROM file come first", str(other))
+	for d in [art, dir]:
+		for f in DirAccess.get_files_at(d):
+			DirAccess.remove_absolute(d.path_join(f))
+		DirAccess.remove_absolute(d)
+
+
+## A book whose pages lie inside its body (sega/pico/cart: the hinges 7.5 to 12.5 under the rims' face), as the
+## desktop aims at it: the top page's tab takes the reticle, not the cartridge around it, and a tab that cannot
+## turn yet leaves the cartridge to it.
+func _tabs(sys: RetroSystem) -> void:
+	var cart := (load("res://Scenes/Objects/media/cartridge.tscn") as PackedScene).instantiate() as RetroCartridge
+	cart.systemid = "sega_pico"
+	add_child(cart)
+	for i in 10:
+		await get_tree().physics_frame
+	var box := ((cart.get_node("CollisionShape3D") as CollisionShape3D).shape as BoxShape3D).size
+	for j in RetroSystemModelPico.TURNING:
+		var hinge := Node3D.new()
+		hinge.name = "PageHinge%d" % j
+		cart.add_child(hinge)
+		hinge.position = Vector3(box.x / 2.0 - RetroSystemModelPico.TAB_X - 0.02, box.y / 2.0 - 0.084,
+				box.z / 2.0 - 0.0075 - 0.001 * j)
+	sys.restore_cartridge(cart)
+	for i in 30:
+		await get_tree().physics_frame
+	var pages: Array = cart.get_meta("pico_pages", [])
+	_ok(pages.size() == RetroSystemModelPico.TURNING, "tabs/a model's six hinges are rigged", str(pages.size()))
+	if pages.size() != RetroSystemModelPico.TURNING:
+		cart.queue_free()
+		return
+	var grabber := Node3D.new()
+	add_child(grabber)
+	var space := cart.get_world_3d().direct_space_state
+	var out := cart.global_basis.z.normalized()
+	var tilt := cart.global_basis.y.normalized() * 0.6
+	var aim := func(page: PicoPageHinge, slant: Vector3) -> Object:
+		var at := page.global_position
+		var d := (out + slant).normalized()
+		var t := InteractionResolver.resolve_desktop(space, at + d * 0.6, at - d * 0.05, grabber)
+		return t.action_node if t != null else null
+	for j in RetroSystemModelPico.TURNING:
+		var page := pages[j] as PicoPageHinge
+		var got: Object = aim.call(page, Vector3.ZERO)
+		if j == 0:
+			_ok(got == page, "tabs/the cover's tab takes the reticle", str(got))
+			_ok(aim.call(page, tilt) == page, "tabs/from above too", str(aim.call(page, tilt)))
+		else:
+			_ok(got != page, "tabs/page %d's tab, under the cover, does not" % j, str(got))
+	for j in 5:
+		(pages[j] as PicoPageHinge)._apply(179.0 - j, true)
+	await _frames(3)
+	var last := pages[5] as PicoPageHinge
+	_ok(aim.call(last, Vector3.ZERO) == last, "tabs/the last page's tab, the deepest, takes it once it is on top",
+			str(aim.call(last, Vector3.ZERO)))
+	_ok(aim.call(last, tilt) == last, "tabs/from above too", str(aim.call(last, tilt)))
+	if sys.has_method("eject_cartridge"):
+		sys.eject_cartridge()
+	cart.queue_free()
+	grabber.queue_free()
+	for i in 3:
+		await get_tree().process_frame
+
+
+## Let go of past its cord's reach, the pen hangs from its tail (CableHaul pulls where the cord is tied on), then goes back.
+func _hang(pen: PicoPen, model: Node) -> void:
+	if is_instance_valid(pen.captive_well) and pen.captive_well.picked_up_object == pen:
+		pen.captive_well.drop_object()
+	await get_tree().physics_frame
+	var entry := model.get_node("PenCordAnchor/CordEntry") as Node3D
+	pen.global_transform = Transform3D(Basis(Vector3.UP, PI / 2.0), entry.global_position + Vector3(0.3, -0.9, 0.0))
+	pen.linear_velocity = Vector3.ZERO
+	pen.angular_velocity = Vector3.ZERO
+	for i in 180:
+		await get_tree().physics_frame
+	var tail := pen.cord_boss()
+	var tip := pen.poke_tool_tip()
+	var inv := PhysicsServer3D.body_get_direct_state(pen.get_rid()).inverse_inertia
+	print("[pico] hung pen: tail %s tip %s, from entry %.3f m (cord %.2f), inverse inertia %s" % [tail, tip,
+			tail.distance_to(entry.global_position), pen.reach(), inv])
+	_ok(tail.y - tip.y > 0.05, "system/a pen let go of past its cord hangs from its tail, tip down", "%.3f" % (tail.y - tip.y))
+	_ok(tail.distance_to(entry.global_position) < pen.reach() * 1.3, "system/and the cord holds it", "%.3f" % tail.distance_to(entry.global_position))
+
+
+## The lid folds down over the base with the book in it, and what is on it goes with it; let go short of halfway, it falls open.
+func _lid(sys: RetroSystem, model: RetroSystemModelPico, cart: Node3D) -> void:
+	var hinge := model.lid_hinge()
+	_ok(hinge != null and hinge.get_parent() == model.lid_node(), "lid/it has a hinge, taken by its top edge")
+	if hinge == null:
+		return
+	var slot := sys.get("_cartridge_slot") as Node3D
+	var seat := model.lid_part("CartSeat")
+	var box := sys.get_node_or_null("LidCollisionShape3D") as Node3D
+	var box_was := sys.to_local(box.global_position) if box != null else Vector3.ZERO
+	var cart_was := model.to_local(cart.global_position)
+	hinge._apply(RetroSystemModelPico.LID_CLOSED_DEG, true)
+	for i in 10:
+		await get_tree().physics_frame
+	_ok(model.lid_closed(), "lid/shut at %d degrees" % int(RetroSystemModelPico.LID_CLOSED_DEG))
+	var face_n := model.global_basis.inverse() * model.lid_node().global_basis.z
+	_ok(face_n.y < -0.99, "lid/its face turned down onto the base", str(face_n))
+	# The lid frame's front at the box's face: on the deck, 28 mm up.
+	var face := model.to_local(model.lid_node().global_transform * Vector3(0.0, 0.13, RetroSystemModelPico._LID_POS.z + RetroSystemModelPico._LID_BOX.z / 2.0))
+	_ok(absf(face.y - 0.028) < 0.002 and face.z > -0.15 + 0.12, "lid/its face lies on the deck, out over the base", str(face))
+	_ok(slot.global_position.distance_to(seat.global_position) < 0.001, "lid/the cartridge's slot goes with it")
+	var cart_now := model.to_local(cart.global_position)
+	_ok(cart_now.distance_to(cart_was) > 0.1 and cart_now.y < 0.08, "lid/and the book in it", "%s -> %s" % [cart_was, cart_now])
+	_ok(box != null and sys.to_local(box.global_position).distance_to(box_was) > 0.1, "lid/and its collision")
+	hinge._apply(40.0, true)
+	for i in 60:
+		await get_tree().process_frame
+	_ok(hinge.get_rotation_deg() < 0.5, "lid/let go short of halfway, it falls open onto its foot", "%.1f" % hinge.get_rotation_deg())
+	_ok(slot.global_position.distance_to(seat.global_position) < 0.001 and model.to_local(cart.global_position).distance_to(cart_was) < 0.002,
+			"lid/open again, the book is back where it was")

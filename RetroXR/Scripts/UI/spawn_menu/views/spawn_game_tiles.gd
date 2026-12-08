@@ -55,8 +55,6 @@ var _popout: DropdownPanel = null
 ## The game the menu is open for (its _facts), and the tile it opened from.
 var _menu_facts: Dictionary = {}
 var _menu_anchor: Control = null
-## rom path -> whether its case has art to wear.
-var _case_art: Dictionary = {}
 ## The games themselves standing in front of their tiles (MenuTileStage): made
 ## for the list it stands on, where the menu is on a 3D panel.
 var _stage: MenuTileStage = null
@@ -80,6 +78,10 @@ func attach(list: VirtualRowList) -> void:
 	_stage = null
 	list.gap = Vector2(GAP, GAP)
 	list.row_height = PICTURE_HEIGHT + NAME_HEIGHT + GAP
+	# One line kept ready above and below, not the list's three: a line here is `columns`
+	# tiles, and three each way was 30 tiles built, put in the tree and bound for the 15 on
+	# screen (a tile is 18 nodes; 50 of them were most of the freeze as a big page opened).
+	list.overscan = 1
 	list.set_row_builder(_build_tile)
 	list.set_row_binder(_bind_tile)
 	list.resized.connect(_fit_columns)
@@ -128,6 +130,10 @@ func _place(control: Control, preset: Control.LayoutPreset, inset: int) -> void:
 	control.offset_right = -inset if right else inset
 	control.offset_top = -inset if bottom else inset
 	control.offset_bottom = -inset if bottom else inset
+
+
+## How wide the ring of a download's progress is on its tile, in logical px.
+const DOWNLOAD_RING := 84.0
 
 
 ## One blank tile. Called a few dozen times in all, not once a game.
@@ -205,6 +211,21 @@ func _build_tile() -> Control:
 	state.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	state.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	picture.add_child(state)
+
+	# How far its download has got, round the figure in the middle of the tile.
+	var ring := ProgressRing.new()
+	ring.name = "Ring"
+	ring.anchor_left = 0.5
+	ring.anchor_right = 0.5
+	ring.anchor_top = 0.5
+	ring.anchor_bottom = 0.5
+	ring.offset_left = -DOWNLOAD_RING * 0.5
+	ring.offset_right = DOWNLOAD_RING * 0.5
+	ring.offset_top = -DOWNLOAD_RING * 0.5
+	ring.offset_bottom = DOWNLOAD_RING * 0.5
+	ring.grow = 0.0
+	ring.thickness = 6.0
+	picture.add_child(ring)
 
 	# The three buttons are one column down the right edge, so whatever stands
 	# for the game (its picture, or the thing itself) has the rest to itself.
@@ -298,6 +319,9 @@ func _build_tile() -> Control:
 	wheel.offset_right = -26
 	wheel.visible = false
 	name_btn.add_child(wheel)
+	# A name too long for its tile slides past while the tile is pointed at (its picture or
+	# its name), where it otherwise ends in "...".
+	HoverMarquee.attach(name_btn, [tile.get_node_or_null("Picture")])
 	return tile
 
 
@@ -331,6 +355,8 @@ func _facts(index: int) -> Dictionary:
 		"variants": int(model.get("variants", 0)),
 		"downloading": current_dl != 0 and (current_dl == rom_id or current_dl == disc_id),
 		"dl_id": current_dl,
+		# Asked for, and waiting behind another download.
+		"waiting": _view._romm_sync.is_waiting(rom_id) or _view._romm_sync.is_waiting(disc_id),
 		"reachable": _view.romm_client.is_reachable(),
 		# A disc game on this device: the case it was sold in (RetroGameCase).
 		"has_case": not local_path.is_empty() and MediaDimensions.is_disc_system(systemid)
@@ -359,6 +385,13 @@ func _spawn_game(f: Dictionary) -> void:
 		_view._show_arcade_game_choice(str(f["label"]), spawn, str(f["local_disc"]), str(f["systemid"]))
 	else:
 		spawn.call({})
+
+
+## The tile whose picture was pressed: what stands in it is what the spawn flies
+## out of the menu (connected ahead of the spawn itself).
+func _note_press(tile: Control, same: bool) -> void:
+	if is_instance_valid(_stage):
+		_stage.note_press(tile, same)
 
 
 func _spawn_case(f: Dictionary) -> void:
@@ -399,18 +432,19 @@ func _stage_for(tile: Control) -> MenuTileStage:
 	return _stage
 
 
-## Is something drawn over the list IN the panel: an open dropdown's list, or a
-## page (a game's saves, its details) laid over the whole view? A thing standing
-## in its box would show through the hole its tile cuts in any of them.
-## Not this game's menu (_popout): that is a quad of its own, DropdownPanel's
-## Z_OFFSET in front of the panel, and the things stand behind the panel's face,
-## so it hides them as anything in front would. Counted, every game on the page
-## turned flat for as long as one game's menu was open.
+## Is something drawn over the list IN the panel: a dropdown's list where it has
+## no quad of its own (VRDropdown.open_in_panel), or a page (a game's saves, its
+## details) laid over the whole view? A thing standing in its box would show
+## through the hole its tile cuts in any of them.
+## Not this game's menu (_popout), nor a filter's list: each is a quad of its own,
+## DropdownPanel's Z_OFFSET in front of the panel, and the things stand behind the
+## panel's face, so it hides them as anything in front would. Counted, every game
+## on the page turned flat for as long as one game's menu, or one filter, was open.
 func _covered() -> bool:
 	if is_instance_valid(_view._spawn_options_panel) and _view._spawn_options_panel.is_visible_in_tree() \
 			and not _view._on_options_card():
 		return true
-	if VRDropdown._open_dropdown != null and is_instance_valid(VRDropdown._open_dropdown):
+	if VRDropdown.open_in_panel():
 		return true
 	var parent := _view.get_parent()
 	if parent == null:
@@ -422,22 +456,9 @@ func _covered() -> bool:
 	return false
 
 
-## Does this game have the art its case is printed with? Asked of the disk
-## once a game, not on every bind: it is a dozen file checks.
-func _has_case_art(systemid: String, local_path: String) -> bool:
-	if not _case_art.has(local_path):
-		_case_art[local_path] = not RetroGameCase.box_art_path(systemid, local_path).is_empty() \
-			or not RetroGameCase.box_panel_paths(systemid, local_path).is_empty()
-	return _case_art[local_path]
-
-
 func forget(rom_name: String) -> void:
 	if is_instance_valid(_stage):
 		_stage.forget_rom(rom_name)
-	var file := rom_name.get_file()
-	for path: String in _case_art.keys():
-		if path.get_file() == file:
-			_case_art.erase(path)
 
 
 ## Scrolled: only what is on screen now is worth a picture, and none is made
@@ -467,7 +488,8 @@ func _picture_for(f: Dictionary) -> Texture2D:
 	# left out it was the one kind of tile with a word where its thing stands.
 	if not local_path.is_empty() and _view._thumbs != null \
 			and MenuThumbBaker.enabled():
-		var as_case: bool = bool(f["has_case"]) and _has_case_art(systemid, local_path)
+		# What the press on the picture gives (SpawnForm), art for its case or none.
+		var as_case := SpawnForm.case_first(bool(f["has_case"]))
 		tex = _view._thumbs.get_or_request(systemid, local_path, str(f["label"]), as_case)
 		if tex != null:
 			return tex
@@ -494,6 +516,54 @@ var _picture_is_wheel := false
 ## Fill a recycled tile for `index`. Runs on every scroll, so it is cheap and
 ## disconnects whatever it connected last time. Tiles are pooled: everything a
 ## branch sets only sometimes is set here every time.
+## The tile's picture, the logo under it and the name it shows where it has neither: the part
+## of a bind that art landing changes.
+func _bind_art(tile: Control, f: Dictionary) -> void:
+	var systemid: String = f["systemid"]
+	var local_path: String = f["local_path"]
+	var local := not local_path.is_empty()
+	var picture := tile.get_node("Picture") as Button
+	var art := picture.get_node("Art") as TextureRect
+	var title := picture.get_node("Title") as Label
+	var name_btn := tile.get_node("Name") as Button
+	var wheel := name_btn.get_node("Wheel") as TextureRect
+	art.texture = _picture_for(f)
+	# Under the picture, the game's wheel art (its logo) in place of its name; the
+	# name where it has none, or where the logo is already the picture.
+	var logo: Texture2D = null
+	if local and not _picture_is_wheel:
+		logo = _view.scraped_art.get_or_request(systemid, local_path.get_file(), "wheel", WHEEL_SIZE, true)
+	wheel.texture = logo
+	wheel.visible = logo != null
+	if logo != null:
+		name_btn.text = String.chr(NEXT_GLYPH)
+		name_btn.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		name_btn.tooltip_text = "%s: more to do with this game (saves, manual, case, delete)" % f["label"]
+	else:
+		name_btn.text = "%s  %s" % [f["label"], String.chr(NEXT_GLYPH)]
+		name_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		name_btn.tooltip_text = "More to do with this game: saves, manual, case, delete"
+	# The file's own name, as it would be printed on a blank label.
+	title.text = ""
+	if art.texture == null:
+		title.text = _view._row_filename(local_path, f["entry"]).get_file().get_basename()
+		if title.text.is_empty():
+			title.text = str(f["label"])
+
+
+## A game's art landed (its cover, its logo): show it on the tile that is showing that game,
+## and do nothing else. This was a whole bind: the row read from the index again, every signal
+## taken off and put back, the stage asked again, for a picture. Scrolling a library whose
+## covers were still arriving bound every tile twice (performance.md, 2026-12-05).
+## False when no tile shows `index` as it was last bound (the caller binds it whole).
+func refresh_art(index: int) -> bool:
+	var tile := _list.row_for_index(index) if is_instance_valid(_list) else null
+	if tile == null or int(tile.get_meta(&"bound_index", -1)) != index or not tile.has_meta(&"bound_facts"):
+		return false
+	_bind_art(tile, tile.get_meta(&"bound_facts"))
+	return true
+
+
 func _bind_tile(tile: Control, index: int) -> void:
 	if index < 0 or index >= _view._romm_rows.size():
 		return
@@ -524,30 +594,9 @@ func _bind_tile(tile: Control, index: int) -> void:
 	picture.disabled = false
 	(picture.get_node("Badges/HoldMark") as Label).visible = false
 	name_btn.pressed.connect(show_menu.bind(index, tile))
-
-	art.texture = _picture_for(f)
-	# Under the picture, the game's wheel art (its logo) in place of its name; the
-	# name where it has none, or where the logo is already the picture. A tile is
-	# bound again when its art lands, the logo among it (_on_scraped_art_ready).
-	var logo: Texture2D = null
-	if local and not _picture_is_wheel:
-		logo = _view.scraped_art.get_or_request(systemid, local_path.get_file(), "wheel", WHEEL_SIZE, true)
-	wheel.texture = logo
-	wheel.visible = logo != null
-	if logo != null:
-		name_btn.text = String.chr(NEXT_GLYPH)
-		name_btn.alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		name_btn.tooltip_text = "%s: more to do with this game (saves, manual, case, delete)" % f["label"]
-	else:
-		name_btn.text = "%s  %s" % [f["label"], String.chr(NEXT_GLYPH)]
-		name_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		name_btn.tooltip_text = "More to do with this game: saves, manual, case, delete"
-	# The file's own name, as it would be printed on a blank label.
-	title.text = ""
-	if art.texture == null:
-		title.text = _view._row_filename(local_path, f["entry"]).get_file().get_basename()
-		if title.text.is_empty():
-			title.text = str(f["label"])
+	tile.set_meta(&"bound_facts", f)
+	tile.set_meta(&"bound_index", index)
+	_bind_art(tile, f)
 
 	var stage := _stage_for(tile)
 	if stage != null:
@@ -555,7 +604,7 @@ func _bind_tile(tile: Control, index: int) -> void:
 		var stands := local and not bool(f["downloading"])
 		stage.assign(tile, picture.get_node("Hole") as Control, art, systemid,
 			local_path if stands else "", str(f["label"]),
-			bool(f["has_case"]) and _has_case_art(systemid, local_path))
+			SpawnForm.case_first(bool(f["has_case"])))
 	else:
 		art.visible = true
 		(picture.get_node("Hole") as Control).visible = false
@@ -576,11 +625,27 @@ func _bind_tile(tile: Control, index: int) -> void:
 	state.text = ""
 	other.visible = false
 	other.icon = null
+	var ring := picture.get_node("Ring") as ProgressRing
+	ring.fill = MenuTheme.color(&"progress_fill")
+	ring.track = MenuTheme.color(&"progress_track")
+	ring.show_progress(-1.0, false)
 	if bool(f["downloading"]):
-		state.text = "%s\n%d%%" % [String.chr(MenuIcons.BUSY), _view._romm_sync.progress_pct(int(f["dl_id"]))]
+		# The figure in a ring that fills with it: this tile is rebound at each
+		# new percent (RommSpawnSync), and at no other time while it comes down.
+		var pct: int = _view._romm_sync.progress_pct(int(f["dl_id"]))
+		state.text = "%d%%" % pct
 		state.add_theme_color_override("font_color", MenuIcons.TINT_BUSY)
+		state.add_theme_font_size_override("font_size", 26)
+		ring.show_progress(pct / 100.0, true)
+		picture.tooltip_text = "Downloading. Cancel it from the game's page, or from Activity."
+		art.modulate.a = 0.35
+	elif bool(f["waiting"]):
+		# Asked for and behind another: it looked like any game still on the server.
+		state.text = String.chr(MenuIcons.PAUSED)
+		state.add_theme_color_override("font_color", MenuTheme.color(&"pending"))
 		state.add_theme_font_size_override("font_size", 30)
-		picture.tooltip_text = "Downloading. Cancel it from the game's page."
+		ring.show_progress(0.0, true)
+		picture.tooltip_text = "Waiting to download. Cancel it from Activity."
 		art.modulate.a = 0.35
 	elif not local:
 		state.add_theme_font_size_override("font_size", 46)
@@ -599,8 +664,13 @@ func _bind_tile(tile: Control, index: int) -> void:
 	else:
 		art.modulate.a = 1.0
 		# The case first, where the player asked for that and the game has one.
-		var case_first: bool = AppPrefs.tile_spawns_case and bool(f["has_case"])
+		# What stands in the tile is what this press gives (SpawnForm.case_first
+		# decides both): it takes that thing out of the tile, and the corner
+		# button's other form leaves as a copy of itself. The tile used to show a
+		# case only where the game had art for one, whatever the press gave.
+		var case_first := SpawnForm.case_first(bool(f["has_case"]))
 		picture.tooltip_text = "Spawn it in its case" if case_first else "Spawn it"
+		hold.clicked.connect(_note_press.bind(tile, true))
 		if case_first:
 			hold.clicked.connect(_spawn_case.bind(f))
 		else:
@@ -612,6 +682,7 @@ func _bind_tile(tile: Control, index: int) -> void:
 		hold.held.connect(_view._show_cart_spawn_options.bind(systemid, str(f["label"]), _spawner(f), local_path))
 		if bool(f["has_case"]):
 			other.visible = true
+			other.pressed.connect(_note_press.bind(tile, false))
 			if case_first:
 				other.text = String.chr(DISC_GLYPH)
 				other.tooltip_text = "The disc by itself"
@@ -638,9 +709,11 @@ func _bind_tile(tile: Control, index: int) -> void:
 	var queued := can_scrape and _view.scrape_queue != null and _view.scrape_queue.is_queued(local_path)
 	scrape.visible = can_scrape and (queued or not ScrapeQueue.is_scraped(f["game"]))
 	scrape.disabled = queued
-	scrape.text = "⏳" if queued else String.chr(MenuIcons.SCRAPE)
-	scrape.tooltip_text = "Waiting in the scrape queue" if queued \
-		else "Fetch this game's artwork and details from ScreenScraper"
+	# Being scraped now, or waiting its turn: told apart (both were an hourglass).
+	var scraping := queued and _view.scrape_queue.is_running(local_path)
+	scrape.text = String.chr(MenuIcons.RETRY if scraping else (MenuIcons.PAUSED if queued else MenuIcons.SCRAPE))
+	scrape.tooltip_text = "Being scraped now" if scraping else ("Waiting in the scrape queue" if queued
+		else "Fetch this game's artwork and details from ScreenScraper")
 	if scrape.visible and not queued:
 		scrape.pressed.connect(_view._scrape_ui.on_scrape_pressed.bind(local_path, systemid))
 
@@ -793,6 +866,35 @@ func _open_card(rows: Array, f: Dictionary) -> void:
 	var anchor := Rect2(at.origin + Vector2(0, 8), Vector2(_menu_anchor.size.x * at.get_scale().x, 0))
 	_popout.show_actions_for(host, anchor, str(f["label"]), rows, MenuIcons.symbols(), 34, 88)
 	print("[Menu] game menu: %s (%d things to do)" % [f["label"], rows.size()])
+
+
+## The page these tiles were showing is left: for another system's, for a page that is not
+## tiles, or for the systems. The tiles stay (the list is kept from page to page, spawn_view
+## `_tile_list_for`); what they showed goes: a game's menu, the stage and the things standing on
+## it (as when each page had a list of its own and the stage went with it), and every tile's
+## cover and logo, so that a kept tile pins no texture its cache has let go of.
+func page_left() -> void:
+	close_menu()
+	if is_instance_valid(_stage):
+		_stage.queue_free()
+	_stage = null
+	if not is_instance_valid(_list):
+		return
+	var cleared := 0
+	for tile: Control in _list._pool:
+		if not is_instance_valid(tile) or not tile.has_meta(&"bound_index"):
+			continue
+		(tile.get_node("Picture/Art") as TextureRect).texture = null
+		(tile.get_node("Name/Wheel") as TextureRect).texture = null
+		tile.remove_meta(&"bound_index")
+		tile.remove_meta(&"bound_facts")
+		cleared += 1
+	if cleared > 0:
+		print("[Menu] games page left: %d kept tiles let go of their art" % cleared)
+	# And it lists nothing until a page counts its rows: hidden behind another page it still
+	# hears the scroll bar, and with the last page's count it would bind rows nobody sees.
+	if _list.get_row_count() > 0:
+		_list.set_row_count(0)
 
 
 func close_menu() -> void:

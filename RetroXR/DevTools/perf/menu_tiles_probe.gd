@@ -359,7 +359,28 @@ func _run() -> void:
 		var img := get_viewport().get_texture().get_image()
 		img.save_png(shot)
 		_say("shot saved to %s" % shot)
+		# XENU_TILEPERF_SHOT_CAMEO=<name>|any: then the robot gamer's cameo at once, a
+		# shot every quarter second while it plays (<shot>_cameo_NN.png).
+		var cameo := OS.get_environment("XENU_TILEPERF_SHOT_CAMEO")
+		if not cameo.is_empty():
+			var pick := -1
+			var cameos: Array = preload("res://Scripts/UI/spawn_menu/tile_cameo_variants.gd").ALL
+			for n in cameos.size():
+				if str((cameos[n] as Dictionary)["name"]) == cameo:
+					pick = n
+			MenuTileStage.cameo_now(pick)
+			for n in 18:
+				await _wait(0.25)
+				get_viewport().get_texture().get_image().save_png(
+					shot.get_basename() + "_cameo_%02d.png" % n)
+			_say("cameo shots saved")
 		_finish(0)
+		return
+
+	# Feature `artprobe` (a Quest export of the player's own app, performance.md "A game's art"): the PlayStation
+	# games page with the player's ROMs and art, live 3D on, and what its art costs as this device holds it.
+	if OS.has_feature("artprobe"):
+		await _art_page(menu, view)
 		return
 
 	for page: Array in PAGES:
@@ -415,6 +436,49 @@ func _run() -> void:
 	_say("static memory %.0f MiB | video memory %.0f MiB" % [
 		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
 		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	_say("DONE")
+	_finish(0)
+
+
+## The systems the art page visits: cases (discs) and cartridges, whichever the device has games and art for.
+const ART_SYSTEMS := ["ps2", "gc", "segacd", "wiiu", "gb", "gba", "n64", "genesis", "psx"]
+
+
+func _art_page(menu: SpawnMenu2D, view: SpawnMenuSpawnView) -> void:
+	AppPrefs.menu_live_3d = true
+	for systemid: String in ART_SYSTEMS:
+		if RomLibrary.rom_dir_for_system(systemid).is_empty() 				or not DirAccess.dir_exists_absolute(RomLibrary.rom_dir_for_system(systemid)):
+			continue
+		menu.show_page("spawn")
+		await _wait(0.3)
+		if not _pick_tab(menu, "Games"):
+			_say("art: no Games tab")
+			_finish(1)
+			return
+		await _wait(0.5)
+		var t0 := Time.get_ticks_msec()
+		view._cartridges_browser.open_system(systemid)
+		var stage: Node3D = null
+		var before := -1
+		while Time.get_ticks_msec() - t0 < 60000:
+			await _wait(3.0)
+			stage = view._game_tiles._stage
+			var now: int = stage._things.size() if stage != null else 0
+			if now == before and now > 0 and int(view._thumbs.stats().get("waiting", 0)) == 0:
+				break
+			before = now
+		if stage == null:
+			_say("art %s: no stage on its games page" % systemid)
+			continue
+		_say("art %s: %d things after %.1f s, baker %s" % [systemid, stage._things.size(),
+			(Time.get_ticks_msec() - t0) / 1000.0, str(view._thumbs.stats())])
+		(load("res://DevTools/room/game_menu_probe.gd") as GDScript).call("count_textures", stage,
+			"[tileperf] " + systemid)
+		await _measure("%s games | 3D, at rest" % systemid, 4.0)
+	_say("static memory %.0f MiB | video memory %.0f MiB | textures %.0f MiB" % [
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0])
 	_say("DONE")
 	_finish(0)
 

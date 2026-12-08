@@ -74,7 +74,8 @@ side × swing pair on a door yawed 30°, by where the knob ends up.
 
 ## The crash bar (`opener = PUSH_BAR`)
 
-An exit door's panic bar, first meant for the Starlight Arcade's STAFF ONLY door (2026-11-11).
+An exit door's panic bar, first meant for the Starlight Arcade's STAFF ONLY door (2026-11-11). That door opens 30
+degrees onto the game's old arcade room, shown only while the door is off its latch (`starlight-arcade.md`).
 
 - **`DoorPushBar extends VRSpringReturnSlider`**, the spring-loaded switch the PSP's
   power slide uses. It springs home when nobody pushes it, and reports an intent
@@ -237,3 +238,46 @@ knobset. It replaced a CC BY trim kit, whose credit left the About page with it.
   latch jamb (`Strike_Hole`), so the bolt has somewhere to go.
 - **Fits the bedroom's rough openings**, 956 x 2095 mm in its 150 mm walls; the
   baseboards stop at the casings' outer edge, 45.5 mm past the opening.
+- **Gray when open on a headset (fixed 2026-12-01).** Half the leaf was wound inward
+  (its T-junctioned skins defeated `recalc_face_normals`), so the open door showed back
+  faces, and the double-sided prop shader rebuilt its normal-mapped normal from the
+  unflipped varying: those faces lit as facing away from the room. The model now winds
+  the leaf explicitly and the shader bends the flipped `n` (`prop_lighting_tests`
+  `double-sided/`). The baked volume was never the cause: at the open leaf it matches
+  the room's lamps to within 0.03.
+
+## Sliding doors: `VRSlidingDoor` (2026-12-01)
+
+A door that slides instead of swinging: a patio or balcony door, a pocket door. One node
+again (`Scripts/Objects/room/vr_sliding_door.gd`), at the **middle of the leaf where it
+stands shut**, +Y up, with `slide_axis` (the way it opens, this node's frame), `travel`
+and `leaf_size` (across, up, through). The leaf is a child named `Leaf` (at the node's
+origin, its meshes placed with the door shut) or, with none, a plain slab.
+
+- **In a hand it is a `VRDrawer`** (`DoorHandle`, a child): the trigger or the grip in
+  `handle_box` at `handle_offset` takes it, the leaf follows the hand along its track
+  from where it was taken, it coasts against `friction` and draws itself shut over the
+  last `soft_close_zone`. The box is deep enough (`handle_box.z`) to reach a pull on
+  either face of the leaf.
+- **A pointer press runs it the whole way** (`toggle`, `slide_seconds`), open or shut:
+  the desktop crosshair and a laser alike. The handle's own soft close is off while it
+  is being run (starting from shut it drew the leaf back each frame, and the door said
+  opened and closed three times).
+- **`LeafBody`** is the collision, an `AnimatableBody3D` on layer 1 moved by the handle;
+  `leaf_collision = false` leaves it off.
+- **The hinged door's hand glyph** (`DoorHint`, a `Label3D` with `VRHinge`'s glyphs and
+  look): the open palm while a pointer is on the handle or a fingertip is in its box, the
+  amber fist while a hand holds it or a pointer's button is down. The door moves it with
+  the leaf each frame (the handle's Area3D stays where the door stands shut);
+  `hint_offset` shifts it from the handle, and an authored `DoorHint` keeps its own look.
+- **Saved and synced beside the hinged doors.** A room's sliding door is one more record
+  in the slot's `"doors"` (`{path, open}`, 0..1), one more `kind: "door"` in a late
+  joiner's room state, and it is announced on `EV_DOOR` with `deg` carrying how far open
+  it is. A report goes out a few times a second while it slides and once, exactly, when
+  it stops. Inside a spawned object it reports nothing: its handle is a VRSlider that
+  object already saves and syncs.
+- `moved(fraction)`, `opened`, `closed`; `slide_to(fraction, animate)`, `toggle()`,
+  `get_open_fraction()`, `apply_state(fraction)`.
+- `Tests/vr_sliding_door_tests.gd` (49 checks). First used by the Chicago High-Rise's
+  balcony door (`chicago-high-rise.md`).
+- **OWED:** headset feel, the Quest, a real two-peer session.

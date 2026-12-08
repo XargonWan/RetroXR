@@ -13,6 +13,7 @@
 ## Groups:
 ##   fit/     which unit accepts which console, and refuses everything else
 ##   join/    bolting a console on and taking it off, from both sides
+##   builtin/ a model with the Expansion Pak's memory built in
 ##   tower/   Mega Drive + Mega-CD + 32X, assembled in both directions
 ##   media/   the unit's own bay, and which media the assembled machine boots from
 ##   launch/  which core the combination resolves to, and its pinned options
@@ -36,6 +37,9 @@
 ##            mixing lead from a Model 1's PHONES)
 ##   markets/ a mod's shell for a unit with another market's molding: a unit of
 ##            that market wears its own, at its own size, by its own tongue
+##   lead/    the units on a cord (MOUNT_LEAD): the C64's Datasette and 1541, their
+##            sockets on the console, joined by the plug and parted by pulling it,
+##            the kinds each bay takes, the boot order and the saved plug
 extends "res://Tests/test_suite.gd"
 
 const SYSTEM_SCENE := preload("res://Scenes/Objects/system.tscn")
@@ -356,6 +360,153 @@ func _group_fit() -> void:
 	await _wait(10)
 	_ok(same_frame != null and Array(same_frame.expansion_ids()) == ["jumper_pak"] and same_frame.get_expansion_cover() == back.get(3),
 		"fit/ and the deferred build that follows adds nothing to it")
+
+
+# ── builtin ───────────────────────────────────────────────────────────────────
+
+const _BUILTIN_OWNER := "t.builtin"
+const _BUILTIN_MODEL := "t.builtin:clone"
+const _BUILTIN_FIXTURE := preload("res://Tests/builtin_unit_model_fixture.gd")
+
+
+## A console on the fixture model, which lists `listed` as built in.
+func _clone_console(listed: Array[String]) -> RetroSystem:
+	_BUILTIN_FIXTURE.listed = listed
+	var sys := SYSTEM_SCENE.instantiate() as RetroSystem
+	sys.systemid = "n64"
+	sys.model_id = _BUILTIN_MODEL
+	sys.position = Vector3(_spawned.size() * 2.0, 1, 0)
+	sys.freeze = true
+	add_child(sys)
+	sys.add_to_group("spawned")
+	_spawned.append(sys)
+	await _wait(30)
+	return sys
+
+
+## The two cores' Expansion Pak keys, as "<mupen64plus_next>/<parallel_n64>".
+func _pak_pins(sys: RetroSystem) -> String:
+	return "%s/%s" % [sys.all_forced_options("mupen64plus_next").get("mupen64plus-ForceDisableExtraMem"),
+		sys.all_forced_options("parallel_n64").get("parallel-n64-disable_expmem")]
+
+
+## A model with the Expansion Pak's memory built in has no bay, and the core is
+## told it has 8 MB.
+func _group_builtin() -> void:
+	_eq(SystemModelRegistry.register_mod_row(_BUILTIN_MODEL, {"platform": "n64", "label": "Clone",
+		"script": "res://Tests/builtin_unit_model_fixture.gd"}, _BUILTIN_OWNER), "",
+		"builtin/ the fixture's row registers")
+
+	# The control is the same model with nothing listed. It must look like any N64.
+	var plain := await _clone_console([])
+	var plain_spec := {}
+	plain._stamp_builtin_units(plain_spec)
+	_ok(not plain_spec.has("builtin_units"), "builtin/ a console with none built in stamps nothing")
+	_ok(plain._builtin_units_match({}), "builtin/ and boots against a host with none")
+	_ok(not plain._builtin_units_match({"builtin_units": ["expansion_pak"]}),
+		"builtin/ but not against a host with the memory built in")
+	_ok(plain.get_node_or_null("ExpansionSocket") != null, "builtin/ with nothing built in the console has its bay socket")
+	_eq(Array(plain.expansion_ids()), ["jumper_pak"], "builtin/ and a fresh one seats a Jumper Pak")
+	_eq(_pak_pins(plain), "True/disabled", "builtin/ and the core runs with 4 MB")
+	await _clear()
+
+	var clone := await _clone_console(["expansion_pak"])
+	_eq(Array(clone.expansion_hardware().builtin_ids()), ["expansion_pak"], "builtin/ the model's list is read")
+	_eq(clone.get_node_or_null("ExpansionSocket"), null, "builtin/ a console with the memory built in has no bay socket")
+	_ok(clone.expansion_ids().is_empty(), "builtin/ so a fresh one seats no Jumper Pak, and nothing counts as seated")
+	_eq(clone.get_expansion_cover(), null, "builtin/ and it has no lid")
+	_eq(_pak_pins(clone), "False/enabled", "builtin/ the core is told the Expansion Pak is in, on both cores")
+	_ok(clone.expansion_hardware().filled_by_builtin(""), "builtin/ the shared socket is the built-in memory's")
+	var pak := await _unit("expansion_pak")
+	var jumper := await _unit("jumper_pak")
+	_ok(not clone.expansion_hardware().accepts_unit(pak, ""), "builtin/ it takes no Expansion Pak")
+	_ok(not clone.expansion_hardware().accepts_unit(jumper, ""), "builtin/ and no Jumper Pak")
+	# A live join (a probe's, a MOUNT_ABOVE join) is refused, never freed: only a save
+	# restore sets a unit aside.
+	clone.restore_expansion(pak)
+	await _wait(5)
+	_ok(is_instance_valid(pak) and pak.get_host() == null,
+		"builtin/ a live join of the built-in kind is refused and the unit stays in the room")
+	_ok(not pak.can_hold_things(), "builtin/ an Expansion Pak can hold nothing")
+	# The cached list is the console's, not the caller's.
+	var copy := clone.expansion_hardware().builtin_ids()
+	copy.append("jumper_pak")
+	_eq(Array(clone.expansion_hardware().builtin_ids()), ["expansion_pak"],
+		"builtin/ a caller changing the list it was given changes nothing")
+	# Netplay: each peer pins the core from its own model, so the host's list goes
+	# with the boot and a peer whose model differs is refused.
+	var spec := {}
+	clone._stamp_builtin_units(spec)
+	_eq(spec.get("builtin_units"), ["expansion_pak"], "builtin/ the host's built-in units go with the boot")
+	_ok(clone._builtin_units_match(spec), "builtin/ a peer with the same built-in units boots")
+	_ok(not clone._builtin_units_match({}), "builtin/ a host with none refuses this peer")
+	_ok(clone.net_boot_failure.contains("built in"), "builtin/ and says why", clone.net_boot_failure)
+	_ok(clone.get_node_or_null("ExpansionFoot") != null, "builtin/ it still stands on a 64DD")
+	var dd := await _unit("nintendo_64dd")
+	await _bolt(clone, dd)
+	_eq(Array(clone.expansion_ids()), ["nintendo_64dd"], "builtin/ and bolted to one, the drive is all that is seated")
+	_eq(_pak_pins(clone), "False/enabled", "builtin/ with the memory still counted")
+	await _clear()
+
+	# An id that is not a unit with a socket on this console is ignored.
+	var odd := await _clone_console(["nintendo_64dd", "t.builtin:nothing"])
+	_ok(odd.expansion_hardware().builtin_ids().is_empty(), "builtin/ ids of the wrong kind are ignored")
+	_ok(odd.get_node_or_null("ExpansionSocket") != null, "builtin/ and the console keeps its bay socket")
+	await _clear()
+
+	# This room was saved before the model listed the memory as built in. Its console
+	# holds the old hidden pak and a Jumper Pak.
+	_BUILTIN_FIXTURE.listed = ["expansion_pak"]
+	var room := Node3D.new()
+	add_child(room)
+	_spawned.append(room)
+	var sp := ScenePersistence.new()
+	var back := sp.instantiate_objects(room, [
+		{"id": 1, "type": "system", "systemid": "n64", "model_id": _BUILTIN_MODEL,
+			"position": [40.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0], "expansions": [2, 3], "ignore_gravity": true},
+		{"id": 2, "type": "expansion", "expansion_id": "expansion_pak", "position": [40.0, 1.05, 0.0], "rotation": [0.0, 0.0, 0.0]},
+		{"id": 3, "type": "expansion", "expansion_id": "jumper_pak", "position": [40.0, 1.05, 0.0], "rotation": [0.0, 0.0, 0.0]},
+	])
+	# The same room again, with the lid on the bay and two Jumper Paks.
+	var room2 := Node3D.new()
+	add_child(room2)
+	_spawned.append(room2)
+	var back2 := ScenePersistence.new().instantiate_objects(room2, [
+		{"id": 1, "type": "system", "systemid": "n64", "model_id": _BUILTIN_MODEL,
+			"position": [60.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0], "expansions": [2, 3],
+			"expansion_cover": 4, "ignore_gravity": true},
+		{"id": 2, "type": "expansion", "expansion_id": "jumper_pak", "position": [60.0, 1.05, 0.0], "rotation": [0.0, 0.0, 0.0]},
+		{"id": 3, "type": "expansion", "expansion_id": "jumper_pak", "position": [60.0, 1.05, 0.0], "rotation": [0.0, 0.0, 0.0]},
+		{"id": 4, "type": "expansion_cover", "position": [60.0, 1.05, 0.0], "rotation": [0.0, 0.0, 0.0]},
+	])
+	var saved := back.get(1) as RetroSystem
+	var saved_jumper := back.get(3) as RetroExpansion
+	var saved_pak: Variant = back.get(2)
+	await _wait(10)
+	_ok(not is_instance_valid(saved_pak), "builtin/ a saved pak for the built-in memory is taken out of the room")
+	_ok(saved != null and saved.expansion_ids().is_empty(), "builtin/ and the restored console counts nothing as seated")
+	_ok(saved != null and saved.get_node_or_null("ExpansionSocket") == null, "builtin/ and grows no bay socket")
+	_ok(is_instance_valid(saved_jumper) and saved_jumper.get_host() == null,
+		"builtin/ a saved unit of another kind is left loose")
+	if saved != null and is_instance_valid(saved_jumper):
+		var local := saved.global_transform.affine_inverse() * saved_jumper.global_position
+		_ok(local.x > saved.body_aabb().end.x, "builtin/ and set down beside the console", str(local))
+	var saved2 := back2.get(1) as RetroSystem
+	var j1 := back2.get(2) as RetroExpansion
+	var j2 := back2.get(3) as RetroExpansion
+	var lid := back2.get(4) as Node3D
+	_ok(is_instance_valid(lid) and saved2.get_expansion_cover() == null,
+		"builtin/ a saved lid over the built-in bay is on no bay")
+	if is_instance_valid(lid):
+		var lid_local := saved2.global_transform.affine_inverse() * lid.global_position
+		_ok(lid_local.x > saved2.body_aabb().end.x, "builtin/ and is set down beside the console, not left where the bay was", str(lid_local))
+	if is_instance_valid(j1) and is_instance_valid(j2):
+		var a := saved2.global_transform.affine_inverse() * j1.global_position
+		var b := saved2.global_transform.affine_inverse() * j2.global_position
+		_ok(absf(a.x - b.x) >= j1.size().x, "builtin/ two units set down in one restore do not start inside each other", "%s %s" % [a, b])
+	_BUILTIN_FIXTURE.listed = []
+	SystemModelRegistry.drop_mod(_BUILTIN_OWNER)
+	await _clear()
 
 
 # ── join ──────────────────────────────────────────────────────────────────────
@@ -1445,6 +1596,8 @@ func _run() -> void:
 		await _group_fit()
 	if _want("join"):
 		await _group_join()
+	if _want("builtin"):
+		await _group_builtin()
 	if _want("tower"):
 		await _group_tower()
 	if _want("media"):
@@ -1483,6 +1636,10 @@ func _run() -> void:
 		await _group_markets()
 	if _want("lockon"):
 		await _group_lockon()
+	if _want("ramadapter"):
+		await _group_ramadapter()
+	if _want("lead"):
+		await _group_lead()
 
 
 # ── segacd2/ — the Sega CD Model 2 ──────────────────────────────────────────
@@ -1741,6 +1898,65 @@ func _group_segacd2() -> void:
 	await _wait(25)
 	_ok(ExpansionAudio.carrier(cd) == null and (av == null or av.get("audio_sink") != tv),
 		"segacd2/ pulled out of MIXING, the set loses the console again")
+	await _clear()
+
+
+# ── ramadapter/ — the Disk System on a Famicom ─────────────────────────────────
+
+## The RAM Adapter (HVC-023) is the half of the Disk System that goes into the
+## Famicom's own cartridge slot; the drive (`fds`) is the half the Famicom stands
+## on. A Famicom boots a disk only with both, and an NES on the drive keeps the
+## stand-in row it always had.
+func _group_ramadapter() -> void:
+	_ok(ExpansionCatalog.mount_of("fds_ram_adapter") == ExpansionCatalog.MOUNT_CARTRIDGE
+			and ExpansionCatalog.host_of("fds_ram_adapter") == "famicom",
+		"ramadapter/ the adapter is a Famicom cartridge-slot unit")
+	_ok(_spawn_card_has("fds", "fds_ram_adapter"),
+		"ramadapter/ the Disk System's card offers it, beside the drive")
+	_ok(ExpansionCatalog.takes_host("fds", "famicom") and ExpansionCatalog.takes_host("fds", "nes")
+			and not ExpansionCatalog.takes_host("fds", "snes"),
+		"ramadapter/ the drive takes a Famicom as well as an NES, and nothing else")
+	_ok(ExpansionCatalog.boot_for("famicom", ["fds"]).is_empty(),
+		"ramadapter/ a Famicom on the drive alone has no Disk System recipe")
+	_ok(ExpansionCatalog.boot_for("famicom", ["fds_ram_adapter"]).is_empty(),
+		"ramadapter/ nor has the adapter with no drive")
+	_ok(str(ExpansionCatalog.boot_for("famicom", ["fds_ram_adapter", "fds"]).get("core", "")) == "fceumm",
+		"ramadapter/ with both, the machine is a Disk System on fceumm")
+	_ok(str(ExpansionCatalog.boot_for("nes", ["fds"]).get("core", "")) == "fceumm",
+		"ramadapter/ and an NES on the drive keeps its stand-in row")
+
+	var fam := await _console("famicom")
+	var adapter := await _unit("fds_ram_adapter")
+	_ok(adapter.is_in_group("cartridge"), "ramadapter/ the adapter is itself a cartridge")
+	var slot := fam._cartridge_slot as XRToolsSnapZone
+	_ok(slot != null and slot.snap_filter.call(adapter), "ramadapter/ the Famicom's slot takes it")
+	var nes := await _console("nes")
+	_ok(nes._cartridge_slot == null or not (nes._cartridge_slot as XRToolsSnapZone).snap_filter.call(adapter),
+		"ramadapter/ an NES's slot refuses it")
+	var shell := adapter.get_node_or_null("Shell") as Node3D
+	_ok(shell != null and shell.find_child("Leg", true, false) != null,
+		"ramadapter/ it wears its stand-in shell, leg and all")
+
+	var drive := await _unit("fds")
+	var base := drive.get_socket() as XRToolsSnapZone
+	_ok(base != null and base.snap_filter.call(fam) and base.snap_filter.call(nes),
+		"ramadapter/ the drive's socket takes a Famicom, and an NES as before")
+	await _bolt(fam, drive)
+	_ok(fam.expansion_ids() == ["fds"], "ramadapter/ a Famicom stands on the drive")
+	await _bolt(fam, adapter)
+	_ok(fam.expansion_ids() == ["fds", "fds_ram_adapter"],
+		"ramadapter/ and with the adapter in its slot the stack is the Disk System")
+	# The leg goes in as a cartridge's lower end: its tip where a Famicom
+	# cartridge's bottom edge would be, half the game's cartridge below the seat.
+	var leg := shell.find_child("Leg", true, false) as MeshInstance3D if shell != null else null
+	var tip := leg.global_transform * leg.get_aabb().position if leg != null else Vector3.INF
+	var floor_y := slot.global_position.y - MediaDimensions.cart_size("famicom").y * 0.5
+	_ok(absf(tip.y - floor_y) < 0.001,
+		"ramadapter/ its leg's tip rests where a cartridge's bottom edge does (%.4f vs %.4f)" % [tip.y, floor_y])
+	_ok(str(fam.expansion_launch().expansion_boot().get("core", "")) == "fceumm",
+		"ramadapter/ the assembled machine boots on fceumm")
+	await _unbolt(slot, adapter)
+	_ok(fam.expansion_ids() == ["fds"], "ramadapter/ taking the adapter out leaves the drive")
 	await _clear()
 
 
@@ -3505,6 +3721,27 @@ func _group_markets() -> void:
 		and ExpansionCatalog.label_of(key) == ExpansionCatalog.label_of(id), "markets/ still the same unit")
 	_ok(ExpansionCatalog.shell_owner_of(key) == owner, "markets/ whose it is")
 
+	# A dump that IS the unit is the unit of its own market (the spawn and its tile).
+	var dumps := "user://expansion_tests_markets"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dumps))
+	var dump_of := func(name: String) -> String:
+		var path := dumps.path_join(name)
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		f.store_buffer(PackedByteArray([0, 0, 0, 0]))
+		f.close()
+		return path
+	var jp_dump: String = dump_of.call("Super Game Boy (Japan).sfc")
+	var us_dump: String = dump_of.call("Super Game Boy (USA).sfc")
+	_eq(ExpansionCatalog.variant_for_rom(id, jp_dump), "jpn", "markets/ a Japanese dump is the Japanese unit")
+	_eq(ExpansionCatalog.variant_for_rom(id, us_dump), "",
+		"markets/ one of a market the shell has no molding for wears the shell as it comes")
+	_eq(ExpansionCatalog.variant_for_rom("super_game_boy_2", jp_dump), "",
+		"markets/ and a unit with no market moldings has none to give")
+	_eq(ExpansionCatalog.variant_for_rom(id, ""), "", "markets/ nor does a unit spawned with no dump")
+	for path: String in [jp_dump, us_dump]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dumps))
+
 	# In the room: given its market before it enters, as a held row and a load do.
 	var japan := await _unit(id, "jpn")
 	var america := await _unit(id)
@@ -3524,3 +3761,116 @@ func _group_markets() -> void:
 	ExpansionCatalog.drop_mod(owner)
 	_ok(ExpansionCatalog.row(id) == plain and ExpansionCatalog.row(key) == plain
 		and ExpansionCatalog.shell_key(id, "jpn") == id, "markets/ withdrawn, the unit is exactly what it was")
+
+
+# ── lead/ — units on their own cord (MOUNT_LEAD) ──────────────────────────────
+
+
+## The Commodore 64's Datasette and 1541 stand free and join the computer by their
+## cords' plugs: seated in the console's socket of their connector they are its
+## units, as a docked unit is; pulled out, they are not. Each bay takes only its
+## medium, and the machine boots the cartridge in its own port, else the disk in
+## the 1541, else the tape.
+func _group_lead() -> void:
+	_ok(ExpansionCatalog.mount_of("c64_datasette") == ExpansionCatalog.MOUNT_LEAD
+			and ExpansionCatalog.mount_of("c1541") == ExpansionCatalog.MOUNT_LEAD,
+		"lead/the Datasette and the 1541 stand on their own cords")
+	_ok(Array(ExpansionCatalog.lead_connectors_for_host("c64")) == ["cbm_serial", "cbm_cassette"],
+		"lead/a C64 grows a serial and a cassette socket", str(ExpansionCatalog.lead_connectors_for_host("c64")))
+	_ok(_spawn_card_has("c64", "c64_datasette") and _spawn_card_has("c64", "c1541"),
+		"lead/both are offered on the C64's card")
+	_ok(ExpansionCatalog.lead_connectors_for_host("nes").is_empty(), "lead/a console with none grows none")
+
+	var c64 := await _console("c64")
+	var serial := c64.lead_socket("cbm_serial")
+	var cassette := c64.lead_socket("cbm_cassette")
+	_ok(serial != null and cassette != null and serial.connector == "cbm_serial"
+			and cassette.connector == "cbm_cassette",
+		"lead/the console's two lead sockets, each of its connector")
+	if serial == null or cassette == null:
+		await _clear()
+		return
+	var box := c64.body_aabb()
+	var at := c64.global_transform.affine_inverse() * serial.global_position
+	_ok(absf(at.z - box.position.z) < 0.002 and serial.global_basis.z.dot(-c64.global_basis.z) > 0.99,
+		"lead/the default places them on the back panel, facing out of it", str(at))
+	var tape_deck := await _unit("c64_datasette")
+	var drive := await _unit("c1541")
+	# Beside the computer, within their cords' reach of its back.
+	tape_deck.global_position = c64.global_position + Vector3(-0.3, 0.0, -0.3)
+	drive.global_position = c64.global_position + Vector3(0.35, 0.0, -0.35)
+	await _wait(5)
+	tape_deck.get_lead().park_plug()
+	drive.get_lead().park_plug()
+	await _wait(5)
+	var deck_lead := tape_deck.get_lead()
+	var drive_lead := drive.get_lead()
+	_ok(deck_lead != null and drive_lead != null and deck_lead.is_inside_tree()
+			and deck_lead.plug.connector == "cbm_cassette" and drive_lead.plug.connector == "cbm_serial",
+		"lead/each wears a cord ending in its own plug")
+	_ok(tape_deck.get_host() == null and drive.get_host() == null, "lead/loose, neither is joined")
+	_ok(not drive_lead.plug.is_in_group(cassette.snap_require)
+			and not deck_lead.plug.is_in_group(serial.snap_require),
+		"lead/the 1541's DIN does not fit the cassette edge")
+
+	# Joined by the plug, parted by pulling it.
+	serial.pick_up_object(drive_lead.plug)
+	await _wait(5)
+	_ok(drive.get_host() == c64 and c64.expansion_ids().has("c1541"),
+		"lead/the 1541's plug in the serial port joins it to the C64")
+	_ok(not drive.has_method("get_socket") or drive.get_socket() == null,
+		"lead/with no socket or foot of its own")
+	serial.drop_object()
+	await _wait(5)
+	_ok(drive.get_host() == null and not c64.expansion_ids().has("c1541"),
+		"lead/pulled out, it is parted from the C64")
+	c64.restore_expansion(drive)
+	c64.restore_expansion(tape_deck)
+	await _wait(5)
+	_ok(drive.get_host() == c64 and tape_deck.get_host() == c64,
+		"lead/restore_expansion plugs each cord into its socket", str(c64.expansion_ids()))
+
+	# The kinds each bay takes.
+	var tape := await _cart("c64", "/roms/c64/Game.tap", "Game")
+	var disk := await _cart("c64", "/roms/c64/Game.d64", "Game")
+	var cart := await _cart("c64", "/roms/c64/Game.crt", "Game")
+	_ok(tape_deck._accepts_media(tape) and not tape_deck._accepts_media(disk)
+			and not tape_deck._accepts_media(cart),
+		"lead/the Datasette takes a tape and refuses a disk and a cartridge")
+	_ok(drive._accepts_media(disk) and not drive._accepts_media(tape),
+		"lead/the 1541 takes a disk and refuses a tape")
+
+	# Boot order: cartridge, else disk, else tape.
+	tape_deck.restore_media_in_slot(tape)
+	drive.restore_media_in_slot(disk)
+	await _wait(5)
+	var spec := c64.expansion_boot()
+	_ok(not spec.is_empty() and str(spec.get("core", "")).is_empty(),
+		"lead/the C64 with both units has a recipe, on its own core")
+	_ok(c64.expansion_launch().expansion_roms(spec)[0] == "/roms/c64/Game.d64",
+		"lead/no cartridge: the disk in the 1541 boots", str(c64.expansion_launch().expansion_roms(spec)))
+	var slot := c64.get_node("CartridgeSlot") as XRToolsSnapZone
+	slot.pick_up_object(cart)
+	await _wait(20)
+	_ok(c64.expansion_launch().expansion_roms(c64.expansion_boot())[0] == "/roms/c64/Game.crt",
+		"lead/a cartridge in the computer boots first")
+	slot.drop_object()
+	await _wait(5)
+	serial.drop_object()
+	await _wait(5)
+	_ok(c64.expansion_launch().expansion_roms(c64.expansion_boot()) == ["/roms/c64/Game.tap"],
+		"lead/the 1541 unplugged: the tape boots",
+		str(c64.expansion_launch().expansion_roms(c64.expansion_boot())))
+	# The lever turned shut behind the disk.
+	_ok(drive.lever_closed(), "lead/the 1541's door lever turned shut behind the disk")
+
+	# Saved and put back: the plug's socket on the unit's entry, not the console's list.
+	var persistence := ScenePersistence.new()
+	var ids := {c64: 1, tape_deck: 2, drive: 3}
+	var fields: Dictionary = persistence._expansion_fields(tape_deck, ids)
+	_ok(fields.has("unit_lead") and str((fields["unit_lead"] as Dictionary).get("port", "")) == "CbmCassetteLeadSocket",
+		"lead/the Datasette's entry records its plug's socket", str(fields.get("unit_lead", {})))
+	var dfields: Dictionary = persistence._expansion_fields(drive, ids)
+	_ok(dfields.has("unit_lead") and str((dfields["unit_lead"] as Dictionary).get("port", "")).is_empty(),
+		"lead/and the unplugged 1541's, none")
+	await _clear()

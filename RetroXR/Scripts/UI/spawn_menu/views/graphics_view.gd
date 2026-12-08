@@ -255,7 +255,7 @@ func _build(vr_mode: bool) -> void:
 			+ "after changing it."))
 
 	# Foveation shades the edges of each eye at a fraction of the centre's rate, by
-	# the headset's own density map or by RetroXR's (QualityManager.FoveationMethod).
+	# the headset's own density map.
 	if QualityManager.supports_foveation():
 		var fov_opt := VRDropdown.create("Foveation",
 			[["Off", QualityManager.Foveation.OFF],
@@ -267,24 +267,6 @@ func _build(vr_mode: bool) -> void:
 		fov_opt.item_selected.connect(func(id: Variant) -> void:
 			QualityManager.set_foveation_level(int(id)))
 		vbox.add_child(fov_opt)
-
-		var method_opt := VRDropdown.create("Foveation Method",
-			[["Meta", QualityManager.FoveationMethod.META],
-			 ["Godot", QualityManager.FoveationMethod.GODOT]],
-			int(QualityManager.foveation_method), 2, Vector2(110, 52), 20)
-		vbox.add_child(method_opt)
-		var method_note := MenuStyle.hint("")
-		vbox.add_child(method_note)
-		var show_method_note := func() -> void:
-			method_note.text = ("Meta: the headset's own foveation. Godot: RetroXR's own map, which "
-				+ "can flash black on a Quest 3.")
-			if QualityManager.foveation_method_needs_restart():
-				method_note.text += (" Meta's takes effect when the Eye Buffer next changes or "
-					+ "RetroXR restarts.")
-		method_opt.item_selected.connect(func(id: Variant) -> void:
-			QualityManager.set_foveation_method(int(id))
-			show_method_note.call())
-		show_method_note.call()
 
 		vbox.add_child(MenuStyle.hint("Spends fewer pixels at the edges of each eye, where the "
 			+ "lens throws detail away anyway, and hands the saving to the centre — worth about "
@@ -453,7 +435,38 @@ func _build(vr_mode: bool) -> void:
 	vbox.add_child(MenuStyle.hint("The game itself stands in front of its tile, with real depth, "
 		+ "and the one you point at lifts and turns. Each is built once, a moment after its "
 		+ "tile first comes on screen. Off shows the flat label or cover and builds nothing."))
+	# A headset's own choice: a desk builds as tiles come on screen already.
+	if OS.get_name() == "Android":
+		_toggle_row(vbox, "Build 3D Tiles Right Away", AppPrefs.tiles_build_now, func(on: bool) -> void:
+			AppPrefs.tiles_build_now = on
+			AppPrefs.save_prefs()
+			print("[Graphics] build 3D tiles right away: %s (off: behind the next loading screen)" % on))
+		vbox.add_child(MenuStyle.hint("On, a game or object with no 3D copy saved yet is built the moment "
+			+ "its tile comes on screen: you see it at once, with a short stutter for each one built, and "
+			+ "nothing is left to build behind a loading screen. Off, it stays flat until the next loading "
+			+ "screen, so building it never interrupts you."))
+	# What the tiles have saved on this device, counted off this thread.
+	var saved := MenuStyle.hint("Saved on this device: counting...")
+	saved.name = "TilesSaved"
+	vbox.add_child(saved)
+	BackgroundTask.start(func() -> void:
+		var sizes: Dictionary = MenuThumbBaker.saved_sizes()
+		SpawnMenuGraphicsView._say_saved.call_deferred(saved, sizes), false, "menu tiles saved sizes")
 	MenuSettingGrid.arrange(vbox)
+
+
+static func saved_line(sizes: Dictionary) -> String:
+	var copies: Dictionary = sizes.get("copies", {})
+	var pictures: Dictionary = sizes.get("pictures", {})
+	return "Saved on this device: %d 3D tiles (%s) and %d 2D pictures (%s)." % [int(copies.get("count", 0)),
+		ByteSize.human(int(copies.get("bytes", 0))), int(pictures.get("count", 0)),
+		ByteSize.human(int(pictures.get("bytes", 0)))]
+
+
+static func _say_saved(label: Label, sizes: Dictionary) -> void:
+	if is_instance_valid(label):
+		label.text = saved_line(sizes)
+		print("[Graphics] %s" % label.text)
 
 
 ## A label and a switch on one row, as Glow and Screen Light are built.

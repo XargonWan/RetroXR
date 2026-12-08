@@ -23,7 +23,7 @@
 ##
 ## Overlays use a smoothed-normal copy of each source mesh (cached per mesh) so
 ## hard edges don't tear the inflated hull open at corners. The copy is traced
-## the first time an overlay is shown, not when the object is built.
+## after the overlay first shows, using the source geometry in the meantime.
 class_name PickableHighlight
 extends Node3D
 
@@ -93,6 +93,9 @@ var _source_params: Dictionary = {}
 # Smoothed-normal outline meshes, keyed by source mesh RID. Static so identical
 # meshes across many pickables (e.g. spawned cartridges) share one copy.
 static var _outline_mesh_cache: Dictionary = {}
+# One build across all visible pickables and widgets bounds the work per frame.
+static var _building: Mesh
+static var _build_stale := false
 
 var _is_highlighted:   bool = false
 var _is_ray_held:      bool = false
@@ -143,8 +146,33 @@ func _ready() -> void:
 	if parent.has_signal("dropped"):
 		parent.dropped.connect(_on_hand_dropped)
 
+	AppPrefs.held_outline_changed.connect(_on_held_outline_changed)
 	_connect_pickup_nodes.call_deferred()
 	rebuild_overlays.call_deferred()
+
+
+func _on_held_outline_changed(_on: bool) -> void:
+	if _is_hand_held:
+		_update_state()
+
+
+## On the root of a thing built to be LOOKED AT (a spawn-menu tile's picture or its 3D copy,
+## MenuThumbBaker): nothing points at it or picks it up, so it gets no outline overlays. A real
+## build of one console made 410 of them, 70 ms of the frame it was built in, for a thing that
+## is frozen, stripped of its layers and never highlighted (performance.md, 2026-12-05).
+const META_PICTURE := &"_menu_picture"
+
+
+## Is this highlight's object (or what it is part of) a picture's subject?
+func _for_picture() -> bool:
+	var node: Node = get_parent()
+	for i in 8:
+		if node == null:
+			return false
+		if node.has_meta(META_PICTURE):
+			return true
+		node = node.get_parent()
+	return false
 
 
 ## Rebuild overlays from scratch — call this after the parent's meshes change.
@@ -154,6 +182,8 @@ func rebuild_overlays() -> void:
 			overlay.queue_free()
 	_overlays.clear()
 	_overlay_sources.clear()
+	if _for_picture():
+		return
 
 	var parent := get_parent()
 	if parent:
@@ -168,13 +198,8 @@ func _collect_overlays(node: Node) -> void:
 		if child is MeshInstance3D and not child.is_in_group("outline_exclude"):
 			var src := child as MeshInstance3D
 			var overlay := MeshInstance3D.new()
-			# No mesh yet: the smoothed copy is traced the first time this overlay
-			# SHOWS (_set_overlays_visible, _process). Traced here, every pickable's
-			# copies were built in its _ready, and a restore paid for all of them at
-			# once: 1,372 traces in a 151-object room, each surface_get_arrays a
-			# round trip to a render thread busy uploading that room's textures --
-			# the largest single cost of the restore (DevTools/perf/restore_perf_probe,
-			# 2026-11-10). Most objects in a room are never outlined at all.
+			# A restored room can contain thousands of these. Leave them empty
+			# until visible, then use the source mesh while its smooth copy builds.
 			overlay.mesh = null
 			overlay.transform = parent_inv * src.global_transform
 			overlay.material_override = _mask_material
@@ -278,8 +303,10 @@ func _update_state() -> void:
 		_set_color(locate_color)
 		_set_overlays_visible(true)
 	elif _is_hand_held:
-		_set_color(held_color)
-		_set_overlays_visible(true)
+		# Options > General > "Outline Held Objects" (AppPrefs.held_outline, default off).
+		if AppPrefs.held_outline:
+			_set_color(held_color)
+		_set_overlays_visible(AppPrefs.held_outline)
 	elif _is_ray_held:
 		_set_color(ray_color)
 		_set_overlays_visible(true)
@@ -346,11 +373,9 @@ func _set_overlays_visible(shown: bool) -> void:
 		var overlay := _overlays[i]
 		if not is_instance_valid(overlay):
 			continue
-		if shown and i < _overlay_sources.size() and is_instance_valid(_overlay_sources[i]):
+		if shown and is_instance_valid(_overlay_sources[i]) and _overlay_sources[i].is_visible_in_tree():
 			var src := _overlay_sources[i]
 			var was_hidden := not overlay.visible
-			# First show: trace it now (see _collect_overlays). Cached per mesh, so
-			# a second object of the same model pays nothing.
 			var outline_mesh := _get_outline_mesh(src.mesh)
 			if overlay.mesh != outline_mesh:
 				overlay.mesh = outline_mesh
@@ -364,7 +389,7 @@ func _set_overlays_visible(shown: bool) -> void:
 				# then spends the first frame sliding the overlay in from the stale
 				# pose, which is the frame the player sees.
 				overlay.reset_physics_interpolation()
-			overlay.visible = src.is_visible_in_tree()
+			overlay.visible = true
 		else:
 			overlay.visible = false
 
@@ -374,12 +399,16 @@ func _process(_delta: float) -> void:
 	for i in range(mini(_overlays.size(), _overlay_sources.size())):
 		var overlay := _overlays[i]
 		var src := _overlay_sources[i]
-		if is_instance_valid(overlay) and is_instance_valid(src):
+		if not is_instance_valid(overlay):
+			continue
+		if is_instance_valid(src) and src.is_visible_in_tree():
 			var outline_mesh := _get_outline_mesh(src.mesh)
 			if overlay.mesh != outline_mesh:
 				overlay.mesh = outline_mesh
 			overlay.transform = parent_inv * src.global_transform
-			overlay.visible = src.is_visible_in_tree()
+			overlay.visible = true
+		else:
+			overlay.visible = false
 
 
 func _set_color(color: Color) -> void:
@@ -403,7 +432,10 @@ func _sync_material_params() -> void:
 ## overlay asking for it traces it again.
 static func forget_outline_mesh(src_mesh: Mesh) -> void:
 	if src_mesh != null:
+		if _building == src_mesh:
+			_build_stale = true
 		_outline_mesh_cache.erase(src_mesh.get_rid())
+		MeshArraysCache.forget(src_mesh)
 
 
 static func _get_outline_mesh(src_mesh: Mesh) -> Mesh:
@@ -413,48 +445,99 @@ static func _get_outline_mesh(src_mesh: Mesh) -> Mesh:
 	var cached: Mesh = _outline_mesh_cache.get(key)
 	if cached:
 		return cached
-	var smoothed := _build_smoothed_mesh(src_mesh)
-	_outline_mesh_cache[key] = smoothed
-	return smoothed
+	if _building == null:
+		_building = src_mesh
+		_build_stale = false
+		_prepare_outline(src_mesh)
+	return src_mesh
 
 
-## Copy of src_mesh with normals averaged across vertices that share a position.
-## Hard edges duplicate vertices with diverging face normals; inflating along
-## those tears the hull open at corners, so the outline copy needs them merged.
-static func _build_smoothed_mesh(src_mesh: Mesh) -> Mesh:
-	var snap := Vector3(1e-4, 1e-4, 1e-4)
-	var accum: Dictionary = {}
-	var all_arrays: Array = []
+## Only the source mesh is needed to draw the first frame. Read and upload at most
+## one surface per frame, and give the vertex loop immutable arrays on a worker.
+static func _prepare_outline(src_mesh: Mesh) -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var count := src_mesh.get_surface_count()
+	var surfs: Array = []
+	for s in count:
+		await tree.process_frame
+		if _build_stale:
+			_building = null
+			return
+		surfs.append(MeshArraysCache.surface(src_mesh, s).duplicate())
+	var smoothed_all: Variant = MeshArraysCache.derived(src_mesh, OUTLINE_NORMALS_TAG)
+	if _fits(smoothed_all, surfs):
+		_upload_outline(src_mesh, surfs, smoothed_all)
+	else:
+		BackgroundTask.start(func() -> void:
+			var normals := _smooth_normals(surfs)
+			_upload_outline.call_deferred(src_mesh, surfs, normals, true), false, "smooth outline normals")
 
-	for s in src_mesh.get_surface_count():
-		var arrays := src_mesh.surface_get_arrays(s)
-		all_arrays.append(arrays)
-		var normals_v = arrays[Mesh.ARRAY_NORMAL]
-		if normals_v == null:
-			continue
-		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var normals: PackedVector3Array = normals_v
-		for i in verts.size():
-			var k := verts[i].snapped(snap)
-			accum[k] = accum.get(k, Vector3.ZERO) + normals[i]
 
+static func _upload_outline(src_mesh: Mesh, surfs: Array, normals: Array, save_normals := false) -> void:
+	if _build_stale:
+		_building = null
+		return
+	if save_normals:
+		MeshArraysCache.keep_derived(src_mesh, OUTLINE_NORMALS_TAG, normals)
+	var tree := Engine.get_main_loop() as SceneTree
 	var out := ArrayMesh.new()
-	for s in src_mesh.get_surface_count():
-		var arrays: Array = all_arrays[s]
-		var normals_v = arrays[Mesh.ARRAY_NORMAL]
-		if normals_v != null:
-			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-			var normals: PackedVector3Array = normals_v
-			var smoothed := PackedVector3Array()
-			smoothed.resize(verts.size())
-			for i in verts.size():
-				var n: Vector3 = accum[verts[i].snapped(snap)]
-				smoothed[i] = n.normalized() if n.length_squared() > 1e-12 else normals[i]
-			arrays[Mesh.ARRAY_NORMAL] = smoothed
+	for s in surfs.size():
+		await tree.process_frame
+		if _build_stale:
+			_building = null
+			return
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = (surfs[s] as Array)[1]
+		arrays[Mesh.ARRAY_NORMAL] = normals[s]
+		arrays[Mesh.ARRAY_INDEX] = (surfs[s] as Array)[3]
 		# surface_get_primitive_type is only exposed on ArrayMesh; PrimitiveMesh
 		# surfaces are always triangles.
 		var primitive := Mesh.PRIMITIVE_TRIANGLES
 		if src_mesh is ArrayMesh:
 			primitive = (src_mesh as ArrayMesh).surface_get_primitive_type(s)
 		out.add_surface_from_arrays(primitive, arrays)
+	_outline_mesh_cache[src_mesh.get_rid()] = out
+	_building = null
+
+
+const OUTLINE_NORMALS_TAG := "outline_normals"
+
+
+## Smoothed normals kept on disk still match these surfaces (one array a surface, one normal a vertex).
+static func _fits(kept: Variant, surfs: Array) -> bool:
+	if not (kept is Array) or (kept as Array).size() != surfs.size():
+		return false
+	for s in surfs.size():
+		var n: Variant = (kept as Array)[s]
+		if not (n is PackedVector3Array) or (n as PackedVector3Array).size() != ((surfs[s] as Array)[1] as PackedVector3Array).size():
+			return false
+	return true
+
+
+## Each vertex's normal summed with every other at the same (snapped) position, across all surfaces.
+static func _smooth_normals(surfs: Array) -> Array:
+	var snap := Vector3(1e-4, 1e-4, 1e-4)
+	var accum: Dictionary = {}
+	var keys: Array = []
+	for arr: Array in surfs:
+		var verts: PackedVector3Array = arr[1]
+		var normals: PackedVector3Array = arr[2]
+		var surf_keys := PackedVector3Array()
+		surf_keys.resize(verts.size())
+		for i in verts.size():
+			var k := verts[i].snapped(snap)
+			surf_keys[i] = k
+			accum[k] = accum.get(k, Vector3.ZERO) + normals[i]
+		keys.append(surf_keys)
+	var out: Array = []
+	for s in surfs.size():
+		var normals: PackedVector3Array = (surfs[s] as Array)[2]
+		var surf_keys: PackedVector3Array = keys[s]
+		var smoothed := PackedVector3Array()
+		smoothed.resize(surf_keys.size())
+		for i in surf_keys.size():
+			var n: Vector3 = accum[surf_keys[i]]
+			smoothed[i] = n.normalized() if n.length_squared() > 1e-12 else normals[i]
+		out.append(smoothed)
 	return out

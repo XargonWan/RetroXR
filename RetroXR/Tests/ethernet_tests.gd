@@ -55,6 +55,9 @@ func _ready() -> void:
 		_test_catalog()
 	if _want("options"):
 		_test_forced_options()
+	if _want("dreamcast"):
+		_test_dreamcast_bay()
+		await _test_dreamcast_stock()
 	if _want("hub"):
 		await _test_hub_scene()
 	if _want("adapter"):
@@ -66,6 +69,8 @@ func _ready() -> void:
 		await _test_lan_through_a_hub()
 	if _want("mixed"):
 		await _test_gamecubes_and_ps2s_share_a_hub()
+	if _want("xbox"):
+		await _test_xbox_system_link()
 	if _want("card_out"):
 		await _test_card_out_takes_the_console_off()
 	if _want("cover"):
@@ -282,6 +287,64 @@ func _test_forced_options() -> void:
 	_ok(ForcedCoreOptions.ethernet_adapter("mednafen_psx_hw", "psx", [NETWORK_ADAPTER]).is_empty()
 		and ForcedCoreOptions.ethernet_adapter("play", "ps2", [NETWORK_ADAPTER]).is_empty(),
 		"options/ and a core with no cable is told nothing")
+	# The Dreamcast's Broadband Adapter: flycast emulates it, and the fork's link makes its port the cable.
+	_eq(ForcedCoreOptions.ethernet_adapter("flycast", "dreamcast", ["dreamcast_modem"]),
+		{"reicast_emulate_bba": "disabled", "reicast_bba_link": "disabled"},
+		"options/ a Dreamcast with its modem has no Broadband Adapter")
+	_eq(ForcedCoreOptions.ethernet_adapter("flycast", "dreamcast", ["dreamcast_broadband_adapter"]),
+		{"reicast_emulate_bba": "enabled", "reicast_bba_link": "enabled"},
+		"options/ with the Broadband Adapter in the bay, flycast emulates it on the cable")
+	_ok(ForcedCoreOptions.ethernet_adapter("flycast", "naomi", ["dreamcast_broadband_adapter"]).is_empty(),
+		"options/ and NAOMI on the same core is told nothing")
+
+
+## The game's own Dreamcast: its case has the modem molded on, so it grows the bay's
+## socket with nothing in it, and the Broadband Adapter's plain box slides into its
+## right rear corner with its rear end, and the RJ45 on it, out of the back.
+func _test_dreamcast_stock() -> void:
+	var tag := "dreamcast/stock/ "
+	var sys := await _console("dreamcast")
+	_ok(sys.get_model() is RetroSystemModelDreamcast, tag + "the game's own model")
+	var zone := sys.expansion_hardware().unit_socket("dreamcast_bay")
+	_ok(zone != null, tag + "it grows the bay's socket")
+	_ok(Array(sys.expansion_ids()).is_empty(), tag + "with no modem seeded: the case draws one",
+		str(sys.expansion_ids()))
+	_eq(sys.all_forced_options("flycast").get("reicast_bba_link"), "disabled", tag + "a bare console has no adapter")
+	var card := await _unit("dreamcast_broadband_adapter")
+	sys.restore_expansion(card)
+	await _wait(10)
+	_eq(card.get_host(), sys, tag + "the Broadband Adapter seats")
+	var box := sys.body_aabb()
+	var s := card.size()
+	var mid := sys.to_local(card.global_position)
+	_ok(mid.x + s.x * 0.5 <= box.end.x + 0.0005 and mid.x > box.end.x - 0.05 and mid.z - s.z * 0.5 < box.position.z,
+		tag + "in the right rear corner, its rear end out of the back", "middle %s, console %s" % [mid, box])
+	var port := card.get_ethernet_port()
+	_ok(port != null, tag + "it grows its RJ45 socket")
+	if port != null:
+		var at := sys.to_local(port.global_position)
+		var out := sys.global_basis.inverse() * port.global_basis.z
+		_ok(at.z < box.position.z and out.z < -0.99, tag + "outside the back, facing out of it", "at %s, +Z %s" % [at, out])
+		_eq(port.get_machine(), sys, tag + "and it is the console's")
+	_eq(sys.all_forced_options("flycast").get("reicast_emulate_bba"), "enabled", tag + "flycast emulates the adapter")
+	_eq(sys.all_forced_options("flycast").get("reicast_bba_link"), "enabled", tag + "on the cable")
+	await _clear()
+
+
+func _test_dreamcast_bay() -> void:
+	_eq(ExpansionCatalog.socket_of("dreamcast_modem"), "dreamcast_bay", "dreamcast/ the modem goes in the bay")
+	_eq(ExpansionCatalog.socket_of("dreamcast_broadband_adapter"), "dreamcast_bay", "dreamcast/ and so does the Broadband Adapter")
+	_ok(ExpansionCatalog.unit_sockets_for_host("dreamcast").has("dreamcast_bay"), "dreamcast/ so a Dreamcast grows that socket")
+	_eq(ExpansionCatalog.default_occupant_for("dreamcast", "dreamcast_bay"), "dreamcast_modem",
+		"dreamcast/ a fresh Dreamcast comes with the modem in its bay")
+	_eq(ExpansionCatalog.default_occupant_for("dreamcast"), "", "dreamcast/ and nothing on the shared socket")
+	_eq(ExpansionCatalog.default_occupant_for("n64"), "jumper_pak", "dreamcast/ the N64's Jumper Pak is unchanged")
+	_eq(ExpansionCatalog.ethernet_port_of("dreamcast_broadband_adapter"), 4,
+		"dreamcast/ the Broadband Adapter is link port 4, past the four controller sockets")
+	_eq(ExpansionCatalog.ethernet_port_of("dreamcast_modem"), -1, "dreamcast/ the modem has no RJ45")
+	_eq(ExpansionCatalog.network_adapter_for("dreamcast"), "dreamcast_broadband_adapter",
+		"dreamcast/ a Dreamcast's adapter is the Broadband Adapter")
+	_ok(not ExpansionCatalog.host_takes_top_unit("dreamcast"), "dreamcast/ and nothing stands on a Dreamcast's roof")
 
 
 # ── the hub ───────────────────────────────────────────────────────────────────
@@ -527,6 +590,55 @@ func _test_gamecubes_and_ps2s_share_a_hub() -> void:
 		"mixed/ each console attached on its own adapter's port")
 	_eq((leads[0].held_machines() as Array).size(), 3, "mixed/ and it is joined")
 	_eq(gc_a.net_link_bus().size(), 3, "mixed/ netplay groups the GameCubes with the PlayStation 2")
+	await _clear()
+
+
+## System link, as it was played: two Xboxes and one lead between the sockets on
+## their backs (a crossover cable), and an Xbox on a hub beside a PlayStation 2.
+## The socket is the console's own on every Xbox, on xemu's link port 0.
+func _test_xbox_system_link() -> void:
+	var a := await _console("xbox", "LinkXbox_A")
+	var b := await _console("xbox", "LinkXbox_B")
+	var socket_a := a.get_node_or_null("EthernetPort") as EthernetPort
+	var socket_b := b.get_node_or_null("EthernetPort") as EthernetPort
+	_ok(socket_a != null and socket_b != null, "xbox/ every Xbox has its socket, no card needed")
+	if socket_a == null or socket_b == null:
+		await _clear()
+		return
+	_eq(socket_a.get_machine(), a, "xbox/ and the socket is the console's")
+	_eq(a.all_forced_options("xemu").get("xemu_console"), "1", "xbox/ an Xbox alone is console 1")
+	var lead := _lead("XboxLead")
+	await get_tree().process_frame
+	socket_a.pick_up_object(lead.get_node("PlugA0"))
+	socket_b.pick_up_object(lead.get_node("PlugB0"))
+	await get_tree().process_frame
+	lead._resolve()
+	_eq(_ports_of(lead.linked_machines()), {"LinkXbox_A": 0, "LinkXbox_B": 0},
+		"xbox/ one lead joins two Xboxes, each on link port 0")
+	_eq((lead.held_machines() as Array).size(), 2, "xbox/ and the pair is joined")
+	_eq(a.net_link_bus().size(), 2, "xbox/ the sweep finds the other Xbox")
+
+	_pull(socket_b)
+	await get_tree().process_frame
+	lead._resolve()
+	_eq((lead.held_machines() as Array).size(), 0, "xbox/ pulling one end leaves no LAN")
+
+	# An Xbox and a PlayStation 2 on one hub: one LAN, each on its own port.
+	var ps2 := await _cabled_console("ps2", "LinkPS2")
+	var hub := _hub()
+	var leads: Array[EthernetCable] = [_lead("XboxHubLead_A"), _lead("XboxHubLead_P")]
+	await get_tree().process_frame
+	_pull(socket_a)
+	await get_tree().process_frame
+	socket_a.pick_up_object(leads[0].get_node("PlugA0"))
+	hub.sockets()[0].pick_up_object(leads[0].get_node("PlugB0"))
+	_socket_of(ps2).pick_up_object(leads[1].get_node("PlugA0"))
+	hub.sockets()[1].pick_up_object(leads[1].get_node("PlugB0"))
+	await get_tree().process_frame
+	for l in leads:
+		l._resolve()
+	_eq(_ports_of(leads[0].linked_machines()), {"LinkXbox_A": 0, "LinkPS2": 1},
+		"xbox/ an Xbox shares a hub with a PlayStation 2, each on its own port")
 	await _clear()
 
 

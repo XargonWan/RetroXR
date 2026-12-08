@@ -37,6 +37,16 @@ const PACK_PANEL_PATH := "res://Scenes/UI/bsx_pack_panel.tscn"
 ## back-filled when the cartridge is inserted into a console — used to resolve
 ## the core name for the save-recovery list.
 @export var systemid: String = ""
+## What physical medium this piece is (MediaForm.KIND_*): a C64 .crt a cartridge, a
+## .tap a cassette, a .d64 a 5.25-inch disk. Set by the spawner and saved with the
+## room; empty, it is worked out from systemid and rom_path in _ready, so a piece
+## from an older save gets the same answer. Slots that take only some kinds
+## (RetroSystemModel.accepted_media_kinds, a unit row's media_kinds) read it.
+@export var media_kind: String = ""
+
+## Built for the menu (MenuThumbBaker, a case's hubs on a tile), not the room: its label is kept at a tile's size
+## (MediaArtCache). Set before _ready.
+var for_picture := false
 
 ## A shell the player asked for at spawn, overriding the one the ROM shipped in.
 ## A CartridgeShellPalette id; empty, or an id the palette does not hold, is the
@@ -200,6 +210,8 @@ func desktop_click_action() -> void:
 func _ready() -> void:
 	if save_id.is_empty():
 		save_id = "%08x%08x" % [randi(), randi()]
+	if media_kind.is_empty():
+		media_kind = MediaForm.kind_for(systemid, rom_path)
 	_update_label()
 	_apply_system_size()
 	_apply_cart_model()
@@ -275,6 +287,15 @@ static func uses_fallback_market(p_systemid: String, p_rom_path: String) -> bool
 ## a Quest (an N64 cart in a room restore) when it was not.
 static func body_model_for(p_systemid: String, p_rom_path: String, p_body_region: String,
 		p_shell_preset: StringName, p_fallback_market := "") -> String:
+	# Bodies that mods added alongside the system default are checked first. The player
+	# may have forced one, or an added row may claim this ROM while the body is on Auto.
+	var added := ModCartShells.added_model(p_systemid, p_rom_path, p_body_region)
+	if not added.is_empty():
+		return added
+	# The Standard button keeps the added bodies off this cartridge. From here on it
+	# means Auto, so the default body is picked from the ROM.
+	if p_body_region == ModCartShells.STANDARD_BODY:
+		p_body_region = ""
 	# A mod's shells for this system stand in for the game's own, all of them. The
 	# camera stays a camera: its ROM, or one of its colors, asks for the mod's camera
 	# body, or the game's if the mod has none.
@@ -332,23 +353,15 @@ func _apply_cart_model() -> void:
 		ArcadeShadowBudget.trim(glb)    # a bare PCB: its chips and capacitors are all under 10 cm
 	# Moulded plastic exported with a high metallicFactor reads as a dark mirror
 	# rather than a grey shell — the NES cart ships metallic 0.76.
-	var mod_shell := ModCartShells.has(systemid)
+	var mod_shell := ModCartShells.is_mod_body(systemid, path)
 	# A mod's body is its author's own PBR, like the game's own authored ones.
 	if not _AUTHORED_MATERIALS.has(systemid) and not mod_shell:
 		ModelMaterialFix.demetal(glb)
 	if systemid == "n64dd" and Nintendo64DD.is_dev_disk(rom_path):
 		Nintendo64DD.paint_dev_disk(glb)
-	# The camera, the game's or a mod's: in the camera's own colors (GbCameraShell).
-	if GbCartShell.is_shell(systemid) and GbCameraShell.is_camera_model(glb):
-		_paint_camera(glb)
-	else:
-		# The mod's shell colour (only where it said which of its materials are shell
-		# plastic; otherwise the body keeps its own whatever was asked for), else the
-		# game's own shell's for this ROM; then whatever else that shell puts on (a
-		# PAL Super Famicom cartridge's rear sticker).
-		var finish := ModCartShells.shell_finish(systemid, rom_path, path, fallback_market)
-		if not finish.is_empty():
-			_paint_shell(glb, str(finish["palette"]), StringName(str(finish["preset"])))
+	# Its shell's color, then whatever else that shell puts on (a PAL Super Famicom
+	# cartridge's rear sticker); a camera has none.
+	if not _paint_model(glb, path):
 		ModCartShells.dress_body(glb, systemid, rom_path, path, fallback_market)
 	for nm: String in _LABEL_MESHES:
 		_model_label = glb.find_child(nm, true, false) as MeshInstance3D
@@ -363,6 +376,42 @@ func _apply_cart_model() -> void:
 	var shutter := get_node_or_null("Shutter")
 	if shutter != null:
 		shutter.queue_free()
+
+
+## Paint the body at `path` in the shell this cartridge asks for. True for the
+## camera, the game's or a mod's, which wears the camera's own colors (GbCameraShell).
+## Otherwise the mod's shell color (only where it said which of its materials are
+## shell plastic; a body that named none keeps its own whatever was asked for), else
+## the game's own shell's for this ROM.
+func _paint_model(glb: Node3D, path: String) -> bool:
+	if GbCartShell.is_shell(systemid) and GbCameraShell.is_camera_model(glb):
+		_paint_camera(glb)
+		return true
+	var finish := ModCartShells.shell_finish(systemid, rom_path, path, fallback_market)
+	if not finish.is_empty():
+		_paint_shell(glb, str(finish["palette"]), StringName(str(finish["preset"])))
+	return false
+
+
+## Take another shell and paint the body already built in it: what the spawn
+## menu's hold card does to its pictures while a color is picked or mixed
+## (CartBodyPictures). CartridgeColor keeps every surface's own material, so a
+## shell is painted over the last as over a new body. False, and nothing
+## painted, when that shell goes with ANOTHER body (a Game Boy Color swatch on a
+## Game Boy cartridge left on Auto): a body is built once, so the caller builds
+## a new cartridge.
+func reshell(preset: StringName, color: String, flake: bool) -> bool:
+	var before := _body_model()
+	shell_preset = preset
+	shell_color = color
+	shell_flake = flake
+	var now := _body_model()
+	if now != before:
+		return false
+	var glb := get_node_or_null("CartModel") as Node3D
+	if glb != null:
+		_paint_model(glb, now)
+	return true
 
 
 ## The camera's color: a mixed one, else the one forced if it is the camera's or the
@@ -610,7 +659,23 @@ func _update_label() -> void:
 ## Does this cartridge take its box from MediaDimensions.CART_SIZES? A disc of the arcade system
 ## does not, though its systemid has a row there: the row is the BOARD's.
 func _has_box_size() -> bool:
-	return MediaDimensions.has_cart_size(systemid)
+	return MediaDimensions.has_cart_size(systemid) or kind() == MediaForm.KIND_TAPE
+
+
+## Effective density of a moulded cartridge: a hollow shell with a board inside. Fitted to real
+## weights against CART_SIZES (NES ~130 g, SNES ~115 g, Genesis ~70 g, GBA ~10 g all land within
+## about 20%), so one number covers every system and a mod's shell.
+const SHELL_DENSITY := 500.0
+
+
+## The cart's real weight from its size. The scene sets none, so every cart weighed Godot's
+## default 1 kg: it shoved whatever it hit and counted as a "support" HeldObjectPhysics lifts
+## things out of.
+func _apply_media_mass(s: Vector3) -> void:
+	var kg := maxf(0.002, s.x * s.y * s.z * SHELL_DENSITY)
+	if not is_equal_approx(mass, kg):
+		mass = kg
+		print_verbose("[Cartridge] %s (%s): mass %.3f kg from %s" % [name, systemid, kg, s])
 
 
 ## Resize the generic cartridge to this system's real-world dimensions
@@ -621,6 +686,7 @@ func _apply_system_size() -> void:
 	if not _has_box_size():
 		return
 	var s := _cart_size()
+	_apply_media_mass(s)
 
 	var body := get_node_or_null("CartridgeMesh") as MeshInstance3D
 	if body and body.mesh is BoxMesh:
@@ -686,6 +752,41 @@ func _apply_system_size() -> void:
 		pointer_col.shape = pshape
 
 	_apply_floppy_shell()
+	_apply_tape_shell()
+
+
+## The kind this piece is, worked out if nothing set it yet (a piece built in code
+## before _ready).
+func kind() -> String:
+	return media_kind if not media_kind.is_empty() else MediaForm.kind_for(systemid, rom_path)
+
+
+## A cassette instead of a cartridge, for a tape game (MediaForm.KIND_TAPE: a C64
+## .tap or .t64): the game's own Compact Cassette (CompactCassette, generic/
+## audio-cassette) in place of the box, its side A on +Z like a cartridge's label
+## and its head edge at -Y where a cartridge's connector is, so it goes into a
+## Datasette head edge first. Its side A label carries the scraped art, or plain
+## paper with the game's name written on it. Idempotent, like the disks' dress.
+func _apply_tape_shell() -> void:
+	if kind() != MediaForm.KIND_TAPE or has_node("CartModel"):
+		return
+	if get_node_or_null("TapeShell") == null:
+		var tape := CompactCassette.new()
+		tape.name = "TapeShell"
+		add_child(tape)
+		print_verbose("[Media] %s: a tape, wearing the compact cassette" % rom_path.get_file())
+	for n: String in ["CartridgeMesh", "LabelMesh"]:
+		var hide := get_node_or_null(n) as Node3D
+		if hide != null:
+			hide.visible = false
+	var lbl := get_node_or_null("GameLabel") as Label3D
+	if lbl != null and lbl.position != CompactCassette.TITLE_AT:
+		CompactCassette.write_on_label(lbl)
+
+
+## The cassette a tape piece wears, or null.
+func tape_shell() -> CompactCassette:
+	return get_node_or_null("TapeShell") as CompactCassette
 
 
 ## A 3.5-inch disk instead of a moulded cartridge, for the machines that loaded
@@ -702,9 +803,10 @@ func _apply_system_size() -> void:
 ## Fresh materials, never the scene's: cartridge.tscn's Mat_cart and Mat_label are
 ## shared sub_resources, so tinting one would repaint every cartridge in the room.
 func _apply_floppy_shell() -> void:
-	if not MediaDimensions.uses_floppy(systemid) or has_node("CartModel"):
+	var k := kind()
+	if (k != MediaForm.KIND_FLOPPY and k != MediaForm.KIND_FLOPPY_525) or has_node("CartModel"):
 		return
-	if MediaDimensions.uses_floppy_525(systemid):
+	if k == MediaForm.KIND_FLOPPY_525:
 		_apply_minifloppy_shell()
 		return
 	var s := _cart_size()
@@ -1031,7 +1133,9 @@ func _title_on_model_face() -> void:
 func _lay_label_art(node_name: String, tex: Texture2D, area: AABB, edge := false) -> MeshInstance3D:
 	# Fit-within, so art of any aspect is never stretched to the recess.
 	var fit := Vector2(area.size.x, area.size.z if edge else area.size.y)
-	var ar := float(tex.get_width()) / maxf(float(tex.get_height()), 1.0)
+	# The scan's own shape: a compressed texture is padded to 4 px blocks (MediaArtCache).
+	var scan := MediaArtCache.source_size(tex)
+	var ar := float(scan.x) / maxf(float(scan.y), 1.0)
 	if fit.x / maxf(fit.y, 0.0001) > ar:
 		fit.x = fit.y * ar
 	else:
@@ -1050,9 +1154,9 @@ func _lay_label_art(node_name: String, tex: Texture2D, area: AABB, edge := false
 	var lm := StandardMaterial3D.new()
 	lm.albedo_color = Color.WHITE
 	lm.albedo_texture = tex
-	# A sticker cut to its own silhouette carries transparent corners.
-	var img := tex.get_image()
-	if img != null and img.detect_alpha() != Image.ALPHA_NONE:
+	# A sticker cut to its own silhouette carries transparent corners (asked of what the texture was made from: a
+	# compressed label cannot be read pixel by pixel, MediaArtCache).
+	if MediaArtCache.has_alpha(tex):
 		lm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 		lm.alpha_scissor_threshold = 0.5
 	art.set_surface_override_material(0, lm)
@@ -1079,7 +1183,7 @@ func _dress_spine_label(sticker: Texture2D) -> void:
 	var strip := _label_face_bounds(strip_mi, 1)
 	if strip.size.x <= 0.0001 or strip.size.z <= 0.0001 or strip.size.y > 0.001:
 		return
-	var spine := MediaDimensions.load_spine_texture(systemid, rom_path)
+	var spine := MediaDimensions.load_spine_texture(systemid, rom_path, for_picture)
 	if spine != null:
 		_lay_label_art("ModelSpineArt", spine, strip, true)
 	elif sticker == null:
@@ -1099,9 +1203,16 @@ func spine_strip_mesh() -> MeshInstance3D:
 ## when there is no art.
 func _dress_uv_label(tex: Texture2D) -> void:
 	var model := get_node_or_null("CartModel")
-	if tex == null or model == null or CartridgeLabel.apply_texture(model, tex) != OK:
+	var err := ERR_UNAVAILABLE if tex == null or model == null else CartridgeLabel.apply_texture(model, tex)
+	if err != OK:
+		print("[Cartridge] %s: the title goes on the sticker (art %s, model %s: %s)" % [rom_path.get_file(),
+			"none" if tex == null else "%dx%d" % [tex.get_width(), tex.get_height()],
+			_body_model().get_file() if model != null else "none", CartridgeLabel.describe_failure(model, err)])
 		_title_on_model_face()
 		return
+	if not for_picture:
+		print("[Cartridge] %s: label art %dx%d painted on %s" % [rom_path.get_file(), tex.get_width(), tex.get_height(),
+			_body_model().get_file()])
 	var glbl := get_node_or_null("GameLabel") as Label3D
 	if glbl != null:
 		glbl.visible = false
@@ -1128,16 +1239,70 @@ func _title_on_spine(strip: AABB) -> void:
 	lbl.transform = Transform3D(_EDGE_BASIS, Vector3(c.x, strip.position.y - 0.0003, c.z))
 
 
-## Apply the scraped "support" label art onto the label face. Missing art keeps
-## the existing generic label + title text fallback. Fresh material every time —
-## never mutate the shared Mat_label sub_resource.
+var _label_loader: MediaLabelLoader = null
+var _title_waits := false
+
+
+## The scraped "support" label art, onto the label face (_dress_label_art). One already made (by the menu's baker for
+## this object, or for another copy of the same game) goes on at once; otherwise the scan is decoded and compressed off
+## the main thread (MediaLabelLoader, as a disc's is) and goes on when it lands: decoded here, a 600 px scan was
+## ~25 ms of the frame a cartridge appeared in, and it stayed raw RGBA8 (1.6 MiB a Game Boy label on a Quest).
 func _apply_label_art() -> void:
-	var tex := MediaDimensions.load_label_texture(systemid, rom_path)
+	# An arcade board's sticker is composed from two pictures; one prepared for this very object is handed over once.
+	if ArcadeProfiles.is_cabinet_system(systemid) or MediaDimensions.prepared_labels.has(rom_path):
+		_dress_label_art(MediaDimensions.load_label_texture(systemid, rom_path, for_picture))
+		return
+	var paths := MediaDimensions.media_image_paths(systemid, rom_path, "label")
+	if paths.is_empty():
+		if not for_picture:
+			print("[Cartridge] %s: no label scan in media/label of %s" % [rom_path.get_file(),
+				RomLibrary.rom_dirs_for_system(systemid)])
+		_dress_label_art(null)
+		return
+	var have := MediaArtCache.find(MediaDimensions.media_key(systemid, rom_path, "label"), for_picture)
+	if have != null:
+		_dress_label_art(have)
+		return
+	var lbl := get_node_or_null("GameLabel") as Label3D
+	if lbl != null and lbl.visible:
+		lbl.visible = false                              # the scan is on its way: no title flashed before it
+		_title_waits = true
+	if _label_loader == null:
+		_label_loader = MediaLabelLoader.new()
+		_label_loader.name = "LabelLoader"
+		_label_loader.picture = for_picture
+		_label_loader.kind = "media:label"
+		_label_loader.art_ready.connect(func(_slot: StringName, tex: Texture2D) -> void:
+			if tex == null:
+				print("[Cartridge] %s: its label scan would not decode" % rom_path.get_file())
+			if _title_waits:
+				_title_waits = false
+				var title := get_node_or_null("GameLabel") as Label3D
+				if title != null:
+					title.visible = true
+			_dress_label_art(tex))
+		add_child(_label_loader)
+	_label_loader.request({&"label": paths[0]})
+
+
+## Put `tex` (null: no scan) on the label face. Missing art keeps the existing generic label + title text fallback.
+## Fresh material every time — never mutate the shared Mat_label sub_resource.
+func _dress_label_art(tex: Texture2D) -> void:
+	# A tape's art goes on its cassette's side A label; the title stays on the paper
+	# when there is none.
+	var tape := tape_shell()
+	if tape != null:
+		if not tape.is_node_ready():
+			await tape.ready
+		tape.set_label("LabelA", tex, _LABEL_PAPER)
+		var title := get_node_or_null("GameLabel") as Label3D
+		if title != null:
+			title.visible = tex == null
+		return
 	if _model_label != null and _SPINE_LABELS.has(systemid):
 		_dress_spine_label(tex)
 		return
-	var uv_label := ModCartShells.uv_label(systemid) if ModCartShells.has(systemid) \
-		else _UV_LABELS.has(systemid)
+	var uv_label := ModCartShells.label_is_uv(systemid, _body_model(), _UV_LABELS.has(systemid))
 	if _model_label != null and uv_label:
 		_dress_uv_label(tex)
 		return
@@ -1171,7 +1336,8 @@ func _apply_label_art() -> void:
 	# Fit-within: shrink one axis of the label region to the texture's aspect so
 	# the art is never stretched (region set by _apply_system_size or the scene).
 	var region := (label_mesh.mesh as BoxMesh).size
-	var aspect := float(tex.get_width()) / maxf(float(tex.get_height()), 1.0)
+	var scan := MediaArtCache.source_size(tex)
+	var aspect := float(scan.x) / maxf(float(scan.y), 1.0)
 	var fitted := Vector2(region.x, region.y)
 	if region.x / maxf(region.y, 0.0001) > aspect:
 		fitted.x = region.y * aspect

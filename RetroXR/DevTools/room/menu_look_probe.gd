@@ -34,6 +34,10 @@ var _games := ""
 var _system := ""
 ## `--tabs=Electronics,Power`: of a page's tabs, only these.
 ## `--pictures --ship --copies -- --no-mods`: the ship step for the menu's things.
+## With `--stale`, only the things whose copies are stale (a file they are built
+## from has changed: MenuThumbBaker.stale_copies, which menu_copy_fresh_tests
+## fails on) or that have no copy yet; every other copy, picture and manifest
+## row is left exactly as it is.
 ## Every token the pages stand for (every system's page, every color a tile
 ## turns to: SpawnView.collect_page_tokens) is built for real, and its picture
 ## (SHIPPED_DIR) and its copy (MenuThumbBaker.SHIPPED_COPIES, MenuCopyShipper)
@@ -44,7 +48,13 @@ var _tabs := PackedStringArray()
 var _pictures := false
 var _ship := false
 var _copies := false
+var _repair := false
 var _wait := 8.0
+## `--tab-wait=S`: seconds on each tab before its still (a page that measures
+## on a worker, OPTIONS > Storage); `--scrolls=N`: N more stills of each tab,
+## each a page further down.
+var _tab_wait := 0.0
+var _scrolls := 0
 var _theme := ""
 ## Never in the tree: only its spawn code is borrowed.
 var _controller: Node3D = null
@@ -64,10 +74,16 @@ func _ready() -> void:
 			_pictures = true
 		elif a == "--ship":
 			_ship = true
+		elif a == "--repair-parts":
+			_repair = true
 		elif a == "--copies":
 			_copies = true
 		elif a.begins_with("--wait="):
 			_wait = float(a.trim_prefix("--wait="))
+		elif a.begins_with("--tab-wait="):
+			_tab_wait = float(a.trim_prefix("--tab-wait="))
+		elif a.begins_with("--scrolls="):
+			_scrolls = int(a.trim_prefix("--scrolls="))
 		elif a.begins_with("--tabs="):
 			_tabs = a.trim_prefix("--tabs=").to_upper().split(",", false)
 		elif a.begins_with("--system="):
@@ -112,6 +128,8 @@ func _ready() -> void:
 					if is_instance_valid(art):
 						art.texture = null
 		print("[lookprobe] pictures: spawn code borrowed from the controller")
+		if _repair:
+			await _repair_parts()
 		if _copies:
 			await _ship_everything()
 			return
@@ -142,11 +160,90 @@ func _ready() -> void:
 			await _settle(30)
 			if _pictures:
 				await get_tree().create_timer(_wait).timeout
+			if _tab_wait > 0.0:
+				await get_tree().create_timer(_tab_wait).timeout
 			await _shoot("%s_%s" % [label, tabs.get_tab_title(i)])
+			for k in _scrolls:
+				for node: Node in tabs.find_children("*", "ScrollContainer", true, false):
+					var sc := node as ScrollContainer
+					if sc.is_visible_in_tree():
+						sc.scroll_vertical += int(sc.size.y * 0.9)
+				await _settle(10)
+				await _shoot("%s_%s_down%d" % [label, tabs.get_tab_title(i), k + 1])
 	if _ship:
 		_ship_pictures()
 	print("[lookprobe] wrote %d stills to %s" % [_shots, ProjectSettings.globalize_path(_out)])
 	get_tree().quit(0)
+
+
+## `--pictures --ship --repair-parts -- --no-mods`: put right the texture parts
+## that were shipped EMPTY (MenuCopyShipper.EMPTY_PART_BYTES), and nothing else.
+## Only the things whose copies draw with one are built; each part is written
+## again under the name it has (its name is its content, so a thing that paints
+## the same picture writes the same file). No copy, picture or manifest is
+## touched. Says how many are still empty: a part whose thing paints differently
+## now has another name, and its copies want the full ship step.
+func _repair_parts() -> void:
+	if not _ship or not Mods.fingerprint().is_empty():
+		print("[lookprobe] --repair-parts needs --ship and no mods (-- --no-mods): mods %s" % [Mods.fingerprint()])
+		get_tree().quit(1)
+		return
+	var parts_dir := MenuCopyShipper.PARTS
+	var empty := PackedStringArray()
+	for file: String in DirAccess.get_files_at(parts_dir):
+		if file.ends_with(".res") and MenuCopyShipper.is_empty_part(parts_dir.path_join(file)):
+			empty.append(file)
+	if empty.is_empty():
+		print("[lookprobe] REPAIR OK: no part is empty")
+		get_tree().quit(0)
+		return
+	var view: Variant = _menu.call("spawn_view")
+	var baker: MenuThumbBaker = view._thumbs
+	var tokens: Array = []
+	for token: String in await view.collect_page_tokens():
+		if not _is_mod_token(token):
+			tokens.append(token)
+	var more: Variant = JSON.parse_string(FileAccess.get_file_as_string(EXTRA_TOKENS))
+	for token: Variant in (more if more is Array else []):
+		if not tokens.has(str(token)):
+			tokens.append(str(token))
+	var wanted: Array = []
+	for token: String in tokens:
+		var file := MenuThumbBaker.SHIPPED_COPIES.path_join(MenuThumbBaker.shipped_name(token).get_basename() + ".scn")
+		if not FileAccess.file_exists(file):
+			continue
+		for dep: String in ResourceLoader.get_dependencies(file):
+			if empty.has(dep.get_slice("::", 2).get_file()) or empty.has(dep.get_file()):
+				wanted.append(token)
+				break
+	print("[lookprobe] repair: %d empty part(s); %d of %d things draw with one: %s" % [empty.size(), wanted.size(),
+		tokens.size(), ", ".join(PackedStringArray(wanted))])
+	MenuThumbBaker.shipping = true
+	MenuThumbBaker.repairing = true
+	var waiting := {}
+	for token: String in wanted:
+		if baker.get_or_request_token(token, true) == null:
+			waiting[token] = true
+	var still := 0
+	var last_left := -1
+	while not waiting.is_empty() and still <= 120:
+		await get_tree().create_timer(1.0).timeout
+		for token: String in waiting.keys():
+			if baker.get_or_request_token(token, true) != null or baker._failed.has(baker._token_key(token)):
+				waiting.erase(token)
+		still = still + 1 if waiting.size() == last_left else 0
+		if waiting.size() != last_left:
+			last_left = waiting.size()
+			print("[lookprobe] repair: %d of %d left" % [waiting.size(), wanted.size()])
+	MenuThumbBaker.shipping = false
+	MenuThumbBaker.repairing = false
+	var left := PackedStringArray()
+	for file: String in empty:
+		if MenuCopyShipper.is_empty_part(parts_dir.path_join(file)):
+			left.append(file)
+	print("[lookprobe] REPAIR %s: %d of %d empty part(s) written again%s" % ["OK" if left.is_empty() else "INCOMPLETE",
+		empty.size() - left.size(), empty.size(), "" if left.is_empty() else "; still empty: " + ", ".join(left)])
+	get_tree().quit(0 if left.is_empty() else 1)
 
 
 ## The ship step (--copies): every token's thing built, its copy and picture shipped.
@@ -160,12 +257,13 @@ func _ship_everything() -> void:
 	MenuThumbBaker.shipping = true
 	var began := Time.get_ticks_msec()
 	var collect_only := "--collect-only" in OS.get_cmdline_user_args()
+	var stale_only := "--stale" in OS.get_cmdline_user_args()
 	# The old copies are set aside, not deleted: what is written now is all there
 	# is, and only once it has been checked whole (_settle_ship) do they go. A
 	# step that fails part way puts them back and exits non-zero.
 	var shipped_dir := ProjectSettings.globalize_path(MenuThumbBaker.SHIPPED_COPIES)
 	var kept_dir := shipped_dir + ".old"
-	if not collect_only:
+	if not collect_only and not stale_only:
 		_remove_tree(kept_dir)
 		if DirAccess.dir_exists_absolute(shipped_dir) and DirAccess.rename_absolute(shipped_dir, kept_dir) != OK:
 			print("[lookprobe] could not set the shipped copies aside: nothing shipped")
@@ -182,6 +280,28 @@ func _ship_everything() -> void:
 	for token: Variant in (more if more is Array else []):
 		if not tokens.has(str(token)):
 			tokens.append(str(token))
+	if stale_only:
+		# Only what has gone stale, or has no copy or no digest yet. The rest keep
+		# their rows, so the manifest written at the end is still the whole of it.
+		var stale: Dictionary = MenuThumbBaker.stale_copies()
+		var kept := 0
+		var again: Array = []
+		for token: String in tokens:
+			var row: Dictionary = MenuThumbBaker.manifest_row(token)
+			if row.is_empty() or str(row.get("d", "")).is_empty() or stale.has(token):
+				again.append(token)
+				print("[lookprobe] stale: %s (%s)" % [token, str(stale.get(token, "never shipped with a digest"))])
+		for token: String in MenuThumbBaker.manifest_tokens():
+			if not again.has(token):
+				baker.shipped_rows[token] = MenuThumbBaker.manifest_row(token)
+				kept += 1
+		print("[lookprobe] --stale: %d to ship again, %d kept as they are" % [again.size(), kept])
+		if again.is_empty():
+			MenuThumbBaker.shipping = false
+			print("[lookprobe] SHIP OK: nothing is stale")
+			get_tree().quit(0)
+			return
+		tokens = again
 	print("[lookprobe] shipping %d things" % tokens.size())
 	# `--collect-only`: the tokens, and nothing built or written.
 	if collect_only:
@@ -224,6 +344,12 @@ func _ship_everything() -> void:
 	MenuThumbBaker.shipping = false
 	var whole := missing.is_empty() and pictures_left_out == 0 and manifest_err == OK \
 		and FileAccess.file_exists(MenuThumbBaker.COPY_MANIFEST)
+	if not whole and stale_only:
+		# Written in place, so there is no old set to put back: say so.
+		print("[lookprobe] SHIP FAILED (--stale): %d with no copy, %d pictures left out, manifest %s. Run the whole step."
+			% [missing.size(), pictures_left_out, error_string(manifest_err)])
+		get_tree().quit(1)
+		return
 	if not whole:
 		# The shipped set stays as it was: the new one is thrown away.
 		_remove_tree(shipped_dir)

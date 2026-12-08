@@ -23,6 +23,9 @@ const PRIORITY_2D := preload("res://Scenes/UI/priority_options_2d.tscn")
 ## Metres in front of the host panel. Far enough to clear it without landing in
 ## a different focal plane from the menu behind it.
 const Z_OFFSET := 0.035
+## How far in front of the host THIS card stands: Z_OFFSET, unless its owner needs
+## room behind it (a card whose choices stand 3D things in boxes behind its holes).
+var z_offset := Z_OFFSET
 const MAX_PANEL_PX_H := 620.0
 const MIN_PANEL_PX_W := 320.0
 
@@ -49,18 +52,34 @@ func _ready() -> void:
 ## host        : the Viewport2Din3D the dropdown lives in
 ## toggle_rect : the toggle's rect in host viewport pixels
 ## options     : [[label, id, (Texture2D)], ...]
+## density     : the host's pixels to one of its logical pixels (2 on the spawn menu, which is
+##               drawn at twice its logical size). The list is laid out in logical pixels and
+##               drawn at the same scale as the panel behind it; `font_size` and `row_px` are
+##               logical. At 1 nothing is scaled, as before.
 func show_for(host: XRToolsViewport2DIn3D, toggle_rect: Rect2, options: Array,
 			  current_id: Variant, font: Font = null, columns: int = 1,
-			  disabled: Array = []) -> void:
+			  disabled: Array = [], density: float = 1.0, font_size: int = 22,
+			  row_px: int = DropdownOptions2D.ROW_H) -> void:
 	var ui := _ensure_ui() as DropdownOptions2D
 	if ui == null:
 		return
-	_size_to(host, toggle_rect, DropdownOptions2D.wanted_size(options.size(), columns,
-		DropdownOptions2D.column_px(options, font, 22)))
-	ui.row_height = DropdownOptions2D.ROW_H
+	ui.set_density(density)
+	ui.list_rows = true
+	var cols := maxi(1, columns)
+	# No narrower than its toggle; wider only for an option that needs it. On an unscaled
+	# panel a column keeps its old 300 pixels.
+	var room := 2.0 * (DropdownOptions2D.PAD + ui.edge())
+	var at_least := 300.0 if density <= 1.01 else maxf(120.0, (toggle_rect.size.x / density - room) / cols - 4.0)
+	# Will it scroll? Only then does a column keep room for the bar.
+	var tall := DropdownOptions2D.wanted_size(options.size(), cols, 0.0, row_px, ui.edge()).y
+	var scrolls := density <= 1.01 or tall > MAX_PANEL_PX_H
+	var want := DropdownOptions2D.wanted_size(options.size(), cols,
+		DropdownOptions2D.column_px(options, font, font_size, at_least, scrolls), row_px, ui.edge())
+	_size_to(host, toggle_rect, want * density, MAX_PANEL_PX_H * density)
+	ui.row_height = row_px
 	ui.set_title("")
-	ui.set_options(options, current_id, font, 22, columns, disabled)
-	_place(host, toggle_rect)
+	ui.set_options(options, current_id, font, font_size, columns, disabled)
+	_place(host, toggle_rect, 6.0 * density)
 
 
 ## A card of ACTIONS rather than of choices: nothing is ticked, the rows are
@@ -105,7 +124,7 @@ func show_card_for(host: XRToolsViewport2DIn3D, anchor: Rect2, want: Vector2) ->
 	at.x = clampf(at.x, px.x * 0.5 + 8.0, maxf(px.x * 0.5 + 8.0, vp.x - px.x * 0.5 - 8.0))
 	at.y = clampf(at.y, px.y * 0.5 + 8.0, maxf(px.y * 0.5 + 8.0, vp.y - px.y * 0.5 - 8.0))
 	_flat_at = Vector3((at.x / vp.x - 0.5) * host.screen_size.x,
-		-(at.y / vp.y - 0.5) * host.screen_size.y, Z_OFFSET)
+		-(at.y / vp.y - 0.5) * host.screen_size.y, z_offset)
 	_host_curve = host.get_node_or_null("CurvedPanel") as CurvedPanel
 	if _host_curve != null and not _host_curve.curve_changed.is_connected(_follow_host):
 		_host_curve.curve_changed.connect(_follow_host)
@@ -151,9 +170,9 @@ func _size_to(host: XRToolsViewport2DIn3D, toggle_rect: Rect2, want: Vector2,
 		resize.call()
 
 
-func _place(host: XRToolsViewport2DIn3D, toggle_rect: Rect2) -> void:
+func _place(host: XRToolsViewport2DIn3D, toggle_rect: Rect2, gap: float = 6.0) -> void:
 	var px := _viewport.viewport_size
-	_flat_at = _local_for(host, toggle_rect, px.x, px.y)
+	_flat_at = _local_for(host, toggle_rect, px.x, px.y, gap)
 	_host_curve = host.get_node_or_null("CurvedPanel") as CurvedPanel
 	if _host_curve != null and not _host_curve.curve_changed.is_connected(_follow_host):
 		_host_curve.curve_changed.connect(_follow_host)
@@ -171,11 +190,13 @@ func _follow_host() -> void:
 		return
 	if not is_instance_valid(_host_curve):
 		position = _flat_at
+		_arrive()
 		if _curve != null:
 			_curve.set_curved(false, false)
 		return
 
-	transform = _host_curve.surface_pose(_flat_at.x, _flat_at.y, Z_OFFSET)
+	transform = _host_curve.surface_pose(_flat_at.x, _flat_at.y, z_offset)
+	_arrive()
 	if _curve == null:
 		return
 
@@ -186,8 +207,16 @@ func _follow_host() -> void:
 	if r <= 0.0:
 		_curve.set_curved(false, false)
 	else:
-		_curve.curve_radius = maxf(r - Z_OFFSET, 0.05)
+		_curve.curve_radius = maxf(r - z_offset, 0.05)
 		_curve.set_curved(true, false)
+
+
+## The card is PUT where it is shown, never moved there: with physics
+## interpolation on, a card opened over another game was drawn for a frame on
+## its way from where it last stood (it slid in from the last tile's place).
+func _arrive() -> void:
+	if is_inside_tree():
+		reset_physics_interpolation()
 
 
 ## Build the quad, its SubViewport, the arc mesh and the option scene now,
@@ -198,6 +227,22 @@ func prewarm() -> void:
 	_ensure_ui()
 
 
+## The card's own quad: what a MenuTileStage stands things behind.
+func screen() -> XRToolsViewport2DIn3D:
+	_ensure_ui()
+	return _viewport
+
+
+## Holes cut in the card (a rect drawn blend_disabled) show what stands behind
+## them, by alpha scissor; otherwise the card is opaque, as every card was.
+func set_see_through(on: bool) -> void:
+	_ensure_ui()
+	var mode := XRToolsViewport2DIn3D.TransparancyMode.SCISSOR if on 		else XRToolsViewport2DIn3D.TransparancyMode.OPAQUE
+	if _viewport.transparent != mode:
+		_viewport.transparent = mode
+		print("[Dropdown] %s: see-through %s, %.3f m in front of its panel" % [name, on, z_offset])
+
+
 func hide_panel() -> void:
 	visible = false
 
@@ -205,9 +250,8 @@ func hide_panel() -> void:
 ## Place the popout just under the toggle, clamped so it cannot hang off the
 ## host panel, and flipped above the toggle when there is no room below.
 func _local_for(host: XRToolsViewport2DIn3D, toggle_rect: Rect2,
-				px_w: float, px_h: float) -> Vector3:
+				px_w: float, px_h: float, gap: float = 6.0) -> Vector3:
 	var vp := host.viewport_size
-	var gap := 6.0
 
 	var x_px := toggle_rect.position.x + toggle_rect.size.x * 0.5
 	var top_px := toggle_rect.position.y + toggle_rect.size.y + gap
@@ -221,7 +265,7 @@ func _local_for(host: XRToolsViewport2DIn3D, toggle_rect: Rect2,
 	return Vector3(
 		(x_px / vp.x - 0.5) * host.screen_size.x,
 		-(y_px / vp.y - 0.5) * host.screen_size.y,
-		Z_OFFSET)
+		z_offset)
 
 
 func _ensure_ui() -> Control:

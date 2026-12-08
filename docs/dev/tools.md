@@ -143,9 +143,50 @@ shows, then the editor's import, and commit both folders:
     res://DevTools/room/menu_look_probe.tscn -- --pictures --ship --copies --no-mods --out=/tmp/ship
 ```
 
+**A copy is frozen as it was built, and so is everything a picture adds to it.** A
+lead's copy holds its plugs' meshes by path (a file of their own is referred to where it
+is) and the stub of cord on each plug as a plain mesh at the place the rope had that cord
+fixed (the plug's `cable_anchor`, which `PlugExit` reads from the model's `CordExit`). Re-bake
+a plug (`extract_mains_plugs.gd`, `extract_rca_plug.gd`) and every copy that wears it draws
+the NEW plug with the OLD stub: the Wii's adapter was shipped with a cord hanging beside its
+redesigned mains plug until the step was run again (2026-12-01). The thing in the room was
+right throughout. Re-run the ship step after any connector re-bake.
+
+**A stale copy fails CI** (`menu_copy_fresh_tests`, 2026-12-01). The manifest keeps, for each
+thing, the files it was built from (`f`: the scenes it is instanced from and the meshes,
+materials, textures and shaders it DRAWS with, hidden parts left out) and a digest of what
+was in them (`d`, `MenuCopySources`; text files are hashed without their line ends). The
+suite reads them again and names every thing whose files have changed. Ship just those:
+
+```bash
+"$godot" --path RetroXR --resolution 640x480 --position 20,20     res://DevTools/room/menu_look_probe.tscn -- --pictures --ship --copies --stale --no-mods --out=/tmp/ship
+```
+
+`--stale` builds only the stale things and those with no copy, and leaves every other copy,
+picture and manifest row as it is (one lead: 17 s, against 8 minutes for all 402). It writes
+in place, so a failed run has no old set to put back: run the whole step then. What it
+cannot see is a change in a SCRIPT that shapes a thing (a catalog row, the pose a lead's
+picture is given), a shader include or an import setting: a script digest would call every
+copy stale on every commit. After such a change run the whole step.
+
+The ship step also learns what each thing loads FRESH now. It used to keep what an earlier
+session on the same machine had learned, mods and all, and the game shipped a Wii adapter
+whose list named a mod's model.
+
+**A painted texture must be shipped with `keep_compressed_buffer` on.** A texture with no
+file of its own (a label painted at run time, a deck's display, a set's screen) is kept as
+a `PortableCompressedTexture2D` part, and outside the editor that class throws its
+compressed data away once the GPU has it: `ResourceSaver` then wrote a texture of no size
+(362 bytes) and the thing drew the missing-texture magenta. 24 parts and 45 copies shipped
+that way (the decks, the sets, the arcade cabinets, every placeholder console) until
+2026-12-01. `-- --pictures --ship --repair-parts --no-mods` puts such parts right and
+nothing else: only the things that draw with an empty part are built, each part is written
+again under the name it has, and no copy, picture or manifest is touched. It says so when
+a part is still empty (its thing paints differently now: that one wants the full step).
+
 It refuses to run with a mod mounted (`--no-mods`: a mod may dress the game's own
-things), clears the old copies, and builds every thing for real (about 90 s on a
-desk). `MenuCopyShipper` writes each mesh and texture with no file of its own ONCE
+things), clears the old copies, and builds every thing for real (476 s for 396
+things on a desk, 2026-12-01; it was about 90 s for the first 236). `MenuCopyShipper` writes each mesh and texture with no file of its own ONCE
 under `parts/`, named by its content, and every copy refers to it: 236 copies are
 20 MB, where saving each whole was 557 MB for 394. A copy that is stale (its model
 changed since) still loads and shows the old look until the step is re-run.

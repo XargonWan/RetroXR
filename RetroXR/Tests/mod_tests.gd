@@ -27,7 +27,7 @@
 extends "res://Tests/test_suite.gd"
 
 ## Cases in this file, NOT counting the guard below.
-const EXPECTED_CASES := 478
+const EXPECTED_CASES := 581
 
 var _only := ""
 var _dir := ""
@@ -57,6 +57,7 @@ func _ready() -> void:
 	if _want("overlay"):     _group_overlay()
 	if _want("standins"):    _group_standins()
 	if _want("cartshell"):   await _group_cartshell()
+	if _want("cartadd"):     await _group_cartadd()
 	if _want("expshell"):    _group_expshell()
 	if _want("tvdefaults"):  _group_tv_defaults()
 	if _want("attach"):      _group_attach()
@@ -404,6 +405,19 @@ func _group_registry() -> void:
 	_eq(str(SystemModelRegistry.resolve("", "nes").get("id", "")),
 		"nes", "registry/shipped default unchanged")
 
+	# A computer's own body outranks the stand-in every computer shares: a mod row for
+	# the 64 is its default, and a computer without one keeps the tower.
+	_eq(str(SystemModelRegistry.resolve("", "c64").get("id", "")), "pc_tower",
+		"registry/a computer defaults to the shared tower")
+	_eq(SystemModelRegistry.register_mod_row(
+		"t.reg:breadbin", {"platform": "c64", "label": "Breadbin", "script": _SCRIPT}, owner), "",
+		"registry/a computer's own row registers")
+	_eq(str(SystemModelRegistry.resolve("", "c64").get("id", "")), "t.reg:breadbin",
+		"registry/a computer's own row beats the shared tower")
+	_eq(str(SystemModelRegistry.resolve("", "vic20").get("id", "")), "pc_tower",
+		"registry/another computer keeps the tower")
+	_ok(SystemModelRegistry.rows_for("c64").size() == 2, "registry/the tower is still offered")
+
 	_ok(not SystemModelRegistry.register_mod_row( "t.reg:box", {"platform": "nes", "label": "X", "script": _SCRIPT}, owner).is_empty(),
 		"registry/duplicate refused")
 	_ok(not SystemModelRegistry.register_mod_row( "nes", {"platform": "nes", "label": "X", "script": _SCRIPT}, owner).is_empty(),
@@ -434,7 +448,21 @@ func _group_registry() -> void:
 	_ok(not SystemModelRegistry.stand_in_ids().has("t.reg:box"),
 		"registry/mod row not in the warm set")
 
+	# A shipped bespoke row a mod replaces in place leaves the boot warm: its shipped
+	# GLB would be loaded and held for the life of the process and never drawn, and
+	# drawing the row would draw the mod's model, which waits for its first spawn.
+	var nes_glb: String = (SystemModelRegistry._ROWS["nes"]["requires"] as Array)[0]
+	var nes_warmed := SystemModelRegistry.is_available("nes")
+	_eq(SystemModelRegistry.bespoke_ids().has("nes"), nes_warmed, "registry/shipped shell in the warm")
+	_eq(SystemModelRegistry.shell_assets().has(nes_glb), nes_warmed, "registry/shipped GLB in the warm")
+	_eq(SystemModelRegistry.override_mod_row(
+		"nes", {"platform": "nes", "label": "Modded NES", "script": _SCRIPT}, owner), "", "registry/shell override registers")
+	_ok(not SystemModelRegistry.bespoke_ids().has("nes"), "registry/overridden shell not drawn by the warm")
+	_ok(not SystemModelRegistry.shell_assets().has(nes_glb), "registry/overridden shell's GLB not loaded by the warm")
+
 	SystemModelRegistry.drop_mod(owner)
+	_eq(SystemModelRegistry.bespoke_ids().has("nes"), nes_warmed, "registry/drop puts the shell back in the warm")
+	_eq(SystemModelRegistry.shell_assets().has(nes_glb), nes_warmed, "registry/drop puts the GLB back in the warm")
 	_ok(SystemModelRegistry.row_for("t.reg:box").is_empty(), "registry/drop removes the row")
 	_eq(str(SystemModelRegistry.resolve("wii", "wii").get("label", "")),
 		"Wii", "registry/drop restores the shipped row")
@@ -448,12 +476,12 @@ func _group_registry() -> void:
 
 func _group_rooms() -> void:
 	# The collapsed descriptor must still describe the shipped rooms exactly.
-	_eq(RoomCatalog.path_of("arcade"), "res://Scenes/MainScene.tscn", "rooms/arcade path")
+	_eq(RoomCatalog.path_of("arcade"), "res://Scenes/StarlightArcadeScene.tscn", "rooms/arcade path")
 	_eq(RoomCatalog.title_of("bedroom"), "90s BEDROOM", "rooms/bedroom loading title")
 	_eq(RoomCatalog.menu_title_of("bedroom"), "90s Bedroom", "rooms/bedroom menu title")
 	_ok(RoomCatalog.has_slots("arcade"), "rooms/arcade keeps slots")
 	_ok(RoomCatalog.has_slots("bedroom"), "rooms/bedroom keeps slots")
-	_eq(RoomCatalog.slot_rooms(), ["arcade", "bedroom", "passthrough"], "rooms/slot rooms")
+	_eq(RoomCatalog.slot_rooms(), ["arcade", "bedroom", "chicago", "passthrough"], "rooms/slot rooms")
 	_ok(not RoomCatalog.has("nope"), "rooms/unknown room is absent")
 
 	var owner := "t.room"
@@ -472,7 +500,7 @@ func _group_rooms() -> void:
 		"rooms/no path refused")
 	RoomCatalog.drop_mod(owner)
 	_ok(not RoomCatalog.has("t.room:attic"), "rooms/drop removes it")
-	_eq(RoomCatalog.ids().size(), 3, "rooms/shipped rooms survive a drop")
+	_eq(RoomCatalog.ids().size(), 4, "rooms/shipped rooms survive a drop")
 
 	# Pad art tracked no owner until the overlay tables were shared, so a mod's
 	# drawing could be registered and never taken back.
@@ -707,6 +735,29 @@ func _group_media() -> void:
 	# A shipped platform must be untouched by any of this.
 	_eq(MediaDimensions.disc_loader("nes"), MediaDimensions.LOADER_NONE,
 		"media/shipped nes unchanged")
+
+	# A game's medium by its file (MediaForm): a mod's "extensions" rows.
+	_eq(MediaForm.kind_for("amiga", "/roms/amiga/Game.adf"), MediaForm.KIND_FLOPPY,
+		"media/an Amiga disk is a 3.5 in floppy, as its system is")
+	_eq(MediaDimensions.register_mod_media("amiga", {"extensions": {".TAP": "tape"}}, "t.kinds"), "",
+		"media/a mod gives a system a per-extension medium")
+	_eq(MediaForm.kind_for("amiga", "/roms/amiga/Game.tap"), MediaForm.KIND_TAPE,
+		"media/its tapes are tapes (the dot and the case do not matter)")
+	_eq(MediaForm.kind_for("amiga", "/roms/amiga/Game.adf"), MediaForm.KIND_FLOPPY,
+		"media/and its other files stay the system's medium")
+	_ok(MediaDimensions.uses_floppy("amiga") and MediaDimensions.cart_size("amiga") == MediaDimensions.FLOPPY_SIZE,
+		"media/an extensions-only row leaves the system's own media answers")
+	_eq(MediaDimensions.cart_size("amiga", "/roms/amiga/Game.tap"), MediaForm.TAPE_SIZE,
+		"media/a tape is cassette-sized")
+	_ok(not MediaDimensions.register_mod_media("amiga", {"extensions": {"tap": "reel"}}, "t.kinds").is_empty(),
+		"media/a kind that is not one is refused")
+	_ok(not MediaDimensions.register_mod_media("amiga", {"extensions": ["tap"]}, "t.kinds").is_empty(),
+		"media/and extensions that are not a dictionary")
+	MediaDimensions.drop_mod("t.kinds")
+	_eq(MediaForm.kind_for("amiga", "/roms/amiga/Game.tap"), MediaForm.KIND_FLOPPY,
+		"media/dropping the mod takes its rows")
+	_eq(MediaForm.kind_for("c64", "/roms/c64/Game.tap"), MediaForm.KIND_TAPE,
+		"media/and leaves the game's own C64 rows")
 
 	# Without a scraper mapping a platform's carts stay blank for ever, and
 	# nothing anywhere says why — so the mapping is a first-class registration.
@@ -1383,6 +1434,8 @@ func _group_standins() -> void:
 		"sockets/a PlayStation 2's pad port is a PlayStation's")
 	_eq(Connectors.controller_port_of("genesis"), Connectors.controller_port_of("atari2600"),
 		"sockets/a Genesis's is an Atari 2600's: the DE-9")
+	_eq(Connectors.controller_port_of("c64"), Connectors.controller_port_of("atari2600"),
+		"sockets/a Commodore 64's is an Atari 2600's: the DE-9")
 	_ok(Connectors.controller_port_of("snes") != Connectors.controller_port_of("nes"),
 		"sockets/a Super NES's is not a NES's")
 	var ds := _api("t.ds")
@@ -1495,7 +1548,7 @@ script = ExtResource("1")
 		var type := str(Connectors.GAME_LEADS[connector].get("spawn", ""))
 		_ok(ScenePersistence.LEAD_SCENES.has(type),
 			"sockets/the game's lead for %s is something it can spawn" % connector)
-		var scene := (ScenePersistence.LEAD_SCENES[type] as PackedScene).resource_path
+		var scene := str(ScenePersistence.LEAD_SCENES[type])
 		_ok((ConnectorScan.of_scene(scene)["plugs"] as PackedStringArray).has(connector),
 			"sockets/and its plug is that socket's", scene)
 	var ml := _api("t.ml")
@@ -1509,6 +1562,16 @@ script = ExtResource("1")
 	_ok(_labels(sysid).has(lead), "sockets/the game's lead comes back when it goes")
 	ps.withdraw()
 	_eq(_labels(sysid), before, "sockets/and the card is the stand-ins once more")
+
+	# An optical DIGITAL OUT: the game's optical lead is offered beside the phono one.
+	var op := _api("t.op")
+	_ok(op.register_model({"id": "t.op:console", "platform": sysid, "label": "Optical PS",
+		"script": _SCRIPT, "requires": [_SCRIPT], "sockets": ["toslink_plug"]}),
+		"sockets/a console with an optical out")
+	_ok(op.problems().is_empty(), "sockets/has nothing to warn about", "; ".join(op.problems()))
+	_ok(_labels(sysid).has("Optical Audio Cable"), "sockets/and is offered the optical lead", str(_labels(sysid)))
+	op.withdraw()
+	_eq(_labels(sysid), before, "sockets/and it leaves with the console")
 
 	# A console, once built, is checked against the sockets its row lists.
 	SpawnCatalog.note_built_sockets("t.nb", "t.nb:console", ["ps2_av_multi"], ["ps2_av_multi", "ilink_plug"])
@@ -1789,6 +1852,312 @@ func _group_cartshell() -> void:
 		"cartshell/a cartridge is the box again")
 	_ok(CartridgeColor.get_palette(sysid) == null, "cartshell/and the palette is gone")
 	_ok(not MediaDimensions.has_cart_size(sysid), "cartshell/and the size")
+
+	# A computer's cartridge shell says which of its system's media it is for
+	# ("kinds"): a C64 .crt wears it, a .d64 keeps the 5.25 in disk and a .tap the
+	# cassette.
+	var kinds_api := _api("t.cs")
+	_ok(not kinds_api.register_cart_shell("c64", {"bodies": [
+		{"id": "t.cs:usa", "model": usa, "size": usa_size}], "kinds": ["cartridge"]}),
+		"cartshell/a kind that is not a medium is refused")
+	kinds_api.withdraw()
+	kinds_api = _api("t.cs")
+	_ok(kinds_api.register_cart_shell("c64", {"bodies": [
+		{"id": "t.cs:usa", "model": usa, "size": usa_size}], "kinds": ["cart"]}),
+		"cartshell/a C64 cartridge shell for cartridges registers", kinds_api.errors_text())
+	_eq(RetroCartridge.body_model_for("c64", "/roms/c64/Game.crt", "", &""), usa,
+		"cartshell/a .crt wears it")
+	_eq(RetroCartridge.body_model_for("c64", "/roms/c64/Game.d64", "", &""), FloppyShell.BODY_525,
+		"cartshell/a .d64 keeps the 5.25 in disk")
+	_eq(RetroCartridge.body_model_for("c64", "/roms/c64/Game.tap", "", &""), "",
+		"cartshell/a .tap keeps no body (it wears the cassette)")
+	_eq(MediaDimensions.cart_size("c64", "/roms/c64/Game.crt"), usa_size,
+		"cartshell/the .crt is the shell's size")
+	_eq(MediaDimensions.cart_size("c64", "/roms/c64/Game.d64", FloppyShell.BODY_525), FloppyShell.SIZE_525,
+		"cartshell/and the disk the disk's")
+	var c64_tape := (load("res://Scenes/Objects/media/cartridge.tscn") as PackedScene).instantiate() as RetroCartridge
+	c64_tape.systemid = "c64"
+	c64_tape.rom_path = "/roms/c64/Game.tap"
+	c64_tape.freeze = true
+	add_child(c64_tape)
+	await get_tree().process_frame
+	_ok(c64_tape.tape_shell() != null and c64_tape.get_node_or_null("CartModel") == null,
+		"cartshell/and a tape piece wears the cassette, not the shell")
+	c64_tape.free()
+	kinds_api.withdraw()
+	_eq(RetroCartridge.body_model_for("c64", "/roms/c64/Game.d64", "", &""), FloppyShell.BODY_525,
+		"cartshell/withdrawn, the C64 is as it was")
+
+
+# ── cartadd/ ──────────────────────────────────────────────────────────────────
+
+## Mods add cartridge bodies alongside the system default, and the player picks
+## them on the hold menu's Body row.
+func _group_cartadd() -> void:
+	_hooks = ModHooks.new(get_tree())
+	var special_size := Vector3(0.116, 0.0766, 0.0185)
+	var alt_size := Vector3(0.110, 0.070, 0.017)
+	var special := _save_body("ca_special", special_size)
+	var alt := _save_body("ca_alt", alt_size)
+	var palette := CartridgeShellPalette.new()
+	var purple := CartridgeShellPreset.new()
+	purple.id = &"t.ca:purple"
+	purple.display_name = "Added Purple"
+	purple.color = Color(0.4, 0.1, 0.6)
+	palette.presets = [purple]
+	var palette_path := "%s/ca_palette.tres" % _dir
+	ResourceSaver.save(palette, palette_path)
+
+	var usa_rom := "Some Game (USA).z64"
+	var special_rom := "Some Game (Special Edition).z64"
+	var game_usa := RetroCartridge.body_model_for("n64", usa_rom, "", &"")
+	var game_for_special_rom := RetroCartridge.body_model_for("n64", special_rom, "", &"")
+	var forced_usa := RetroCartridge.body_model_for("n64", usa_rom, N64CartShell.REGION_USA, &"")
+	var game_size := MediaDimensions.cart_size("n64")
+	var game_palette := CartridgeColor.get_palette("n64")
+
+	# A refused row adds nothing.
+	var bad := _api("t.ca")
+	_ok(not bad.add_cart_bodies("n64", {"bodies": []}), "cartadd/a row with no bodies is refused")
+	_ok(not bad.add_cart_bodies("n64", {"bodies": [
+		{"id": "other.mod:special", "model": special, "size": special_size}]}),
+		"cartadd/a body in another mod's namespace is refused")
+	_ok(not ModCartShells.has_added("n64"), "cartadd/and nothing was added")
+	bad.withdraw()
+
+	var api := _api("t.ca")
+	_ok(api.add_cart_bodies("n64", {
+		"bodies": [{"id": "t.ca:special", "label": "Added Special", "model": special, "size": special_size}],
+		"palette": palette_path, "tint": ["T_Shell_Plastic"], "choose": _claim_special}),
+		"cartadd/a good row is added", api.errors_text())
+	_ok(not ModCartShells.has("n64"), "cartadd/adding bodies does not take the system over")
+	_eq((api.contributions().get("media", []) as Array), ["n64 cartridge bodies (1)"],
+		"cartadd/the mod's page lists what it added")
+
+	# These cases check which body a ROM wears.
+	_eq(RetroCartridge.body_model_for("n64", special_rom, "", &""), special,
+		"cartadd/a ROM the mod claims wears the added body")
+	_eq(RetroCartridge.body_model_for("n64", usa_rom, "", &""), game_usa,
+		"cartadd/a ROM the mod does not claim keeps the game's body")
+	_eq(RetroCartridge.body_model_for("n64", usa_rom, "t.ca:special", &""), special,
+		"cartadd/the player can force the added body on any ROM")
+	_eq(RetroCartridge.body_model_for("n64", special_rom, N64CartShell.REGION_USA, &""), forced_usa,
+		"cartadd/forcing one of the game's bodies overrides the claim")
+	_eq(RetroCartridge.body_model_for("n64", special_rom, ModCartShells.STANDARD_BODY, &""), game_for_special_rom,
+		"cartadd/Standard gives the body the game would pick")
+
+	# Its size and colours belong to the added body alone.
+	_eq(MediaDimensions.cart_size("n64", "", special), special_size, "cartadd/the added body keeps its own size")
+	_eq(MediaDimensions.cart_size("n64"), game_size, "cartadd/the system's size does not change")
+	var key := ModCartShells.palette_key("n64", special)
+	_ok(CartridgeColor.get_palette(key) != null and CartridgeColor.get_palette(key).find(&"t.ca:purple") != null,
+		"cartadd/the added body has its own palette", key)
+	_ok(CartridgeColor.get_palette("n64") == game_palette, "cartadd/the system keeps the game's palette")
+	_eq(ModCartShells.palette_key("n64", game_usa), "n64", "cartadd/the game's body uses the system's palette")
+	_eq(ModCartShells.shell_finish("n64", special_rom, special, ""), {"palette": key, "preset": &"t.ca:purple"},
+		"cartadd/a claimed ROM is painted in the colour the mod gave it")
+
+	# A real cartridge is spawned for a claimed ROM.
+	var cart := (load("res://Scenes/Objects/media/cartridge.tscn") as PackedScene).instantiate() as RetroCartridge
+	cart.systemid = "n64"
+	cart.rom_path = special_rom
+	cart.freeze = true
+	add_child(cart)
+	await get_tree().process_frame
+	var worn := cart.get_node_or_null("CartModel") as Node3D
+	_ok(worn != null and worn.get_node_or_null("Shell") != null, "cartadd/the cartridge wears the added body")
+	if worn != null and worn.get_node_or_null("Shell") != null:
+		var fitted := ((worn.get_node("Shell") as MeshInstance3D).mesh as BoxMesh).size * worn.scale
+		_ok(fitted.is_equal_approx(special_size), "cartadd/it is fitted to the added body's size", str(fitted))
+		_ok(_shown(worn, "Shell").is_equal_approx(Color(0.4, 0.1, 0.6)),
+			"cartadd/its plastic is the added palette's purple", str(_shown(worn, "Shell")))
+		_ok(_shown(worn, "Contacts").is_equal_approx(Color(0.9, 0.8, 0.2)),
+			"cartadd/and the material it did not name is left alone")
+	cart.free()
+
+	# The hold menu lists the added body after the defaults and offers its colours.
+	var holder := Control.new()
+	add_child(holder)
+	var view := SpawnMenuSpawnView.new()
+	holder.add_child(view)
+	var sent := {"options": null}
+	var spawn := func(options: Dictionary) -> void: sent["options"] = options
+	var press_text := func(text: String) -> bool:
+		for b: Node in view._spawn_options_panel.find_children("*", "Button", true, false):
+			if (b as Button).text.strip_edges() == text:
+				(b as Button).pressed.emit()
+				return true
+		return false
+	var texts := func() -> PackedStringArray:
+		var out := PackedStringArray()
+		for b: Node in view._spawn_options_panel.find_children("*", "Button", true, false):
+			out.append((b as Button).text.strip_edges())
+		return out
+	view._show_cart_spawn_options("n64", "Selftest", spawn, usa_rom)
+	var listed: PackedStringArray = texts.call()
+	_ok(listed.has("USA / PAL") and listed.has("Japan") and listed.has("Added Special"),
+		"cartadd/the Body row has the game's bodies and the added one", ", ".join(listed))
+	_ok(listed.find("Added Special") > listed.find("Japan"), "cartadd/the added body comes after the game's")
+	_ok(not listed.has("Added Purple"), "cartadd/the game's body shows the game's colours")
+	press_text.call("Added Special")
+	listed = texts.call()
+	_ok(listed.has("Added Purple"), "cartadd/picking the added body shows its colours", ", ".join(listed))
+	press_text.call("Added Purple")
+	press_text.call("+  SPAWN")
+	_ok(sent["options"] == {"body_region": "t.ca:special", "shell_preset": "t.ca:purple"},
+		"cartadd/spawning sends the picked body and colour", str(sent["options"]))
+	view._close_spawn_options_panel()
+
+	# What a body is offered is the body's own: the game's take a mixed color, an
+	# added body with a palette and `mix: false` its palette only, one with no tint none.
+	var plain_model := _save_body("ca_plain", alt_size)
+	var plain_api := _api("t.cp")
+	_ok(not plain_api.add_cart_bodies("n64", {"bodies": [
+		{"id": "t.cp:plain", "label": "Added Plain", "model": plain_model, "size": alt_size}], "mix": false}),
+		"cartadd/mix false with no palette is refused: it would leave nothing to pick")
+	_ok(plain_api.add_cart_bodies("n64", {"bodies": [
+		{"id": "t.cp:plain", "label": "Added Plain", "model": plain_model, "size": alt_size}]}),
+		"cartadd/a body that names no tint is added", plain_api.errors_text())
+	_ok(api.add_cart_bodies("n64", {
+		"bodies": [{"id": "t.ca:special", "label": "Added Special", "model": special, "size": special_size}],
+		"palette": palette_path, "tint": ["T_Shell_Plastic"], "choose": _claim_special, "mix": false}),
+		"cartadd/the first mod's row is given again with mix false", api.errors_text())
+	_ok(ModCartShells.mixes("n64", game_usa) and not ModCartShells.mixes("n64", special)
+		and ModCartShells.mixes("n64", plain_model), "cartadd/mix is the row's own answer, and the game's bodies always mix")
+	view._show_cart_spawn_options("n64", "Selftest", spawn, usa_rom)
+	var shell_section := view._spawn_options_panel.find_child(String(SpawnMenuSpawnView.SHELL_SECTION), true, false) as Control
+	var custom_swatch := view._spawn_options_panel.find_child("ShellCustom", true, false) as Button
+	var mixer := view._spawn_options_panel.find_child("ShellMixer", true, false) as Control
+	_ok(shell_section.visible and custom_swatch.visible, "cartadd/the game's body is offered colors and the mixer")
+	(view._spawn_options_panel.find_child("ShellHue", true, false) as HSlider).value = 40.0
+	_ok(custom_swatch.button_pressed and mixer.visible, "cartadd/(a color is mixed for the game's body)")
+	press_text.call("Added Special")
+	_ok(shell_section.visible and not custom_swatch.visible and not mixer.visible and (texts.call() as PackedStringArray).has("Added Purple"),
+		"cartadd/a mix-false body keeps its palette and loses the mixer")
+	press_text.call("+  SPAWN")
+	_ok(sent["options"] == {"body_region": "t.ca:special"}, "cartadd/and the color mixed before it is dropped",
+		str(sent["options"]))
+	view._show_cart_spawn_options("n64", "Selftest", spawn, usa_rom)
+	shell_section = view._spawn_options_panel.find_child(String(SpawnMenuSpawnView.SHELL_SECTION), true, false) as Control
+	press_text.call("Red")
+	press_text.call("Added Plain")
+	_ok(not shell_section.visible, "cartadd/a body with no tint is offered no colors at all")
+	press_text.call("+  SPAWN")
+	_ok(sent["options"] == {"body_region": "t.cp:plain"}, "cartadd/and a swatch picked before it is dropped",
+		str(sent["options"]))
+	view._show_cart_spawn_options("n64", "Selftest", spawn, usa_rom)
+	shell_section = view._spawn_options_panel.find_child(String(SpawnMenuSpawnView.SHELL_SECTION), true, false) as Control
+	press_text.call("Added Plain")
+	press_text.call("Japan")
+	_ok(shell_section.visible and (view._spawn_options_panel.find_child("ShellCustom", true, false) as Button).visible,
+		"cartadd/going back to one of the game's bodies brings the colors and the mixer back")
+	view._close_spawn_options_panel()
+
+	# With pictures on, the added body's tile is its own cartridge, painted in its own palette.
+	view._thumbs = MenuThumbBaker.new()
+	view.add_child(view._thumbs)
+	CartBodyPictures.forced = 1
+	view._show_cart_spawn_options("n64", "Selftest", spawn, usa_rom)
+	var keeper := view.find_child("BodyPictures", false, false) as CartBodyPictures
+	for i in 240:
+		await get_tree().process_frame
+		if keeper.settled() and keeper.cartridge_of("t.ca:special") != null:
+			break
+	var pictured := keeper.cartridge_of("t.ca:special")
+	_ok(pictured != null and pictured.get_node_or_null("CartModel/Shell") != null,
+		"cartadd/the added body's tile shows a cartridge in that body")
+	press_text.call("Added Special")
+	press_text.call("Added Purple")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(pictured != null and is_instance_valid(pictured) and _shown(pictured.get_node("CartModel"), "Shell").is_equal_approx(Color(0.4, 0.1, 0.6)),
+		"cartadd/and it is painted as its palette's swatch is picked")
+	var game_pictured := keeper.cartridge_of(N64CartShell.REGION_USA)
+	_ok(game_pictured != null and game_pictured.shell_preset == &"t.ca:purple"
+		and game_pictured._body_model() == forced_usa,
+		"cartadd/the game's body beside it stays the game's body")
+	view._close_spawn_options_panel()
+	CartBodyPictures.forced = -1
+	await get_tree().process_frame
+	plain_api.withdraw()
+	_ok(api.add_cart_bodies("n64", {
+		"bodies": [{"id": "t.ca:special", "label": "Added Special", "model": special, "size": special_size}],
+		"palette": palette_path, "tint": ["T_Shell_Plastic"], "choose": _claim_special}),
+		"cartadd/(the first mod's row as it was)", api.errors_text())
+
+	# A system with a single default body gains a Body row with a Standard choice.
+	var sysid := "t_cartadd"
+	_ok(not SpawnMenuSpawnView._has_spawn_options(sysid), "cartadd/a system with one body has no hold options")
+	var other := _api("t.cb")
+	_ok(other.add_cart_bodies(sysid, {"bodies": [
+		{"id": "t.cb:alt", "label": "Added Alt", "model": alt, "size": alt_size}], "choose": _claim_alt}),
+		"cartadd/a second mod adds a body to another system", other.errors_text())
+	_ok(SpawnMenuSpawnView._has_spawn_options(sysid), "cartadd/then its rows open the hold options")
+	view._show_cart_spawn_options(sysid, "Selftest", spawn, "Game.bin")
+	listed = texts.call()
+	_ok(listed.has("Standard") and listed.has("Added Alt"), "cartadd/the Body row offers Standard and the added body",
+		", ".join(listed))
+	view._close_spawn_options_panel()
+	holder.queue_free()
+	_eq(RetroCartridge.body_model_for(sysid, "Game.bin", "", &""), "",
+		"cartadd/a ROM nobody claims is still the procedural box")
+	_eq(RetroCartridge.body_model_for(sysid, "Alt Game.bin", "", &""), alt, "cartadd/a claimed ROM wears the added body")
+	_eq(RetroCartridge.body_model_for(sysid, "Stolen Game.bin", "", &""), "",
+		"cartadd/a claim naming another mod's body is ignored")
+	_eq(RetroCartridge.body_model_for(sysid, "Alt Game.bin", ModCartShells.STANDARD_BODY, &""), "",
+		"cartadd/Standard keeps the claim off")
+
+	# A mod that holds the system and a mod that adds to it work together.
+	var held := _api("t.cd")
+	_ok(held.register_cart_shell(sysid, {"bodies": [{"id": "t.cd:own", "model": special, "size": special_size}]}),
+		"cartadd/a third mod holds the same system", held.errors_text())
+	_eq(RetroCartridge.body_model_for(sysid, "Game.bin", "", &""), special,
+		"cartadd/an unclaimed ROM wears the holding mod's body")
+	_eq(RetroCartridge.body_model_for(sysid, "Alt Game.bin", "", &""), alt,
+		"cartadd/a claimed ROM still wears the added body")
+	_ok(SpawnMenuSpawnView._has_spawn_options(sysid), "cartadd/the hold options stay")
+
+	# Two mods add bodies to the same system.
+	_ok(other.add_cart_bodies("n64", {"bodies": [
+		{"id": "t.cb:alt", "label": "Added Alt", "model": alt, "size": alt_size}], "choose": _claim_alt}),
+		"cartadd/a second mod adds a body to the N64 too", other.errors_text())
+	var ids := ModCartShells.added_bodies("n64").map(func(b: Dictionary) -> String: return str(b["id"]))
+	_eq(ids, ["t.ca:special", "t.cb:alt"], "cartadd/both mods' bodies are listed in the order they were added")
+	_eq(RetroCartridge.body_model_for("n64", "Alt Game (USA).z64", "", &""), alt,
+		"cartadd/each mod claims its own ROMs")
+	_eq(RetroCartridge.body_model_for("n64", special_rom, "", &""), special, "cartadd/and the first mod keeps its claims")
+
+	# Withdrawing one mod takes only its bodies.
+	other.withdraw()
+	held.withdraw()
+	_ok(not ModCartShells.has_added(sysid), "cartadd/withdrawing the second mod empties the other system")
+	_eq(ModCartShells.added_bodies("n64").size(), 1, "cartadd/and leaves the first mod's body on the N64")
+	api.withdraw()
+	_ok(not ModCartShells.has_added("n64"), "cartadd/withdrawing the first mod takes its body")
+	_ok(not ModCartShells.is_tint(&"T_Shell_Plastic"), "cartadd/and its material names")
+	_eq(RetroCartridge.body_model_for("n64", special_rom, "", &""), game_for_special_rom,
+		"cartadd/the claimed ROM goes back to the game's body")
+	_eq(RetroCartridge.body_model_for("n64", usa_rom, "t.ca:special", &""), game_usa,
+		"cartadd/a saved forced body from a removed mod falls back to the game's choice")
+
+
+## The first test mod claims ROMs tagged (Special Edition). The function is static
+## because a mod's choose function must be.
+static func _claim_special(info: Dictionary) -> Dictionary:
+	if "(Special Edition)" in str(info.get("file", "")):
+		return {"body": "t.ca:special", "preset": "t.ca:purple"}
+	return {}
+
+
+## The second test mod claims ROMs named Alt. For one ROM it names the first mod's
+## body, and the game must ignore that answer.
+static func _claim_alt(info: Dictionary) -> Dictionary:
+	var file := str(info.get("file", ""))
+	if file.begins_with("Alt"):
+		return {"body": "t.cb:alt"}
+	if file.begins_with("Stolen"):
+		return {"body": "t.ca:special"}
+	return {}
 
 
 # ── expshell/ ─────────────────────────────────────────────────────────────────

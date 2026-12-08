@@ -537,6 +537,31 @@ The models item also builds a 1/4" (6.35 mm) model (`quarter`), which the game d
 1/4" plug. `av_tests phones/` (four cases, each with a loose-adapter control); `DevTools/av/trs_rca_adapter_probe`
 (windowed) is how it looks, loose and in a CD player's PHONES with a phono pair in it. The headset and the Quest are OWED.
 
+### Optical (TOSLINK) audio (2026-12-01)
+
+`toslink_cable` (Electronics tab, "Optical Audio Cable"; `Scenes/Objects/cables/toslink_cable.tscn`): a 1.5 m black
+4 mm cord, a JIS F05 plug at each end (connector `toslink_plug`, "an optical (TOSLINK) plug"), the plug model
+RetroXR-models `generic/toslink-plug` (`imported-assets/connectors/toslink_plug/`). One cord, both channels, as the
+3.5 mm lead. The model's clear `DustCap` is hidden on both ends in the scene: a lead in the room is one in use, no
+other plug models a cap, and a blended cap is a transparent draw per plug on the Quest. Keyed: both grab points are
+a turn about Y (HDMI's), so the plug's flat side (+Y) stays up with the socket's and its chamfered corners down.
+
+`ToslinkPort` (`toslink_port.gd`, `.tscn`): an RcaPort, `channel` pinned to AUDIO_STEREO, `direction` from the scene
+(IN by default; a console's DIGITAL OUT sets 0). AvSource routes AUDIO_STEREO -> AUDIO_STEREO as it does a TRS lead,
+so nothing downstream knows it is optical. Its mouth (`ToslinkJack`) is a primitive: a 12 x 10 x 1 mm bezel and a
+dark 6.2 mm F05 opening, chamfers toward -Y; the zone stands on the bezel, 1 mm proud of the panel, where the plug's
+body face stops. The repo's console jacks (PS2/PS3 `optical_jack`) are about 0.4 mm narrower than F05, so a seated
+plug may poke 0.4 mm through a modelled jack's walls; nothing compensates.
+
+The amplifier's **OPTICAL IN** (`OpticalIn` on `surround_amp.tscn`, between AUDIO IN and SPEAKERS at x 0.115, a
+turn about Y so it stays flat side up; an `OpticalLegend` label over it). Same sink as AUDIO IN: two machines, one
+on each input, are both the amplifier's sources and both play at the knob's level. The receiver model has no
+optical jack yet, so the port draws its own bezel; the model should get one (then `show_jack` off, as on the RCAs).
+
+The game's lead is `Connectors.GAME_LEADS["toslink_plug"]`, not ROOM, so a console mod listing `toslink_plug` in its
+`sockets` is offered it. `av_tests optical/` (registered, seats right way up and capless, save round trip),
+`speaker_tests amp/... OPTICAL IN`, `mod_tests` sockets (offered on the card).
+
 ### The base game's Compact Cassette, and the CD player's PHONES (2026-10-31)
 
 (2026-11-08) The album's pictures go on the labels the cassette's shell draws, the game's or a mod's: a mod shell's
@@ -725,6 +750,40 @@ seats the set's lead first (the control: no Genesis on the set), then the Video 
 Cable, and pulls and re-seats each; `an unpowered 32X passes nothing`. Mutation-checked:
 no splice fails 8 checks, a 32X that tells nobody 4, a 32X that always passes 2.
 
+### A unit that takes the console's place on the set: NEC (2026-12-04)
+
+The PC Engine CD-ROM² and the AV Booster are not pass-throughs: nothing is cabled from
+the console into them. Docked, the console's picture and sound leave by the UNIT's
+sockets (`ExpansionDockAv`, the row's `dock_av`), and its own RF OUT carries nothing.
+
+- The unit's sockets are `DockAvPort` (phono) / `DockMultiAvPort` (the PC Engine's
+  5-pin DIN, `pce_av_plug`): `get_device()` is the docked console while the unit
+  carries it (`ExpansionDockAv.carrier`: docked and `ExpansionAv.passes`), else null;
+  saved under the unit (`save_owner`). HostLineOut's arrangement.
+- `AvGraph.own_links` drops a link whose `out` is `superseded`: an OUT of a console
+  whose `av_out_unit()` is a unit carrying it. Every reader of the graph then sees the
+  console only on the unit's leads.
+- Docking or undocking moves the console's outputs with no plug moving, so the unit
+  re-announces every cable in its sockets and in both consoles' (`settle`), and the
+  console has every set it reaches file it again (`refile_av_sinks`: lost, then found),
+  since a set stays on the input it first filed a machine on.
+- Stereo follows the unit: an AUDIO R jack or a DIN is stereo (`SystemAvPorts.is_stereo`).
+  The AV Booster has VIDEO, AUDIO L and AUDIO R, as the PI-AD2 does: the EXT BUS carries
+  the CPU's Audio-L and Audio-R (pce.nesdev.org's EXT BUS pinout; Audio-C is mixed only
+  into the console's own mono output), so it is stereo (it had one mono AUDIO until
+  2026-12-04). Its white jack is marked L (MONO); a lone L cord is not summed to mono,
+  as on any stereo source.
+- The two share the EXT BUS (row `bus` = `pce_ext_bus`): a console with one takes no
+  other (`SystemExpansions.bus_taken`, `RetroExpansion._accepts_host`). The booster's
+  console socket is `pce_ext_bus`; a model without the bus says
+  `has_unit_socket("pce_ext_bus")` false and grows none.
+
+Also: NEC's AV cable (`pce_av_cable`, DIN to three phonos) is a GAME_LEADS lead for
+`pce_av_plug`, and a console model's `svideo_out_jack()` builds an S-VIDEO OUT the
+S-Video Cable takes to the set's S-VIDEO IN. `av_tests` `routing/` holds all of it (the
+PC Engine cases, the Super CD-ROM²'s DIN on a mod shell's variant, the booster in stereo
+and the EXT BUS exclusivity, `an S-VIDEO OUT on a console ...`).
+
 ### The RETRO XR loudspeakers (2026-11-10)
 
 The satellite, subwoofer, both stands and the computer pair wear their RETRO XR models; the details (the phono jack in
@@ -867,9 +926,14 @@ rest step off it by `av_socket_step`), as VGA and HDMI opt in. No shipped shell 
   Y/L/R/Pb/Pr, so a three-cord composite or S-Video lead reads as before and the five-cord
   component lead (`wii_component_cable`, `ps2_component_cable`: green, white, red, blue, red)
   carries the color difference on cords 3 and 4. The S-Video leads (`n64_svideo_cable` for the
-  Super NES / N64 / GameCube, `ps2_svideo_cable`) are the composite leads with PlugB0 swapped for
+  Super NES / N64 / GameCube, `ps2_svideo_cable`, and the Wii's `wii_svideo_cable`, Nintendo's
+  RVL-010, which also fits the Wii U) are the composite leads with PlugB0 swapped for
   the mini-DIN. They are `Connectors.BETTER_LEADS`, offered BESIDE a socket's `GAME_LEADS` lead
-  on every card whose console names the socket; no mod lead replaces them.
+  on every card whose console names the socket; no mod lead replaces them. **"Names the socket"
+  means its `ModelRegistry` row lists it in `sockets`, and that goes for the SHIPPED rows too**
+  (the primitive box names its Multi Out through `SpawnCatalog._BOX_MULTI_OUT`). From 2026-11-21
+  to 2026-12-02 no shipped row listed any, so on a stock install the Wii, Wii U, N64, Super NES
+  and Genesis cards had only their composite lead (`av_tests cards/`).
 
 **What the picture does: `TvSignal`.** The player's "Composite blend" (`crt_notch`) and
 "Smear" (`crt_smear`) describe THIS SET'S composite; the selected input's kind scales them in

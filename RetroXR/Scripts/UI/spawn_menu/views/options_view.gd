@@ -16,6 +16,7 @@ signal menu_theme_picked(theme_id: String)
 
 signal turn_style_changed(value: String)
 signal snap_angle_changed(degrees: float)
+signal walk_speed_changed(speed: float)
 signal height_offset_changed(offset: float)
 signal fov_changed(degrees: float)
 signal zoom_changed(factor: float)
@@ -69,6 +70,21 @@ var _menu: Node = null
 var _server_address_label: Label = null
 var _romm_status_label: Label = null
 var _storage_usage_label: Label = null
+## The Storage page's SPACE USED list and CACHES rows (kind -> {size: Label,
+## button: Button}), filled in by a scan the player asks for (_measure_storage).
+var _space_used_box: VBoxContainer = null
+var _cache_rows: Dictionary = {}
+var _storage_measuring := false
+var _storage_measure_again := false
+## The measure's own thread: never the worker pool (see _measure_storage).
+var _storage_thread: Thread = null
+## Measures started by this view, for the log and storage_caches_tests.
+var _storage_measures := 0
+## The Storage page's Scan now button: nothing is measured until it is pressed.
+var _storage_scan_btn: Button = null
+## The scan's job on the Activity page.
+const STORAGE_SCAN_KEY := "storage:scan"
+var _cache_total := 0
 ## The Storage page's last scan and which categories are ticked. Held rather than
 ## rescanned on confirm, so what gets deleted is what was shown.
 var _cleanup_panel: VBoxContainer = null
@@ -179,12 +195,6 @@ func _unmapped() -> Array:
 	return _menu.romm_unmapped() if _menu else []
 
 
-func notify(key: String, icon: String, msg: String,
-			progress: float = -1.0, seconds: float = 0.0) -> void:
-	if _menu:
-		_menu.notify(key, icon, msg, progress, seconds)
-
-
 func _build() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 
@@ -200,6 +210,7 @@ func _build() -> void:
 	if OS.get_name() == "Android":
 		_build_file_server_options(_page("File Server"))
 	_build_romm_options(_page("RomM", MenuIcons.romm_mark()))
+	_build_kavita_options(_page("Kavita", MenuIcons.kavita_mark()))
 	_build_scraper_options(_page("Scraper"))
 	_build_retroachievements_options(_page("RetroAchievements"))
 	_build_debug_options(_page("Debug"))
@@ -641,12 +652,26 @@ func _build_audio_and_movement_options(vbox: VBoxContainer) -> void:
 	)
 	vbox.add_child(mic_drop)
 
+	vbox.add_child(HSeparator.new())
+	MenuStyle.section(vbox, "Movement")
+
+	# Walking Speed (both): the stick's and the keys' top speed.
+	var walk_row := MenuStyle.menu_slider_row(vbox, "Walking Speed",
+		AppPrefs.WALK_SPEED_MIN, AppPrefs.WALK_SPEED_MAX, 0.1, 110)
+	var walk_slider: HSlider = walk_row[0]
+	var walk_val: Label = walk_row[1]
+	walk_slider.value = AppPrefs.walk_speed
+	walk_val.text = "%.1f m/s" % AppPrefs.walk_speed
+	walk_slider.value_changed.connect(func(v: float) -> void:
+		walk_val.text = "%.1f m/s" % v
+		AppPrefs.walk_speed = v
+		AppPrefs.save_prefs()
+		walk_speed_changed.emit(v)
+	)
+
 	# A headset's choice: at a desk the keys walk and there is no teleport arc.
 	if not MenuStyle.is_vr_mode():
 		return
-	vbox.add_child(HSeparator.new())
-
-	MenuStyle.section(vbox, "Movement")
 	# Movement style. Both verbs are on the left stick and only one can be live,
 	# so this is a choice, not a switch — hence a dropdown rather than a toggle.
 	# VRDropdown, never OptionButton: every Viewport2Din3D click fires twice.
@@ -847,6 +872,11 @@ func _build_hud_options(vbox: VBoxContainer) -> void:
 		AppPrefs.poke_controls = on
 		AppPrefs.save_prefs()
 	)
+
+	# The blue outline on an object held in a VR hand (default off).
+	_toggle_row(vbox, "Outline Held Objects", AppPrefs.held_outline, func(on: bool) -> void:
+		AppPrefs.set_held_outline(on)
+	)
 ## The DEBUG sub-tab: which build this is, the overlays that draw over the room,
 ## and the graphics API a core is offered.
 ##
@@ -896,6 +926,22 @@ func _build_debug_options(vbox: VBoxContainer) -> void:
 			"On the wrist it reads when you turn your left hand over, like a watch."))
 	vbox.add_child(MenuStyle.hint(
 		"Not saved: the HUD is off again next launch, like the overlay below."))
+
+	vbox.add_child(HSeparator.new())
+	vbox.add_child(MenuStyle.header("MEMORY", 20))
+
+	# Saved, unlike everything else on this page: ScenePersistence reads it ONCE at boot
+	# (start_scene_mode), so it is an A/B across launches, read off the HUD's Memory section.
+	_toggle_row(vbox, "Load Objects in Background", AppPrefs.background_object_load,
+		func(on: bool) -> void:
+			AppPrefs.background_object_load = on
+			AppPrefs.save_prefs()
+			print("[Options] Load Objects in Background %s: takes effect at the next launch (running %s)"
+				% ["on" if on else "off", "on" if ScenePersistence.loads_in_background() else "off"]),
+		Callable(), 84,
+		"Restart required. On: an object loads in the background the first time it is spawned, which uses "
+		+ "less memory, and it appears a moment later. Off: every object loads at startup and stays loaded. "
+		+ "This launch: %s." % ("on" if ScenePersistence.loads_in_background() else "off"))
 
 	vbox.add_child(HSeparator.new())
 	vbox.add_child(MenuStyle.header("OVERLAYS", 20))
@@ -1146,18 +1192,108 @@ func _build_storage_options(vbox: VBoxContainer) -> void:
 		move_btn.pressed.connect(func() -> void: DataRootDialog.open(get_tree().root))
 		move_row.add_child(move_btn)
 		vbox.add_child(move_row)
-		vbox.add_child(MenuStyle.hint(
-			"Choose a folder, optionally move your existing files, then restart RetroXR."))
+		_explain(move_row, "Choose a folder, optionally move your existing files, then restart RetroXR.")
 	_storage_usage_label = MenuStyle.label("", 15, MenuStyle.COLOR_DESC)
 	_storage_usage_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_storage_usage_label)
 	_refresh_storage_usage()
 
 	vbox.add_child(MenuStyle.spacer(16))
+	vbox.add_child(MenuStyle.header("SPACE USED", 20))
+	# Measured only when asked: a walk of every scraped picture and video takes
+	# minutes for a big library on a Quest. v0.17.0 measured as the menu was built
+	# at boot, under the boot curtain, and a 200 GB data folder kept it up for
+	# 41 minutes (2026-12-06).
+	var scan_storage_row := MenuStyle.hbox(10)
+	_storage_scan_btn = Button.new()
+	_storage_scan_btn.text = "%s  Scan now" % String.chr(MenuIcons.SCRAPE)
+	_storage_scan_btn.add_theme_font_override("font", MenuIcons.symbols())
+	_storage_scan_btn.add_theme_font_size_override("font_size", 17)
+	_storage_scan_btn.custom_minimum_size = Vector2(280, 52)
+	_storage_scan_btn.pressed.connect(_measure_storage)
+	scan_storage_row.add_child(_storage_scan_btn)
+	vbox.add_child(scan_storage_row)
+	_explain(scan_storage_row, "Measures how much space your data and each cache below take. A big "
+		+ "library can take minutes; it runs in the background and shows on the Activity page.")
+	_space_used_box = VBoxContainer.new()
+	_space_used_box.add_theme_constant_override("separation", 2)
+	_space_used_box.add_child(MenuStyle.label("Not scanned yet.", 15, MenuStyle.COLOR_DESC))
+	vbox.add_child(_space_used_box)
+
+	vbox.add_child(MenuStyle.spacer(16))
+	vbox.add_child(MenuStyle.header("MENU TILES", 20))
+	var tiles_saved := MenuStyle.label("Saved on this device: counting...", 15, MenuStyle.COLOR_DESC)
+	var count_tiles := func() -> void:
+		BackgroundTask.start(func() -> void:
+			var sizes: Dictionary = MenuThumbBaker.saved_sizes()
+			SpawnMenuGraphicsView._say_saved.call_deferred(tiles_saved, sizes), false, "menu tiles saved sizes")
+	var kept_edit := _add_options_text_field(vbox, "3D tiles kept", str(AppPrefs.tile_copies_kept),
+		func(text: String) -> void:
+			var asked := text.strip_edges()
+			if asked.is_empty():
+				return
+			var kept := clampi(asked.to_int(), AppPrefs.TILE_COPIES_LEAST, AppPrefs.TILE_COPIES_MOST)
+			if kept == AppPrefs.tile_copies_kept:
+				return
+			AppPrefs.tile_copies_kept = kept
+			AppPrefs.save_prefs()
+			print("[Storage] 3D tiles kept: %d (asked %s)" % [kept, asked])
+			# Fewer than are there: the oldest go now, and the line says what is left.
+			MenuThumbBaker.trim_twins(func(_gone: int) -> void: count_tiles.call()),
+		false, true)
+	_explain(kept_edit.get_parent() as Control, "The 3D object on each tile is saved the first time it is built, "
+		+ "so the next time it only has to be read. This is how many are kept (%d to %d); past it the oldest "
+		% [AppPrefs.TILE_COPIES_LEAST, AppPrefs.TILE_COPIES_MOST]
+		+ "are deleted and built again when their tiles are next seen.")
+
+	# Asks twice: what goes is only rebuilt, but each one rebuilt is a stutter.
+	var clear_row := MenuStyle.hbox(10)
+	var clear_btn := Button.new()
+	clear_btn.text = "Clear saved 3D tiles"
+	clear_btn.custom_minimum_size = Vector2(280, 52)
+	var armed := [false]
+	clear_btn.pressed.connect(func() -> void:
+		if not armed[0]:
+			armed[0] = true
+			clear_btn.text = "Press again to clear"
+			get_tree().create_timer(4.0).timeout.connect(func() -> void:
+				if is_instance_valid(clear_btn) and armed[0]:
+					armed[0] = false
+					clear_btn.text = "Clear saved 3D tiles")
+			return
+		armed[0] = false
+		clear_btn.disabled = true
+		clear_btn.text = "Clearing..."
+		print("[Storage] clearing the saved 3D tiles")
+		MenuThumbBaker.clear_twins(func(gone: int) -> void:
+			if not is_instance_valid(clear_btn):
+				return
+			clear_btn.disabled = false
+			clear_btn.text = "Clear saved 3D tiles"
+			Activity.note("Cleared %d saved 3D tile%s" % [gone, "" if gone == 1 else "s"], ActivityLog.Tone.DONE)
+			count_tiles.call()))
+	clear_row.add_child(clear_btn)
+	tiles_saved.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# One line, never wrapped: small wrapped print in a row is moved to the hint
+	# bar by the layout (MenuSettingGrid._floor_labels), and this is the row's figure.
+	tiles_saved.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	tiles_saved.clip_text = true
+	tiles_saved.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	clear_row.add_child(tiles_saved)
+	vbox.add_child(clear_row)
+	_explain(clear_row, "Deletes every 3D tile this device has saved, to get the space back. The ones that "
+		+ "come with the game are kept. Each is built and saved again the next time its tile is on screen, "
+		+ "with a short stutter for each one.")
+	count_tiles.call()
+
+	vbox.add_child(MenuStyle.spacer(16))
+	vbox.add_child(MenuStyle.header("CACHES", 20))
+	_cache_rows.clear()
+	for kind: String in StorageCaches.ORDER:
+		_add_cache_row(vbox, kind)
+
+	vbox.add_child(MenuStyle.spacer(16))
 	vbox.add_child(MenuStyle.header("CLEAN UP", 20))
-	vbox.add_child(MenuStyle.hint(
-		"Artwork, settings and library entries left behind by games and cores you "
-		+ "removed. Nothing is deleted until you choose it."))
 
 	var scan_row := MenuStyle.hbox(10)
 	_cleanup_scan_btn = Button.new()
@@ -1171,10 +1307,19 @@ func _build_storage_options(vbox: VBoxContainer) -> void:
 	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scan_row.add_child(pad)
 	vbox.add_child(scan_row)
+	_explain(scan_row, "Finds artwork, settings and library entries left behind by games and cores you "
+		+ "removed. Nothing is deleted until you choose it.")
 
 	_cleanup_panel = VBoxContainer.new()
 	_cleanup_panel.add_theme_constant_override("separation", 4)
 	vbox.add_child(_cleanup_panel)
+
+
+## What a Storage row does, said in the bar at the foot of the page while the
+## row is pointed at (MenuHintBar) and in a desktop tooltip, not under the row.
+func _explain(row: Control, text: String) -> void:
+	MenuHintBar.describe(row, text)
+	row.tooltip_text = text
 
 
 func _add_storage_path(vbox: VBoxContainer, label_text: String, path: String) -> void:
@@ -1187,6 +1332,205 @@ func _add_storage_path(vbox: VBoxContainer, label_text: String, path: String) ->
 	path_lbl.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 	row.add_child(path_lbl)
 	vbox.add_child(row)
+
+
+## One cache: its name, what it takes, and a Clear that asks twice. Everything
+## in a cache is made again by itself, but each thing made again is a wait, and
+## the shader cache's is a slow launch.
+func _add_cache_row(vbox: VBoxContainer, kind: String) -> void:
+	var row := MenuStyle.hbox(10)
+	var name_lbl := MenuStyle.label(str(StorageCaches.LABELS[kind]), 16, MenuStyle.COLOR_TITLE)
+	name_lbl.custom_minimum_size = Vector2(380, 0)
+	name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(name_lbl)
+	# One line, never wrapped, as the 3D tiles' figure: a wrapped small label is
+	# moved to the hint bar by MenuSettingGrid._floor_labels.
+	var size_lbl := MenuStyle.label("not scanned", 15, MenuStyle.COLOR_DESC)
+	size_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	size_lbl.clip_text = true
+	size_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(size_lbl)
+	var btn := Button.new()
+	btn.text = "Clear"
+	btn.custom_minimum_size = Vector2(180, 52)
+	# Clearing needs no scan first (it asks twice); a scan that finds the cache
+	# empty switches it off.
+	var armed := [false]
+	btn.pressed.connect(func() -> void:
+		var why := StorageCaches.busy_reason(kind, get_tree())
+		if not why.is_empty():
+			Activity.note("%s: %s" % [StorageCaches.LABELS[kind], why], ActivityLog.Tone.FAILED,
+				ActivityLog.NOTE_FAIL_SECONDS, "storage")
+			return
+		if not armed[0]:
+			armed[0] = true
+			btn.text = "Press again"
+			get_tree().create_timer(4.0).timeout.connect(func() -> void:
+				if is_instance_valid(btn) and armed[0]:
+					armed[0] = false
+					btn.text = "Clear")
+			return
+		armed[0] = false
+		btn.disabled = true
+		btn.text = "Clearing..."
+		var keep := StorageCaches.keep_for(kind, get_tree())
+		print("[Storage] clearing %s (%d folders kept: in use)" % [kind, keep.size()])
+		var me: WeakRef = weakref(self)
+		BackgroundTask.start(func() -> void:
+			var res := StorageCaches.clear(kind, keep)
+			SpawnMenuOptionsView._cache_cleared.call_deferred(me, kind, res), false, "storage clear " + kind))
+	row.add_child(btn)
+	vbox.add_child(row)
+	_explain(row, str(StorageCaches.EXPLAIN[kind]))
+	_cache_rows[kind] = {"size": size_lbl, "button": btn}
+
+
+static func _cache_cleared(me: WeakRef, kind: String, res: Dictionary) -> void:
+	var removed := int(res["removed"])
+	var text := "Cleared %s: %s" % [str(StorageCaches.LABELS[kind]).to_lower(), ByteSize.human(int(res["freed"]))]
+	if int(res["kept"]) > 0 or int(res["failed"]) > 0:
+		text += ", %d in use kept" % (int(res["kept"]) + int(res["failed"]))
+	Activity.note(text if removed > 0 else "%s: nothing to clear" % StorageCaches.LABELS[kind], ActivityLog.Tone.DONE)
+	var view := me.get_ref() as SpawnMenuOptionsView
+	if kind == StorageCaches.MENU_PICTURES:
+		var loop := Engine.get_main_loop() as SceneTree
+		MenuThumbBaker.forget_saved_pictures(loop)
+	if view != null and is_instance_valid(view):
+		var row: Dictionary = view._cache_rows.get(kind, {})
+		if not row.is_empty() and is_instance_valid(row["button"]):
+			(row["button"] as Button).text = "Clear"
+		# Said here, not measured again: a scan walks everything, which is the
+		# player's to ask for (Scan now).
+		if not row.is_empty() and is_instance_valid(row["size"]):
+			(row["size"] as Label).text = "cleared, %s freed" % ByteSize.human(int(res["freed"]))
+
+
+## Measure every cache, then the SPACE USED list: the caches first, a few
+## seconds; the player's data walks every scraped picture and save and is the
+## long one (minutes over a Quest's shared storage, for a big library). A press
+## while one is out asks for one more after it.
+##
+## On a THREAD OF ITS OWN, never the worker pool: a low-priority pool task gets
+## one thread on a Quest, the same one every threaded resource load waits for,
+## so a long walk there held up the room's loads and anything spawned meanwhile.
+func _measure_storage() -> void:
+	if _storage_measuring:
+		_storage_measure_again = true
+		return
+	_storage_measuring = true
+	_storage_measures += 1
+	_join_storage_thread()
+	StorageCaches.stop_walks = false
+	if is_instance_valid(_storage_scan_btn):
+		_storage_scan_btn.disabled = true
+		_storage_scan_btn.text = "%s  Scanning..." % String.chr(MenuIcons.SCRAPE)
+	Activity.begin(STORAGE_SCAN_KEY, "scan", "Measuring storage", {"detail": "Caches", "progress": 0.0,
+		"cancel": func() -> void:
+			print("[Storage] scan cancelled from the Activity page")
+			StorageCaches.stop_walks = true})
+	var me: WeakRef = weakref(self)
+	_storage_thread = Thread.new()
+	_storage_thread.start(func() -> void:
+		var began := Time.get_ticks_msec()
+		var caches := StorageCaches.measure_all()
+		SpawnMenuOptionsView._caches_measured.call_deferred(me, caches, Time.get_ticks_msec() - began)
+		began = Time.get_ticks_msec()
+		var used := StorageCaches.space_used(func(what: String, done: int, parts: int) -> void:
+			SpawnMenuOptionsView._scan_says.call_deferred(what, 0.1 + 0.9 * float(done) / float(maxi(parts, 1))))
+		SpawnMenuOptionsView._space_measured.call_deferred(me, used, Time.get_ticks_msec() - began,
+			StorageCaches.stop_walks),
+		Thread.PRIORITY_LOW)
+	print("[Storage] measuring caches and space used on a thread of its own (#%d)" % _storage_measures)
+
+
+## Main thread: where the scan has got to, on its Activity job.
+static func _scan_says(what: String, progress: float) -> void:
+	Activity.update(STORAGE_SCAN_KEY, progress, what)
+
+
+## Waits for the measure's thread to end; told to stop first when `stop`, so a
+## view going away does not wait out a whole walk.
+func _join_storage_thread(stop := false) -> void:
+	if _storage_thread == null:
+		return
+	if stop and _storage_thread.is_alive():
+		StorageCaches.stop_walks = true
+		print("[Storage] measure stopped: the view is going away")
+	if _storage_thread.is_started():
+		_storage_thread.wait_to_finish()
+	_storage_thread = null
+
+
+static func _caches_measured(me: WeakRef, caches: Dictionary, msec: int) -> void:
+	var view := me.get_ref() as SpawnMenuOptionsView
+	if view == null or not is_instance_valid(view):
+		return
+	var total := 0
+	var summary := PackedStringArray()
+	for kind: String in caches:
+		var c: Dictionary = caches[kind]
+		total += int(c["bytes"])
+		summary.append("%s %s" % [kind, ByteSize.human(int(c["bytes"]))])
+		var row: Dictionary = view._cache_rows.get(kind, {})
+		if row.is_empty() or not is_instance_valid(row["size"]):
+			continue
+		var n := int(c["files"])
+		(row["size"] as Label).text = "empty" if n == 0 else "%s, %d file%s" % [ByteSize.human(int(c["bytes"])), n, "" if n == 1 else "s"]
+		var btn := row["button"] as Button
+		if btn.text == "Clear" or btn.text == "Clearing...":
+			btn.text = "Clear"
+			btn.disabled = n == 0
+	view._cache_total = total
+	print("[Storage] caches measured in %d ms: %s" % [msec, ", ".join(summary)])
+
+
+static func _space_measured(me: WeakRef, used: Array, msec: int, stopped := false) -> void:
+	# The job ends whatever became of the view: it is the player's record.
+	if stopped:
+		print("[Storage] scan stopped after %d ms: nothing shown" % msec)
+		Activity.cancelled(STORAGE_SCAN_KEY)
+	else:
+		var total := 0
+		for pair: Array in used:
+			total += int(pair[1])
+		Activity.done(STORAGE_SCAN_KEY, "%s of your data, in %.0f s" % [ByteSize.human(total), msec / 1000.0])
+	StorageCaches.stop_walks = false
+	var view := me.get_ref() as SpawnMenuOptionsView
+	if view == null or not is_instance_valid(view):
+		return
+	view._storage_measuring = false
+	view._join_storage_thread()
+	if is_instance_valid(view._storage_scan_btn):
+		view._storage_scan_btn.disabled = false
+		view._storage_scan_btn.text = "%s  Scan now" % String.chr(MenuIcons.SCRAPE)
+	if stopped:
+		view._storage_measure_again = false
+		if is_instance_valid(view._space_used_box):
+			for child: Node in view._space_used_box.get_children():
+				child.queue_free()
+			view._space_used_box.add_child(MenuStyle.label("Scan stopped.", 15, MenuStyle.COLOR_DESC))
+		return
+	if is_instance_valid(view._space_used_box):
+		for child: Node in view._space_used_box.get_children():
+			child.queue_free()
+		var rows: Array = used.duplicate()
+		if view.romm_cache != null:
+			rows.insert(4, ["Downloaded games (RomM)", view.romm_cache.total_bytes()])
+		rows.append(["Caches (below)", view._cache_total])
+		var summary := PackedStringArray()
+		for pair: Array in rows:
+			var line := MenuStyle.hbox(10)
+			var name_lbl := MenuStyle.label(str(pair[0]), 16, MenuStyle.COLOR_TITLE)
+			name_lbl.custom_minimum_size = Vector2(380, 0)
+			line.add_child(name_lbl)
+			line.add_child(MenuStyle.label(ByteSize.human(int(pair[1])), 15, MenuStyle.COLOR_DESC))
+			view._space_used_box.add_child(line)
+			summary.append("%s %s" % [pair[0], ByteSize.human(int(pair[1]))])
+		print("[Storage] space used measured in %d ms: %s" % [msec, ", ".join(summary)])
+	if view._storage_measure_again:
+		view._storage_measure_again = false
+		view._measure_storage()
 
 
 func _refresh_storage_usage() -> void:
@@ -1226,6 +1570,7 @@ func _exit_tree() -> void:
 	# A Thread freed while running prints "destroyed without its completion having
 	# been realized" and leaves the worker writing into a freed view.
 	_join_cleanup_thread()
+	_join_storage_thread(true)
 
 
 func _join_cleanup_thread() -> void:
@@ -1244,9 +1589,7 @@ func _on_cleanup_scan_pressed() -> void:
 	# sweep would offer to delete the download in progress.
 	var dl: Object = romm_downloader
 	if dl != null and dl.is_busy():
-		notify("cleanup", String.chr(MenuIcons.ERROR),
-			"Finish the download first — a running transfer looks like leftovers",
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Finish the download first — a running transfer looks like leftovers", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "cleanup")
 		return
 
 	_set_cleanup_busy(true)
@@ -1388,8 +1731,7 @@ func _on_cleanup_confirm() -> void:
 		if bool(_cleanup_selected[kind]):
 			kinds.append(kind)
 	if kinds.is_empty():
-		notify("cleanup", String.chr(MenuIcons.ERROR), "Nothing selected",
-			-1.0, MenuToasts.DWELL_OK)
+		Activity.note("Nothing selected", ActivityLog.Tone.FAILED, ActivityLog.NOTE_SECONDS, "cleanup")
 		return
 
 	var total := 0
@@ -1416,11 +1758,9 @@ func _cleanup_remove_worker(found: Dictionary, kinds: Array) -> void:
 
 func _on_cleanup_removed(res: Dictionary) -> void:
 	_set_cleanup_busy(false)
-	notify("cleanup", String.chr(MenuIcons.CHECK),
-		"Removed %d item%s, freed %s" % [int(res["removed"]),
+	Activity.note("Removed %d item%s, freed %s" % [int(res["removed"]),
 			"" if int(res["removed"]) == 1 else "s",
-			String.humanize_size(int(res["freed"]))],
-		-1.0, MenuToasts.DWELL_OK)
+			String.humanize_size(int(res["freed"]))], ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "cleanup")
 
 	_cleanup_found = res.get("found", {}) as Dictionary
 	_cleanup_selected.clear()
@@ -1634,6 +1974,15 @@ func _build_file_server_options(vbox: VBoxContainer) -> void:
 	_server_address_label.text = WebFileServer.address_text(scraper_config.ensure_web_server_pin())
 	_server_address_label.visible = running
 	vbox.add_child(_server_address_label)
+	if web_server != null and not web_server.running_changed.is_connected(_sync_server_controls):
+		web_server.running_changed.connect(_sync_server_controls)
+
+
+func _sync_server_controls(running: bool) -> void:
+	if is_instance_valid(_server_toggle):
+		_server_toggle.set_state_no_signal(running)
+	if is_instance_valid(_server_address_label):
+		_server_address_label.visible = running
 
 
 ## ScreenScraper.fr credentials and scrape preferences.
@@ -1747,6 +2096,145 @@ func _save_romm_config() -> void:
 	# read at boot, so a server set up during the session would leave the States
 	# tab reporting "on this device" for every row until the app restarted.
 	StateSync.setup(romm_config)
+
+
+## The Kavita server the Books tab browses, signed in with an Auth Key (Kavita's
+## Preferences > Clients) or by a username and password that are exchanged for the
+## account's key once and never kept. Pasting the OPDS URL from that page into the
+## URL or key field fills in both.
+func _build_kavita_options(vbox: VBoxContainer) -> void:
+	vbox.add_child(MenuStyle.spacer(10))
+	var cfg := KavitaConfig.new()
+	cfg.load_config()
+
+	MenuStyle.menu_switch_row(vbox, "Enable Kavita library", cfg.enabled,
+			"Browse and download books from Kavita on the Books tab") \
+		.toggled.connect(func(on: bool) -> void:
+			cfg.enabled = on
+			cfg.save_config()
+			print("[Kavita] enabled -> %s" % on))
+
+	# Lambdas capture locals by VALUE when made, so the two fields go in a
+	# dictionary the handlers share, filled in once both exist.
+	var ui := {}
+	var note := MenuStyle.label("", 15, MenuStyle.COLOR_BTN_UPD)
+	var refresh_note := func() -> void:
+		note.visible = not cfg.is_encrypted()
+		note.text = "! Unencrypted (http). Your Auth Key, and a password you sign in with, are sent in the clear."
+	# A pasted OPDS URL holds the server AND the key: fill both, whichever field
+	# it went into.
+	var take_opds := func(text: String) -> bool:
+		if not cfg.apply_opds_url(text):
+			return false
+		(ui.url as LineEdit).text = cfg.base_url
+		(ui.key as LineEdit).text = cfg.auth_key
+		cfg.save_config()
+		refresh_note.call()
+		Activity.note("Server and Auth Key read from the OPDS URL", ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "kavita:conn")
+		return true
+
+	ui.url = _add_options_text_field(vbox, "Server or OPDS URL", cfg.base_url,
+		func(text: String) -> void:
+			if take_opds.call(text):
+				return
+			cfg.base_url = KavitaConfig.normalize_url(text)
+			(ui.url as LineEdit).text = cfg.base_url
+			cfg.save_config()
+			refresh_note.call())
+	vbox.add_child(note)
+	refresh_note.call()
+
+	# VRDropdown, never OptionButton: every Viewport2Din3D click fires twice.
+	var mode_drop := VRDropdown.create("Sign in with",
+		[["Auth Key", KavitaConfig.AUTH_KEY], ["Username + password", KavitaConfig.AUTH_PASSWORD]],
+		cfg.auth_mode, 1, Vector2(300, 56), MenuStyle.MENU_NAME_SIZE)
+	vbox.add_child(mode_drop)
+
+	ui.key = _add_options_text_field(vbox, "Auth Key", cfg.auth_key,
+		func(text: String) -> void:
+			if take_opds.call(text):
+				return
+			cfg.auth_key = text.strip_edges()
+			cfg.save_config()
+	, true)
+
+	ui.user = _add_options_text_field(vbox, "Username", cfg.username,
+		func(text: String) -> void:
+			cfg.username = text.strip_edges()
+			cfg.save_config())
+	# Never written anywhere: handed to KavitaClient.sign_in once and cleared.
+	ui.password = _add_options_text_field(vbox, "Password", "", func(_text: String) -> void: pass, true)
+
+	var signin_btn := Button.new()
+	signin_btn.text = "  Sign in  "
+	signin_btn.custom_minimum_size = Vector2(0, 56)
+	signin_btn.add_theme_font_size_override("font_size", 18)
+	var last_press := {"frame": -1}
+	signin_btn.pressed.connect(func() -> void:
+		# Signing in is not idempotent, and a Viewport2Din3D click arrives twice.
+		if last_press.frame == Engine.get_process_frames():
+			return
+		last_press.frame = Engine.get_process_frames()
+		var user := (ui.user as LineEdit).text.strip_edges()
+		var password := (ui.password as LineEdit).text
+		(ui.password as LineEdit).text = ""
+		Activity.note("Signing in to Kavita…", ActivityLog.Tone.BUSY, 0.0, "kavita:conn")
+		var res: Dictionary = await KavitaClient.sign_in(self, cfg, user, password)
+		if res.ok:
+			cfg.save_config()
+			(ui.key as LineEdit).text = cfg.auth_key
+			Activity.note("Signed in to Kavita as %s; its Auth Key is saved" % res.user, ActivityLog.Tone.DONE,
+				ActivityLog.NOTE_SECONDS, "kavita:conn")
+		else:
+			Activity.note(str(res.error), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "kavita:conn"))
+	vbox.add_child(signin_btn)
+
+	# The key row for a pasted key; username, password and Sign in otherwise. A
+	# key fetched by signing in still works from the key row afterwards.
+	var show_mode := func() -> void:
+		var by_password := cfg.auth_mode == KavitaConfig.AUTH_PASSWORD
+		(ui.key as LineEdit).get_parent().visible = not by_password
+		(ui.user as LineEdit).get_parent().visible = by_password
+		(ui.password as LineEdit).get_parent().visible = by_password
+		signin_btn.visible = by_password
+	mode_drop.item_selected.connect(func(id: Variant) -> void:
+		cfg.auth_mode = str(id)
+		cfg.save_config()
+		print("[Kavita] sign in with -> %s" % cfg.auth_mode)
+		show_mode.call())
+	show_mode.call()
+
+	vbox.add_child(MenuStyle.hint("In Kavita: Preferences > Clients. Copy an Auth Key, or the "
+		+ "OPDS URL (it ends in the key), or sign in once with your username and password: "
+		+ "only the Auth Key that gives is kept. The account needs download permission."))
+
+	# Downloaded books past this go, least recently used first (KavitaCache).
+	var usage := MenuStyle.label("", 15, MenuStyle.COLOR_DESC)
+	var show_usage := func() -> void:
+		usage.text = "Downloaded books and covers use %s of %s" % [ByteSize.human(KavitaCache.usage_bytes()),
+			ByteSize.human(cfg.cache_budget_bytes())]
+	_add_options_text_field(vbox, "Download budget (GB)", str(cfg.cache_budget_gb),
+		func(text: String) -> void:
+			var v := text.strip_edges().to_float()
+			if v > 0.0:
+				cfg.cache_budget_gb = v
+				cfg.save_config()
+				KavitaCache.evict(KavitaCache.dir_for(cfg), cfg.cache_budget_bytes(), KavitaBrowser.open_book_paths(self))
+				show_usage.call())
+	vbox.add_child(usage)
+	show_usage.call()
+
+	var test_btn := Button.new()
+	test_btn.text = "  Test connection  "
+	test_btn.custom_minimum_size = Vector2(0, 56)
+	test_btn.add_theme_font_size_override("font_size", 18)
+	test_btn.pressed.connect(func() -> void:
+		Activity.note("Contacting Kavita…", ActivityLog.Tone.BUSY, 0.0, "kavita:conn")
+		var res: Dictionary = await KavitaClient.test_connection(self, cfg)
+		print("[Kavita] test connection: %s" % res.summary)
+		Activity.note(str(res.summary), ActivityLog.Tone.DONE if res.ok else ActivityLog.Tone.FAILED,
+			MenuToasts.DWELL_OK if res.ok else MenuToasts.DWELL_FAIL, "kavita:conn"))
+	vbox.add_child(test_btn)
 
 
 ## RomM server connection and sync settings. The sub-tab carries the name and
@@ -1863,8 +2351,7 @@ func _build_romm_options(vbox: VBoxContainer) -> void:
 		if code.is_empty():
 			return
 		if code.length() > RommPairUrl.MAX_CODE_LEN:
-			notify("romm:conn", "❌", "That doesn't look like a pair code",
-				-1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("That doesn't look like a pair code", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:conn")
 			return
 		_apply_pair_code(code)
 	)
@@ -1894,10 +2381,9 @@ func _build_romm_options(vbox: VBoxContainer) -> void:
 	test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	test_btn.add_theme_font_size_override("font_size", 18)
 	test_btn.pressed.connect(func() -> void:
-		notify("romm:conn", "⏳", "Contacting RomM…", -1.0)
+		Activity.note("Contacting RomM…", ActivityLog.Tone.BUSY, 0.0, "romm:conn")
 		romm_client.test_connection(func(ok: bool, summary: String) -> void:
-			notify("romm:conn", "✅" if ok else "❌", summary, -1.0,
-				MenuToasts.DWELL_OK if ok else MenuToasts.DWELL_FAIL)
+			Activity.note(summary, ActivityLog.Tone.DONE if ok else ActivityLog.Tone.FAILED, MenuToasts.DWELL_OK if ok else MenuToasts.DWELL_FAIL, "romm:conn")
 			if ok:
 				romm_platforms_requested.emit()
 		)
@@ -1952,10 +2438,10 @@ func _apply_romm_auth_rows() -> void:
 ## Exchange a pairing code for a scoped token. Shared by the typed field and the
 ## QR scanner, so both report the same way and both refresh the token field.
 func _apply_pair_code(code: String) -> void:
-	notify("romm:conn", "⏳", "Pairing with RomM…", -1.0)
+	Activity.note("Pairing with RomM…", ActivityLog.Tone.BUSY, 0.0, "romm:conn")
 	romm_client.pair_with_code(code, func(ok: bool, token: String, err: String) -> void:
 		if not ok:
-			notify("romm:conn", "❌", err, -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note(err, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:conn")
 			return
 		var where := romm_config.base_url.trim_prefix("http://").trim_prefix("https://")
 		_adopt_romm_token(token,
@@ -1972,16 +2458,15 @@ func _apply_pair_code(code: String) -> void:
 ## into the config.
 func _on_romm_convert_pressed() -> void:
 	if romm_config.username.is_empty() or romm_config.password.is_empty():
-		notify("romm:conn", "❌", "Fill in the username and password first",
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Fill in the username and password first", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:conn")
 		return
-	notify("romm:conn", "⏳", "Asking RomM for a token…", -1.0)
+	Activity.note("Asking RomM for a token…", ActivityLog.Tone.BUSY, 0.0, "romm:conn")
 	romm_client.mint_token_from_basic(func(ok: bool, token: String, err: String) -> void:
 		if not ok:
-			notify("romm:conn", "❌", err, -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note(err, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:conn")
 			return
 		if token.is_empty():
-			notify("romm:conn", "❌", "RomM returned no token", -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("RomM returned no token", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:conn")
 			return
 		# Only now, and only on success: a cleared password with no working token
 		# would lock the player out of their own server with nothing to retry
@@ -2016,7 +2501,7 @@ func _adopt_romm_token(token: String, ok_message: String) -> void:
 	if is_instance_valid(_romm_mode_drop):
 		_romm_mode_drop.select_id(RommConfig.AUTH_TOKEN)
 	_apply_romm_auth_rows()
-	notify("romm:conn", "✅", ok_message, -1.0, MenuToasts.DWELL_OK)
+	Activity.note(ok_message, ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "romm:conn")
 	romm_platforms_requested.emit()
 
 
@@ -2033,8 +2518,7 @@ func _on_scan_qr_pressed() -> void:
 
 	if not QrScanner.has_permission():
 		QrScanner.request_permission()
-		notify("romm:qr", "⏳", "Allow camera access, then tap scan again",
-			-1.0, MenuToasts.DWELL_INFO)
+		Activity.note("Allow camera access, then tap scan again", ActivityLog.Tone.BUSY, ActivityLog.NOTE_INFO_SECONDS, "romm:qr")
 		return
 
 	var host: Control = get_parent()
@@ -2052,8 +2536,7 @@ func _on_qr_scanned(payload: String) -> void:
 	var code := str(parsed.get("code", ""))
 
 	if code.is_empty():
-		notify("romm:qr", "❌", "That QR isn't a RomM pairing code",
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("That QR isn't a RomM pairing code", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:qr")
 		if is_instance_valid(_qr_overlay):
 			_qr_overlay.set_status("Not a RomM pairing code — still looking…")
 			_qr_overlay.resume()
@@ -2121,21 +2604,21 @@ func _on_romm_sync_all_pressed() -> void:
 		# Cleared BEFORE the abort: aborting announces itself, and the SPAWN tab
 		# answers that by advancing the queue. Stopping one platform only to
 		# watch the next start does not read as a cancel.
-		_romm_sync_queue.clear()
+		_clear_sync_queue()
 		romm_catalog.abort_sync()
 		if dropped > 0:
-			notify("romm:sync:queue", "⏹", "%d queued platform%s dropped"
-				% [dropped, "" if dropped == 1 else "s"], -1.0, MenuToasts.DWELL_OK)
+			Activity.note("%d queued platform%s dropped"
+				% [dropped, "" if dropped == 1 else "s"], ActivityLog.Tone.INFO, ActivityLog.NOTE_SECONDS, "romm:sync:queue")
 		update_romm_status_label()
 		return
 
 	if not romm_config.is_configured():
-		notify("romm:conn", "❌", "Set a server URL and sign-in first", -1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Set a server URL and sign-in first", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "romm:conn")
 		return
 	if _platforms().is_empty():
 		romm_platforms_requested.emit()
 		return
-	_romm_sync_queue.clear()
+	_clear_sync_queue()
 	for systemid: String in _platforms():
 		_romm_sync_queue.append({"sid": systemid, "full": true})
 	pump_romm_sync_queue()
@@ -2169,17 +2652,76 @@ func _is_queued(sid: String) -> bool:
 ## starts no sync, and nothing pumps the queue again except a sync FINISHING —
 ## so one unmapped platform used to strand every entry behind it.
 func pump_romm_sync_queue() -> void:
-	if romm_catalog.is_syncing():
+	if not romm_catalog.is_syncing():
+		while not _romm_sync_queue.is_empty():
+			var entry: Dictionary = _romm_sync_queue.pop_front()
+			var systemid := str(entry.get("sid", ""))
+			var pid := int((_platforms().get(systemid, {}) as Dictionary).get("id", 0))
+			if pid <= 0:
+				print("[RommSync] %s skipped: no server platform id" % systemid)
+				_forget_queued_job(systemid)
+				continue
+			if romm_catalog.sync_platform(systemid, pid, bool(entry.get("full", true))):
+				break
+	_say_queued()
+
+
+## Every platform still waiting its turn is a QUEUED job on the Activity record, under the one
+## that is syncing. Without it a platform asked for while another synced (Retry on a failed
+## sync, the toolbar's resync, a stale platform found at menu open) went into this queue and
+## nothing anywhere said so: Retry looked dead, its failed row unchanged, until the sync in
+## front finished minutes later (2026-12-05). Its cancel takes it out of the queue; the sync
+## starting begins the same job (RommSpawnSync), and that gives it its stop and its retry.
+func _say_queued() -> void:
+	if _romm_sync_queue.is_empty():
 		return
-	while not _romm_sync_queue.is_empty():
-		var entry: Dictionary = _romm_sync_queue.pop_front()
+	var ahead := romm_catalog.syncing_systemid() if romm_catalog != null else ""
+	var wait := "Waiting for %s to finish" % _sync_label(ahead) if not ahead.is_empty() else "Waiting its turn"
+	for entry: Dictionary in _romm_sync_queue:
 		var systemid := str(entry.get("sid", ""))
-		var pid := int((_platforms().get(systemid, {}) as Dictionary).get("id", 0))
-		if pid <= 0:
-			print("[RommSync] %s skipped: no server platform id" % systemid)
+		var key := "romm:sync:" + systemid
+		var was: Dictionary = Activity.job(key)
+		if int(was.get("state", -1)) == ActivityLog.State.QUEUED and str(was.get("detail", "")) == wait:
 			continue
-		if romm_catalog.sync_platform(systemid, pid, bool(entry.get("full", true))):
-			return
+		print("[RommSync] %s queued behind %s (%d waiting)" % [systemid,
+			ahead if not ahead.is_empty() else "nothing", _romm_sync_queue.size()])
+		Activity.queue(key, "sync", "Syncing %s" % _sync_label(systemid), {
+			"group": "romm:sync",
+			"detail": wait,
+			"cancel": _drop_queued_sync.bind(systemid),
+		})
+
+
+## A queued job's cancel: out of the queue before its turn comes.
+func _drop_queued_sync(systemid: String) -> void:
+	var before := _romm_sync_queue.size()
+	var kept: Array[Dictionary] = []
+	for entry: Dictionary in _romm_sync_queue:
+		if str(entry.get("sid", "")) != systemid:
+			kept.append(entry)
+	_romm_sync_queue = kept
+	print("[RommSync] %s taken out of the queue (%d -> %d waiting)" % [systemid, before, _romm_sync_queue.size()])
+	_forget_queued_job(systemid)
+	_update_romm_sync_btn()
+
+
+## The queue emptied by its owner (Stop, or Sync All starting over): its waiting jobs go too.
+func _clear_sync_queue() -> void:
+	for entry: Dictionary in _romm_sync_queue:
+		_forget_queued_job(str(entry.get("sid", "")))
+	_romm_sync_queue.clear()
+
+
+func _forget_queued_job(systemid: String) -> void:
+	var key := "romm:sync:" + systemid
+	if int(Activity.job(key).get("state", -1)) == ActivityLog.State.QUEUED:
+		Activity.cancelled(key)
+
+
+func _sync_label(systemid: String) -> String:
+	var db: Variant = _menu.get("core_db") if _menu != null else null
+	var named := str(db.call("get_systemname_for_id", systemid)) if db != null else ""
+	return named if not named.is_empty() else systemid
 
 
 ## Public: the menu owns the RomM sync signals, and a finished sync must move
@@ -2320,15 +2862,6 @@ func _build_retroachievements_options(vbox: VBoxContainer) -> void:
 			RA.config.save_config()
 	, true)
 
-	# The single most common RetroAchievements support issue: the site's control
-	# panel shows a "Web API key", which is a different and longer value used for
-	# read-only queries. It cannot unlock anything. The token wanted here is the
-	# one RetroArch caches as cheevos_token.
-	vbox.add_child(MenuStyle.hint(
-		"The connect token is what RetroArch stores as cheevos_token — not the "
-		+ "Web API key from the website, which cannot unlock achievements. "
-		+ "Signing in with a password fetches the right token for you."))
-
 	_ra_password_rows = [_ra_user_edit.get_parent(), _ra_password_edit.get_parent()]
 	_ra_token_rows = [_ra_token_edit.get_parent()]
 	_apply_ra_auth_rows()
@@ -2354,7 +2887,7 @@ func _build_retroachievements_options(vbox: VBoxContainer) -> void:
 		RA.sign_out()
 		if _ra_token_edit != null:
 			_ra_token_edit.text = ""
-		notify("ra:auth", "✅", "Signed out of RetroAchievements", -1.0, MenuToasts.DWELL_OK)
+		Activity.note("Signed out of RetroAchievements", ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "ra:auth")
 	)
 	actions.add_child(signout_btn)
 
@@ -2391,10 +2924,9 @@ func _build_retroachievements_options(vbox: VBoxContainer) -> void:
 	RA.login_changed.connect(func(ok: bool, display_name: String, err: String) -> void:
 		_update_ra_status()
 		if ok:
-			notify("ra:auth", "✅", "Signed in as %s" % display_name,
-				-1.0, MenuToasts.DWELL_OK)
+			Activity.note("Signed in as %s" % display_name, ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "ra:auth")
 		elif not err.is_empty():
-			notify("ra:auth", "❌", err, -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note(err, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "ra:auth")
 	)
 	RA.game_loaded.connect(func(_ok: bool, _t: String, _n: int, _u: int, _e: String) -> void:
 		_update_ra_status())
@@ -2429,23 +2961,22 @@ func _on_ra_signin_pressed() -> void:
 
 	var username := _ra_user_edit.text.strip_edges() if is_instance_valid(_ra_user_edit) else ""
 	if username.is_empty():
-		notify("ra:auth", "❌", "Enter your RetroAchievements username",
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Enter your RetroAchievements username", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "ra:auth")
 		return
 
-	notify("ra:auth", "⏳", "Signing in to RetroAchievements…", -1.0)
+	Activity.note("Signing in to RetroAchievements…", ActivityLog.Tone.BUSY, 0.0, "ra:auth")
 
 	if RA.config.auth_mode == RaConfig.AUTH_TOKEN:
 		var token := _ra_token_edit.text.strip_edges() if is_instance_valid(_ra_token_edit) else ""
 		if token.is_empty():
-			notify("ra:auth", "❌", "Enter your connect token", -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("Enter your connect token", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "ra:auth")
 			return
 		RA.sign_in_with_token(username, token)
 		return
 
 	var password := _ra_password_edit.text if is_instance_valid(_ra_password_edit) else ""
 	if password.is_empty():
-		notify("ra:auth", "❌", "Enter your password", -1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Enter your password", ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "ra:auth")
 		return
 	RA.sign_in_with_password(username, password)
 	# Cleared as soon as it is handed over; it is never stored and there is no

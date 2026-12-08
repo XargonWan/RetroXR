@@ -682,3 +682,71 @@ folder (a player's files moved aside and back, scratch ones written and removed)
 Owed: a model (the box is a primitive, size ESTIMATED, no hinged lid), the
 headset, the Quest, and netplay (peers need identical sk.bin/sk2chip.bin; what
 the session fingerprint covers there is unchecked).
+
+## A unit the console has built in (2026-11-28)
+
+Any console model can list the units its shell has built in, with
+`RetroSystemModel.builtin_expansions()`. The rule is the same on every console. A unit
+can be listed when it belongs to that console's system and plugs into a socket on the
+console (`MOUNT_ABOVE`). `SystemExpansions.builtin_ids()` keeps those ids and logs a
+warning for any other id. For example, an N64 clone with the Expansion Pak's memory on
+its board returns `["expansion_pak"]`.
+
+A built-in unit fills its socket, so the console builds no socket there. A fresh console
+therefore gets no default unit and no cover in that socket, and nothing else can be
+seated there. On an N64 this means no Jumper Pak and no bay lid. `hardware_ids()`
+counts the built-in unit, so the forced core options treat it as installed. On an N64
+this pins the core to 8 MB. `ids()` leaves it out, because boot recipes and saves list
+only seated units. When a saved room lists a unit for that socket, `set_aside_restored`
+frees a unit of the built-in kind that can hold nothing (a pak; `RetroExpansion.can_hold_things`)
+and sets any other unit down beside the console, a built-in kind with a bay, an accessory
+mount or a socket included, so a game or lead in it is never freed with it. Things set down
+in one restore stand side by side, each clear of the shell by its own half width. A saved
+bay lid or port cover over a socket a built-in unit fills is set down beside the console the
+same way (the N64 model builds its lid's slot only with the bay socket). Only the save
+restore does this: `restore_expansion` outside a restore (a probe's or a MOUNT_ABOVE join)
+refuses the unit and leaves it where it is.
+
+`builtin_ids()` also drops an id whose socket the model does not have (`has_unit_socket`:
+a TurboGrafx-16 model listing an EXT BUS unit), and returns a copy.
+
+**Netplay:** each peer pins the core from its OWN copy of the model, so the host's
+built-in ids go with the boot (`builtin_units` in `net_boot_spec`, left out when there are
+none) and a peer whose console has different ones is refused with `net_boot_failure`
+naming both lists. Without it, a peer missing the mod would boot an N64 with 4 MB against
+the host's 8 MB.
+
+Some units keep a feature on the unit object itself, and a built-in unit has no object.
+A network adapter's RJ45 socket and a Backup RAM Cartridge's save file are two such
+features, so a model that lists those units does not get them. The cases in
+`expansion_tests builtin/` use an N64.
+
+
+## Units on their own cord: MOUNT_LEAD (2026-12-08)
+
+`ExpansionDefs.MOUNT_LEAD` is a unit that stands free and joins its console by a plug: the
+C64's `c64_datasette` (`lead_connector` `cbm_cassette`, `media_kinds` `[tape]`, a lidded
+tray) and `c1541` (`cbm_serial`, `[floppy525]`, a slot with a door lever, `swap_live`).
+The unit builds no foot and no socket (`_build_connector`); `_build_lead` hangs a `UnitLead`
+(`Scripts/Objects/cables/unit_lead.gd`, `CaptiveMainsCord`'s arrangement: the rope from
+the shell's `CableAnchor` or a back-face `LeadExit`, a `UnitLeadPlug` of the connector,
+reeled by `PlugTether`, pulled out by `MainsSync.release` when the unit is carried past
+its reach). The console builds one `UnitLeadPort` per connector its units' rows name
+(`SystemExpansions.build_lead_sockets`, `<Connector>LeadSocket`), placed by
+`RetroSystemModel.configure_lead_socket` (default: across the back panel;
+`place_lead_socket_at(socket, anchor)` for a model's anchor whose +Z is the way in). The
+port's `snap_filter` takes only the plug of a unit for that console's system.
+
+The seat is the join: `Port._announce` -> `UnitLead.on_plug_seating_changed` ->
+`RetroExpansion.bind_to_host` / `unbind_from_host`, the calls a docked unit uses, without
+the collision exception or `SeatedCollision` (the unit stands apart). `restore_expansion`
+plugs the cord in. The console's `expansions` list leaves lead units out; the unit's entry
+carries `unit_lead` ({position, rotation, device, port}, `UnitLead.save_record`), restored in
+`_restore_expansion` and validated like `mains_cord`.
+
+Boot: `c1541.gd`'s BOOT rows (`c64|c1541`, `c64|c64_datasette`, `c64|c1541|c64_datasette`)
+list `host` (the cartridge in the C64's port), then `expansion_media:c1541`, then
+`expansion_media:c64_datasette`, with no core pinned. A disk changed in a powered 1541 goes
+through `SystemTray.request_disk_op` (`RetroSystem._swap_unit_media_live`, row
+`swap_live`); with no disk control it waits for the next power-on and says so. The 1541's
+`access_led` is 0, unverified against vice_x64sc. Tests: `expansion_tests lead/`.

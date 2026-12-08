@@ -94,18 +94,21 @@ const _ROWS: Dictionary = {
 	# A scene row with the model script on its root: primitive geometry, no GLB, so
 	# there is no `requires` to declare. It also still carries the core options the
 	# Wii cannot run correctly without.
-	"wii":                  {"platform": "wii", "label": "Wii",
+	"wii":                  {"platform": "wii", "label": "Wii", "sockets": ["wii_av_plug"],
 		"scene": _SCENES + "wii_primitive.tscn"},
 	# Built in code in RetroXR-models' frame (RetroSystemModelWiiU), so the detailed
 	# model can take its place later with the same marker names.
-	"wiiu":                 {"platform": "wiiu", "label": "Wii U",
+	"wiiu":                 {"platform": "wiiu", "label": "Wii U", "sockets": ["wii_av_plug"],
 		"scene": _SCENES + "wiiu_primitive.tscn"},
-	"nintendo_64":          {"platform": "n64", "label": "Nintendo 64",
+	"nintendo_64":          {"platform": "n64", "label": "Nintendo 64", "sockets": ["n64_av_plug"],
 		"scene": _SCENES + "nintendo_64_primitive.tscn"},
 	# The Model 2, not the Model 1: it is the shell there is a licensed model of.
-	"genesis":              {"platform": "genesis", "label": "Genesis (Model 2)",
+	"genesis":              {"platform": "genesis", "label": "Genesis (Model 2)", "sockets": ["genesis_av_plug"],
 		"script": "res://Scripts/Objects/system_models/genesis_model.gd",
 		"requires": ["res://imported-assets/consoles/genesis/genesis_console.glb"]},
+	# Primitive geometry at the sizes of RetroXR-models' sega/pico/console: pad, keys, pages and a pen on a cord.
+	"sega_pico":            {"platform": "sega_pico", "label": "Sega Pico", "sockets": ["genesis_av_plug"],
+		"scene": _SCENES + "sega_pico_primitive.tscn"},
 	# --- computers ------------------------------------------------------------
 	# One row across every computer platform rather than eighteen near-identical
 	# ones. The tower is a single model that happens to fit them all; copies would
@@ -141,6 +144,8 @@ const _ROWS: Dictionary = {
 		"scene": _SCENES + "n3ds_primitive.tscn"},
 	"psp_primitive":        {"platform": "psp", "label": "PSP", "handheld": true,
 		"scene": _SCENES + "psp_primitive.tscn"},
+	"psvita_primitive":     {"platform": "psvita", "label": "PS Vita", "handheld": true,
+		"scene": _SCENES + "psvita_primitive.tscn"},
 	"virtual_boy_primitive": {"platform": "virtualboy", "label": "Virtual Boy",
 		"scene": _SCENES + "virtual_boy_primitive.tscn"},
 	"atari_lynx":           {"platform": "atarilynx", "label": "Atari Lynx", "handheld": true,
@@ -237,7 +242,44 @@ static func validate_row(model_id: String, row: Dictionary) -> String:
 	var req: Variant = row.get("requires", [])
 	if not (req is Array):
 		return "requires must be an array"
+	var sets: Variant = row.get("romsets", [])
+	if not (sets is Array):
+		return "romsets must be an array of romset names"
+	for r: Variant in sets:
+		if not (r is String) or (r as String).is_empty():
+			return "romsets must be an array of romset names"
 	return _variants_error(row.get("variants", []))
+
+
+# ── A cabinet for a game: what the Morphing Arcade Cabinet turns into ────────
+#
+# A cabinet row may list the romsets it was built for (`"romsets": ["tmnt"]`, the parent
+# sets: a clone is found through ArcadeGameProfile.parent_of). When a board of one goes
+# into the Morphing Arcade Cabinet, the cabinet becomes that row's cabinet
+# (RetroSystemModelArcadeCabinet._swap_target, ScenePersistence.rebuild_system), and it
+# turns back when a game no cabinet claims goes in.
+
+## The game's own cabinet that takes the shape of the game in its bay.
+const MORPHING_CABINET := "arcade_cabinet_generic"
+
+
+## The model id of the cabinet built for `romset` (or for its parent set), or "" when no
+## row claims it. The first row registered wins.
+static func cabinet_for_romset(romset: String) -> String:
+	var key := romset.get_file().get_basename().to_lower()
+	if key.is_empty():
+		return ""
+	var parent := ArcadeGameProfile.parent_of(key)
+	var table := _table()
+	for model_id: String in table:
+		var sets: Variant = (table[model_id] as Dictionary).get("romsets", [])
+		if not (sets is Array):
+			continue
+		for r: Variant in sets:
+			var name := str(r).to_lower()
+			if name == key or (not parent.is_empty() and name == parent):
+				return model_id
+	return ""
 
 
 # ── Variants: the colors one model comes in ──────────────────────────────────
@@ -490,12 +532,24 @@ static func _serves(row: Dictionary, platform: String) -> bool:
 
 
 ## Every available row for a platform, in author order. The first is its default.
+##
+## Except that a row shared across several platforms (the PC tower, every computer's
+## stand-in) goes after the rows that are this platform's own: a mod that gives the
+## Commodore 64 its breadbin makes that the 64's default, where load order alone
+## would have left the tower first. A platform with only the shared row keeps it.
 static func rows_for(platform: String) -> Array:
-	var out: Array = []
+	var own: Array = []
+	var shared: Array = []
 	for id: String in _table():
-		if _serves(_table()[id], platform) and is_available(id):
-			out.append(_row(id))
-	return out
+		var row: Dictionary = _table()[id]
+		if not _serves(row, platform) or not is_available(id):
+			continue
+		var field: Variant = row.get("platform", "")
+		if field is Array and (field as Array).size() > 1:
+			shared.append(_row(id))
+		else:
+			own.append(_row(id))
+	return own + shared
 
 
 static func is_available(model_id: String) -> bool:
@@ -599,10 +653,13 @@ static func stand_in_ids() -> Array:
 ## half of stand_in_ids(). Only rows whose assets are present: ModelWarmer draws
 ## each of these once at boot, after their GLBs arrive, because first draw has
 ## its own cost (266 ms of pipeline compile for the Atari on a Quest 3).
+##
+## Not a shipped row a mod has replaced in place (_warms_shipped): drawing it
+## would draw the MOD's model, which the boot warm leaves to its first spawn.
 static func bespoke_ids() -> Array:
 	var out: Array = []
 	for id: String in _ROWS:
-		if not (_ROWS[id].get("requires", []) as Array).is_empty() and is_available(id):
+		if not (_ROWS[id].get("requires", []) as Array).is_empty() and _warms_shipped(id):
 			out.append(id)
 	return out
 
@@ -617,12 +674,25 @@ static func bespoke_ids() -> Array:
 static func shell_assets() -> Array:
 	var out: Array = []
 	for id: String in _ROWS:
-		if not is_available(id):
+		if not _warms_shipped(id):
 			continue
 		for path: String in _ROWS[id].get("requires", []):
 			if not out.has(path):
 				out.append(path)
 	return out
+
+
+## Whether the boot warm takes a shipped row: its assets are present and no mod
+## has replaced it in place. A replaced row's shipped GLB is never drawn (every
+## spawn and save of that id gets the mod's model), yet it used to be loaded and
+## held for the life of the process: with the player's xenu.* console mods, all
+## six bespoke shells, 45-70 MiB of texture for nothing (performance.md, "Memory
+## census"). The mod's own model is loaded on its first spawn, as every mod
+## model is (mods.md).
+static func _warms_shipped(model_id: String) -> bool:
+	if _overlay.has_override(model_id):
+		return false
+	return is_available(model_id)
 
 
 static func all_ids() -> Array:

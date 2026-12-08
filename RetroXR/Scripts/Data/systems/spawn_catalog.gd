@@ -55,6 +55,12 @@ const _ARCADE_BAY_ROWS: Array = [
 	{"kind": "peripheral", "label": "NAOMI GD-ROM Drive", "spawn": "naomi_gd_drive"},
 	{"kind": "peripheral", "label": "GD-ROM Cable", "spawn": "gd_cable"},
 	{"kind": "peripheral", "label": "JVS Cable", "spawn": "jvs_cable"},
+	# The coins a cabinet's slots take (ArcadeCoins; the owner, 2026-12-08), on the arcade, NAOMI and Atomiswave cards.
+	{"kind": "peripheral", "label": "RETRO XR Arcade Token", "spawn": "arcade_token"},
+	{"kind": "peripheral", "label": "US Quarter (25 cents)", "spawn": "coin_us_quarter",
+		"variants": ArcadeCoins.QUARTER_VARIANTS},
+	{"kind": "peripheral", "label": "100 Yen Coin", "spawn": "coin_jp_100yen",
+		"variants": ArcadeCoins.YEN_VARIANTS},
 ]
 
 ## A NAOMI card's: the NAOMI's own boards and parts and the leads above that a NAOMI takes (the JAMMA cable and the
@@ -76,6 +82,12 @@ const _NAOMI_ROWS: Array = [
 	{"kind": "peripheral", "label": "JVS Cable", "spawn": "jvs_cable"},
 	{"kind": "peripheral", "label": "VGA Cable", "spawn": "vga_cable"},
 	{"kind": "peripheral", "label": "Composite Cable", "spawn": "composite_cable"},
+	# The coins a cabinet's slots take (ArcadeCoins; the owner, 2026-12-08), on the arcade, NAOMI and Atomiswave cards.
+	{"kind": "peripheral", "label": "RETRO XR Arcade Token", "spawn": "arcade_token"},
+	{"kind": "peripheral", "label": "US Quarter (25 cents)", "spawn": "coin_us_quarter",
+		"variants": ArcadeCoins.QUARTER_VARIANTS},
+	{"kind": "peripheral", "label": "100 Yen Coin", "spawn": "coin_jp_100yen",
+		"variants": ArcadeCoins.YEN_VARIANTS},
 ]
 
 ## Cards whose machine is a board that goes into a cabinet: the card offers no stand-in console (the "Primitive
@@ -114,6 +126,9 @@ const _PERIPHERALS: Dictionary = {
 		# RetroXR's LRPS2 build (Ps2Multitap); its connector fills the console's
 		# card slot as well, as the PlayStation's does.
 		{"kind": "peripheral", "label": "Multitap (SCPH-10090)", "spawn": "ps2_multitap"},
+		# Sony's USB camera (EyeToy): its lead goes in a front USB socket, and the
+		# room in front of its lens is what the game sees.
+		{"kind": "peripheral", "label": "EyeToy USB Camera", "spawn": "eye_toy"},
 	],
 	"gc": [
 		{"kind": "peripheral", "label": "Memory Card", "spawn": "memory_card"},
@@ -342,6 +357,12 @@ const _PERIPHERALS: Dictionary = {
 		{"kind": "peripheral", "label": "Extension Spacer (Model 1)", "spawn": "sega_cd2_spacer"},
 		{"kind": "peripheral", "label": "Sound Mixing Cable", "spawn": "sega_cd_mixing_cable"},
 	],
+	# With a PC Engine docked, the set is cabled to the CD-ROM² (ExpansionDockAv): the
+	# Interface Unit's phono jacks take the Composite Cable, and the SUPER CD-ROM²'s 5-pin
+	# DIN AV OUT (a mod's shell) NEC's AV cable. On the CD-ROM²'s card, after the unit.
+	"tg-cd": [
+		{"kind": "peripheral", "label": "PC Engine AV Cable", "spawn": "pce_av_cable"},
+	],
 	# A cabinet's bay is its own object now (ArcadeBayUnit), and the harness lead joins one standing
 	# elsewhere to a cabinet. Every cabinet's card offers every kind: a bay clipped into another kind's
 	# cabinet is what makes the cabinet play that system.
@@ -386,6 +407,11 @@ const _NO_STANDIN_CONSOLE: Array[String] = ["dreamcast", "genesis"]
 ## The arcade cabinet is here for the opposite of a missing socket: its monitor is part
 ## of it, so there is no lead to run anywhere. The NAOMI's card lists its leads itself (_NAOMI_ROWS: VGA and composite),
 ## and the generic one beside them was the same lead twice.
+## The connector of the Multi Out the primitive box wears for these platforms, by
+## systemid: RetroSystemModelDefault._MULTI_OUT_SCENES's sockets, which have to be
+## changed together.
+const _BOX_MULTI_OUT := {"snes": "n64_av_plug", "genesis": "genesis_av_plug"}
+
 const _OWN_AV_LEAD: Array[String] = ["nes", "famicom", "wii", "wiiu", "n64", "genesis", "snes", "arcade",
 	"daphne", "dice", "naomi", "naomi2"]
 
@@ -579,7 +605,7 @@ const _TRS_KIT: Array = [
 ## offered the same kit: the jack's lead takes the sound to the speakers. The GBA's
 ## SP has none, but the platform is the GBA's and its first model does.
 const _HEADPHONE_JACK_PLATFORMS: Array = [
-	"gb", "gbc", "gba", "gamegear", "atarilynx", "psp", "nds", "n3ds", "virtualboy",
+	"gb", "gbc", "gba", "gamegear", "atarilynx", "psp", "psvita", "nds", "n3ds", "virtualboy",
 	"ngp", "ngpc", "supervision",
 ]
 
@@ -706,6 +732,14 @@ static func _items_for(systemid: String) -> Array:
 	# 32X's Model 2 spacer), never a console or a pad.
 	if _is_expansion_media(systemid):
 		var media_items := _units_carded_here(systemid) + _peripheral_rows(systemid)
+		# Except a console with the drive built in, whose row names this card's
+		# systemid among its platforms: RetroXR-models' TurboDuo (xenu.turboduo,
+		# ["tg16", "tg-cd"]) is a CD console here and a HuCard one on the PC
+		# Engine's card. No shipped row names such a card, so this adds nothing else.
+		for row: Dictionary in SystemModelRegistry.rows_for(systemid):
+			if not bool(row.get("unlisted", false)):
+				media_items.append({"kind": "system", "model_id": row.get("id", ""),
+					"label": row.get("label", "Console")})
 		return media_items + _unit_power_items(systemid)
 
 	var primitive: Array = []
@@ -764,6 +798,13 @@ static func _items_for(systemid: String) -> Array:
 	if boxed:
 		items.append({"kind": "system", "label": "Primitive System",
 			"model_id": SystemModelRegistry.PLACEHOLDER_ID})
+		# The box has no row to list its sockets on, so the Multi Out it wears in
+		# place of the phono row (RetroSystemModelDefault._MULTI_OUT_SCENES) is named
+		# here: without it the Super NES card offered none of that socket's
+		# S-Video and RGB leads.
+		var box_socket := str(_BOX_MULTI_OUT.get(systemid, ""))
+		if not box_socket.is_empty() and not sockets.has(box_socket):
+			sockets.append(box_socket)
 	items.append_array(imported)
 	# With more than one console on the card, say which the game reaches for
 	# when nothing names a model: the first available row. Two mods modelling
@@ -894,6 +935,10 @@ static func _items_for(systemid: String) -> Array:
 		var spawn := str(lead["spawn"])
 		if not _listed(items, spawn) and not _listed(mod_rows, spawn):
 			items.append({"kind": "peripheral", "label": str(lead["label"]), "spawn": spawn})
+	# A console with an S-VIDEO OUT of its own (a mod's PC-FX) takes the room's S-Video
+	# Cable: a room lead, so no socket's game lead names it, but the card says it fits.
+	if sockets.has("svideo_plug") and not _listed(items, "svideo_cable"):
+		items.append({"kind": "peripheral", "label": "S-Video Cable", "spawn": "svideo_cable"})
 	# And the S-Video and component leads off the same socket, which no mod lead
 	# replaces: a different cable, not a stand-in (Connectors.BETTER_LEADS).
 	for socket: String in sockets:
@@ -984,15 +1029,15 @@ static func socket_problems_for(owner_id: String) -> PackedStringArray:
 
 
 ## Every connector a lead the game ships has a plug for -- its A/V leads, its
-## link cables, the i.LINK cable -- read off the leads' own scenes, which the
-## game holds loaded already.
+## link cables, the i.LINK cable -- read off the leads' own scene FILES as text
+## (ConnectorScan), so none is loaded for it.
 static func game_lead_connectors() -> PackedStringArray:
 	if _game_lead_connectors.is_empty():
 		for type: String in ScenePersistence.LEAD_SCENES:
-			var packed := ScenePersistence.LEAD_SCENES[type] as PackedScene
-			if packed == null:
+			var path := str(ScenePersistence.LEAD_SCENES[type])
+			if path.is_empty():
 				continue
-			for plug: String in (ConnectorScan.of_scene(packed.resource_path)["plugs"] as PackedStringArray):
+			for plug: String in (ConnectorScan.of_scene(path)["plugs"] as PackedStringArray):
 				if not _game_lead_connectors.has(plug):
 					_game_lead_connectors.append(plug)
 	return _game_lead_connectors
@@ -1250,6 +1295,8 @@ const ELECTRONICS := [
 	["300-75 Ohm Transformer", "transformer_300_75"],
 	# A male F plug at each end: an F socket to a set's F aerial socket.
 	["Coax Cable", "coax_cable"],
+	# A phono plug at each end: a console's RF OUT jack (an Intellivision's) to a switch box's GAME jack.
+	["RF Game Cable", "rf_game_cable"],
 	# An F-type lead into a PAL set's Belling-Lee aerial socket.
 	["F to Belling-Lee Adapter", "f_to_iec_adapter"],
 	["3.5 mm Cable",   "trs_cable"],
@@ -1258,6 +1305,8 @@ const ELECTRONICS := [
 	["Stereo RCA Cable", "stereo_rca_cable"],
 	# A 3.5 mm stereo plug to a white and a red phono jack: a PHONES jack's sound onto a pair of phono leads.
 	["3.5 mm to RCA Adapter", "trs_rca_adapter"],
+	# An optical (TOSLINK) lead: a console's DIGITAL OUT (OPTICAL) to the amplifier's OPTICAL IN.
+	["Optical Audio Cable", "toslink_cable"],
 	# A SCART plug with three phono jacks: a composite lead into a set that has only SCART (composite quality).
 	["SCART Adapter", "scart_adapter"],
 	["Ethernet Cable", "ethernet_cable"],
@@ -1290,6 +1339,8 @@ const ELECTRONICS := [
 ## The catch-all: whatever is neither furniture nor electronics.
 const OBJECTS := [
 	["Storage Box",     "trash_can"],
+	# Pick it up and pull the trigger: it plays its handheld (RobotGamer).
+	["Robot Gamer",     "robot_gamer"],
 ]
 
 ## Standalone spawnable props, shown on their own rather than under a console

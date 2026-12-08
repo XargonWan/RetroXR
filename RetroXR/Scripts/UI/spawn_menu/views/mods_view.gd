@@ -177,12 +177,6 @@ static func _service(menu: Node, service_name: String) -> Variant:
 	return menu.get(service_name)
 
 
-func notify(key: String, icon: String, msg: String,
-			progress: float = -1.0, seconds: float = 0.0) -> void:
-	if _menu:
-		_menu.notify(key, icon, msg, progress, seconds)
-
-
 func _build() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_placeholder = MenuStyle.rounded(MenuStyle.COLOR_NAV_INACTIVE, 6)
@@ -205,6 +199,7 @@ func _build() -> void:
 	if art != null:
 		art.art_ready.connect(_on_art_ready)
 	if downloader != null:
+		downloader.job_queued.connect(_on_job_queued)
 		downloader.job_started.connect(_on_job_started)
 		downloader.job_progress.connect(_on_job_progress)
 		downloader.job_retrying.connect(_on_job_retrying)
@@ -304,8 +299,8 @@ func _recheck_terms() -> void:
 						waiting, "" if waiting == 1 else "s", "was" if waiting == 1 else "were"])
 				if busy:
 					lost.append("the download in progress was stopped")
-				notify("mods:terms", "❌", "mod.io's terms have changed, so %s. Agree to them again under Browse."
-					% " and ".join(lost), -1.0, MenuToasts.DWELL_FAIL))
+				Activity.note("mod.io's terms have changed, so %s. Agree to them again under Browse."
+					% " and ".join(lost), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:terms"))
 
 
 func _fill_gate(gate: VBoxContainer) -> void:
@@ -714,8 +709,7 @@ func _review_from_tile(key: String, mod: Dictionary = {}) -> void:
 			return
 		owner_coming = owner_coming or downloader.is_queued(str(needer))
 	if owner_coming:
-		notify(_toast_key(key), "⏳", "It installs with the mod that needs it, once that has downloaded",
-			-1.0, MenuToasts.DWELL_INFO)
+		Activity.note("It installs with the mod that needs it, once that has downloaded", ActivityLog.Tone.BUSY, ActivityLog.NOTE_INFO_SECONDS, _toast_key(key))
 		return
 	# Nobody left to answer for it: it is asked about on its own, never stranded.
 	if not mod.is_empty():
@@ -864,6 +858,7 @@ func _fill_browse_detail() -> void:
 	var state := browse_state(mod, busy, has_review(_job_key(mod_id)), _manager())
 	var state_lbl := MenuStyle.label(state_text(state), 18, _state_color(state))
 	state_lbl.visible = not state_lbl.text.is_empty()
+	_open_state_lbl = state_lbl
 	facts.add_child(state_lbl)
 
 	var actions := MenuStyle.hbox(10)
@@ -917,7 +912,7 @@ func _fill_browse_detail() -> void:
 ## miss and the player may want to type it somewhere else.
 func _open_link(url: String) -> void:
 	OS.shell_open(url)
-	notify("mods:link", "✅", url, -1.0, MenuToasts.DWELL_FAIL)
+	Activity.note(url, ActivityLog.Tone.DONE, ActivityLog.NOTE_FAIL_SECONDS, "mods:link")
 
 
 static func _job_key(mod_id: int) -> String:
@@ -934,16 +929,16 @@ func _download(mod: Dictionary) -> void:
 	# is_queued is the double-press guard: one press must be one download.
 	if client == null or downloader == null or downloader.is_queued(key):
 		return
-	notify(_toast_key(key), "⏳", "Asking mod.io for %s…" % str(mod["name"]))
+	Activity.note("Asking mod.io for %s…" % str(mod["name"]), ActivityLog.Tone.BUSY, 0.0, _toast_key(key))
 	var serial := _consent_serial
 	# Asked again rather than taken from the listing: mod.io signs a download
 	# address and lets it expire, and the page may have been open for a while.
 	client.fetch_mod(mod_id, func(ok: bool, fresh: Dictionary, error: String) -> void:
 		if serial != _consent_serial:
-			notify_clear(_toast_key(key))
+			Activity.clear_note(_toast_key(key))
 			return
 		if not ok:
-			notify(_toast_key(key), "❌", error, -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note(error, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 			return
 		_download_fresh(key, fresh))
 
@@ -1011,15 +1006,12 @@ func _auto_install(key: String) -> void:
 func _report_install(key: String, out: Dictionary) -> void:
 	var also_failed: PackedStringArray = out.get("also_failed", PackedStringArray())
 	if not bool(out.get("ok", false)):
-		notify(_toast_key(key), "❌", "Not installed: %s" % str(out.get("error", "")),
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Not installed: %s" % str(out.get("error", "")), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 	elif not also_failed.is_empty():
-		notify(_toast_key(key), "❌", "Installed, but not what it needs: %s" % ", ".join(also_failed),
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Installed, but not what it needs: %s" % ", ".join(also_failed), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 	else:
 		var step := next_step()
-		notify(_toast_key(key), "✅", "Installed" + ("" if step.is_empty() else " — " + step),
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Installed" + ("" if step.is_empty() else " — " + step), ActivityLog.Tone.DONE, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 
 
 ## The switch for AppPrefs.mods_auto_install, under `parent`. Every page that
@@ -1074,7 +1066,7 @@ func install_all() -> void:
 		var manifest: ModManifest = review(key)["manifest"]
 		var label := manifest.name
 		var out := _install_reviewed(key, auto_installs() and m.mod(manifest.id) == null)
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
 		if not bool(out.get("ok", false)):
 			failed.append("%s (%s)" % [label, str(out.get("error", ""))])
 			continue
@@ -1086,13 +1078,11 @@ func install_all() -> void:
 		_close_single_review()
 	_sync_install_all_btn()
 	if not failed.is_empty():
-		notify("mods:installall", "❌", "Installed %d; not installed: %s" % [done, ", ".join(failed)],
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Installed %d; not installed: %s" % [done, ", ".join(failed)], ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:installall")
 	else:
 		var step := next_step(done != 1)
-		notify("mods:installall", "✅", "Installed %d mod%s%s" % [done,
-			"" if done == 1 else "s", "" if step.is_empty() else " — " + step],
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Installed %d mod%s%s" % [done,
+			"" if done == 1 else "s", "" if step.is_empty() else " — " + step], ActivityLog.Tone.DONE, ActivityLog.NOTE_FAIL_SECONDS, "mods:installall")
 
 
 func _sync_install_all_btn() -> void:
@@ -1113,18 +1103,15 @@ func _download_fresh(key: String, fresh: Dictionary) -> void:
 	if has_review(key):
 		# Fetched already and waiting for its answer (it may have landed while
 		# Update all was asking mod.io): a second copy would only replace it.
-		notify(_toast_key(key), "✅", "%s is downloaded already — review it to install" % str(fresh["name"]),
-			-1.0, MenuToasts.DWELL_INFO)
+		Activity.note("%s is downloaded already — review it to install" % str(fresh["name"]), ActivityLog.Tone.DONE, ActivityLog.NOTE_INFO_SECONDS, _toast_key(key))
 		return
 	if int(fresh["file_id"]) <= 0 or str(fresh["download_url"]).is_empty():
-		notify(_toast_key(key), "❌", "%s has no file to download yet" % str(fresh["name"]),
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("%s has no file to download yet" % str(fresh["name"]), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 		return
 	# Asked of the FRESH reply: a file can be flagged after the page was listed.
 	var scan := ModioClient.scan_problem(fresh)
 	if not scan.is_empty():
-		notify(_toast_key(key), "❌", "%s: %s" % [str(fresh["name"]), scan],
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("%s: %s" % [str(fresh["name"]), scan], ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 		return
 	if not bool(fresh.get("dependencies", false)):
 		_enqueue(key, fresh)
@@ -1134,11 +1121,11 @@ func _download_fresh(key: String, fresh: Dictionary) -> void:
 		return
 	# It needs other mods: they come down with it, or it would arrive unable
 	# to run (ModManager.dependency_problem).
-	notify(_toast_key(key), "⏳", "Asking mod.io what %s needs…" % str(fresh["name"]))
+	Activity.note("Asking mod.io what %s needs…" % str(fresh["name"]), ActivityLog.Tone.BUSY, 0.0, _toast_key(key))
 	fetch_needs([fresh], func(nok: bool, needs: Array[Dictionary], nerror: String) -> void:
 		if not nok:
-			notify(_toast_key(key), "❌", "%s: mod.io did not say what it needs (%s)" % [
-				str(fresh["name"]), nerror], -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("%s: mod.io did not say what it needs (%s)" % [
+				str(fresh["name"]), nerror], ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 			return
 		if downloader.is_queued(key):
 			return
@@ -1183,16 +1170,15 @@ func fetch_for_session(wanted: Dictionary) -> void:
 	var ids: Array[int] = []
 	for id: Variant in wanted:
 		ids.append(int(id))
-	notify(SESSION_KEY, "⏳", "Asking mod.io for the host's %d mod%s…" % [
-		ids.size(), "" if ids.size() == 1 else "s"])
+	Activity.note("Asking mod.io for the host's %d mod%s…" % [
+		ids.size(), "" if ids.size() == 1 else "s"], ActivityLog.Tone.BUSY, 0.0, SESSION_KEY)
 	var serial := _consent_serial
 	client.fetch_mods(ids, func(ok: bool, mods: Array[Dictionary], error: String) -> void:
 		if serial != _consent_serial:
-			notify_clear(SESSION_KEY)
+			Activity.clear_note(SESSION_KEY)
 			return
 		if not ok:
-			notify(SESSION_KEY, "❌", "Could not ask mod.io for the host's mods: %s" % error,
-				-1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("Could not ask mod.io for the host's mods: %s" % error, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, SESSION_KEY)
 			return
 		var started := 0
 		for fresh: Dictionary in mods:
@@ -1204,10 +1190,8 @@ func fetch_for_session(wanted: Dictionary) -> void:
 				continue
 			_download_fresh(_job_key(int(fresh["id"])), fresh)
 			started += 1
-		notify(SESSION_KEY, "⏳" if started > 0 else "❌",
-			"Getting %d of the host's mods — review them here to install" % started
-			if started > 0 else "None of the host's versions are on mod.io",
-			-1.0, MenuToasts.DWELL_INFO if started > 0 else MenuToasts.DWELL_FAIL))
+		Activity.note("Getting %d of the host's mods — review them here to install" % started
+			if started > 0 else "None of the host's versions are on mod.io", ActivityLog.Tone.BUSY if started > 0 else ActivityLog.Tone.FAILED, MenuToasts.DWELL_INFO if started > 0 else MenuToasts.DWELL_FAIL, SESSION_KEY))
 
 
 # ── Update all ────────────────────────────────────────────────────────────────
@@ -1223,22 +1207,21 @@ func update_all() -> void:
 		return
 	var ids := modio_installed()
 	if ids.is_empty():
-		notify(UPDATE_ALL_KEY, "✅", "No mods from mod.io to update", -1.0, MenuToasts.DWELL_INFO)
+		Activity.note("No mods from mod.io to update", ActivityLog.Tone.DONE, ActivityLog.NOTE_INFO_SECONDS, UPDATE_ALL_KEY)
 		return
 	_checking_updates = true
 	_sync_update_all_btn()
-	notify(UPDATE_ALL_KEY, "⏳", "Checking %d mod%s for updates…" % [
-		ids.size(), "" if ids.size() == 1 else "s"])
+	Activity.note("Checking %d mod%s for updates…" % [
+		ids.size(), "" if ids.size() == 1 else "s"], ActivityLog.Tone.BUSY, 0.0, UPDATE_ALL_KEY)
 	var serial := _consent_serial
 	client.fetch_mods(ids, func(ok: bool, mods: Array[Dictionary], error: String) -> void:
 		if serial != _consent_serial:
-			notify_clear(UPDATE_ALL_KEY)
+			Activity.clear_note(UPDATE_ALL_KEY)
 			return
 		_checking_updates = false
 		_sync_update_all_btn()
 		if not ok:
-			notify(UPDATE_ALL_KEY, "❌", "Could not ask mod.io for updates: %s" % error,
-				-1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("Could not ask mod.io for updates: %s" % error, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, UPDATE_ALL_KEY)
 			return
 		var found: Array[Dictionary] = []
 		for fresh: Dictionary in mods:
@@ -1269,12 +1252,10 @@ func _finish_update_all(found: Array[Dictionary], missing: int) -> void:
 		_download_fresh(_job_key(int(fresh["id"])), fresh)
 	var tail := "" if missing == 0 else " (%d no longer on mod.io)" % missing
 	if found.is_empty():
-		notify(UPDATE_ALL_KEY, "✅" if missing == 0 else "❌",
-			"Every mod from mod.io is up to date%s" % tail, -1.0,
-			MenuToasts.DWELL_INFO if missing == 0 else MenuToasts.DWELL_FAIL)
+		Activity.note("Every mod from mod.io is up to date%s" % tail, ActivityLog.Tone.DONE if missing == 0 else ActivityLog.Tone.FAILED, MenuToasts.DWELL_INFO if missing == 0 else MenuToasts.DWELL_FAIL, UPDATE_ALL_KEY)
 	else:
-		notify(UPDATE_ALL_KEY, "⏳", "Updating %d mod%s%s" % [found.size(),
-			"" if found.size() == 1 else "s", tail], -1.0, MenuToasts.DWELL_INFO)
+		Activity.note("Updating %d mod%s%s" % [found.size(),
+			"" if found.size() == 1 else "s", tail], ActivityLog.Tone.BUSY, ActivityLog.NOTE_INFO_SECONDS, UPDATE_ALL_KEY)
 
 
 func _sync_update_all_btn() -> void:
@@ -1412,12 +1393,27 @@ func _drop_needs(key: String, discard: bool) -> void:
 			discard_review(dkey)
 
 
+## A download waiting behind another (Update all, a mod's needs) is on the
+## Activity page from the moment it is asked for, as a core's is, not only once
+## its turn comes. A pack's members are the pack's one job, as below.
+func _on_job_queued(key: String, label: String) -> void:
+	if _packs_page.owns(key):
+		return
+	Activity.queue(_toast_key(key), "download", label, {"group": "mods", "detail": "Waiting",
+		"cancel": Callable(downloader, "cancel").bind(key)})
+	_refresh_tile(key)
+
+
 func _on_job_started(key: String, label: String, _job_total: int) -> void:
 	# A new run of it: whatever quiet cancel was meant for the last one is spent.
 	_quiet_cancel.erase(key)
 	_refresh_tile(key)
 	_last_pct.erase(key)
-	notify(_toast_key(key), "⏳", "Downloading %s" % label, 0.0)
+	# A pack's members are one job, the pack's (ModsPacksPage); any other
+	# download is its own.
+	if not _packs_page.owns(key):
+		Activity.begin(_toast_key(key), "download", label, {"group": "mods", "detail": "Downloading",
+			"progress": 0.0, "cancel": Callable(downloader, "cancel").bind(key)})
 	_refresh_open_mod(key)
 	_packs_page.on_job_started(key)
 
@@ -1429,26 +1425,50 @@ func _on_job_progress(key: String, received: int, total: int) -> void:
 	if int(_last_pct.get(key, -1)) == pct:
 		return
 	_last_pct[key] = pct
-	notify(_toast_key(key), "⏳", "Downloading — %s of %s" % [
-		ByteSize.human(received), ByteSize.human(total)], float(pct) / 100.0)
+	Activity.update(_toast_key(key), float(pct) / 100.0,
+		"Downloading · %s of %s" % [ByteSize.human(received), ByteSize.human(total)], "%d%%" % pct)
+	_say_download_pct(key, pct)
+
+
+## The page of the mod that is open says how far its download is, as its tile does.
+var _open_state_lbl: Label = null
+
+
+## How far a download has got, on its tile and on its page if that is the one
+## open: the label alone is written, at each new percent. Building the tile
+## again for it would be a hundred tiles a download.
+func _say_download_pct(key: String, pct: int) -> void:
+	var words := "Downloading %d%%" % pct
+	if _grid != null:
+		for i in mini(_mods.size(), _grid.get_child_count()):
+			if _job_key(int(_mods[i]["id"])) == key:
+				var on_tile := _grid.get_child(i).find_child("State", true, false) as Label
+				if on_tile != null:
+					on_tile.text = words
+				break
+	if not _open_mod.is_empty() and _job_key(int(_open_mod["id"])) == key and is_instance_valid(_open_state_lbl):
+		_open_state_lbl.text = words
 
 
 func _on_job_retrying(key: String, attempt: int, max_attempts: int, reason: String) -> void:
-	notify(_toast_key(key), "⏳", "%s — retrying (%d of %d)" % [reason, attempt, max_attempts])
+	Activity.update(_toast_key(key), float(Activity.job(_toast_key(key)).get("progress", -1.0)),
+		"Retry %d of %d" % [attempt, max_attempts])
+	Activity.note("%s. Trying again (%d of %d)." % [reason, attempt, max_attempts], ActivityLog.Tone.WARN)
 
 
 func _on_job_cancelled(key: String) -> void:
+	Activity.cancelled(_toast_key(key))
 	_refresh_tile(key)
 	if _quiet_cancel.has(key):
 		_quiet_cancel.erase(key)
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
 		return
 	if _packs_page.owns(key):
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
 		_packs_page.on_job_done(key, false, "")
 		return
 	if _needed_for.has(key):
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
 		_need_done(key, false, "")
 		# A dependency can need mods of its own: they go with it, or they are left
 		# parked under an owner that is gone, unanswerable, holding off a restart.
@@ -1457,7 +1477,7 @@ func _on_job_cancelled(key: String) -> void:
 		return
 	# What it was bringing with it goes with it.
 	_drop_needs(key, true)
-	notify(_toast_key(key), "❌", "Download cancelled", -1.0, MenuToasts.DWELL_INFO)
+	Activity.note("Download cancelled", ActivityLog.Tone.FAILED, ActivityLog.NOTE_INFO_SECONDS, _toast_key(key))
 	_refresh_open_mod(key)
 
 
@@ -1467,7 +1487,8 @@ func _on_job_finished(key: String, ok: bool, error: String, result: Dictionary) 
 		# would wait for an answer behind the terms gate and hold off a restart.
 		if has_review(key):
 			reviews.discard(key)
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
+		Activity.cancelled(_toast_key(key))
 		_refresh_tile(key)
 		return
 	if _quiet_cancel.has(key):
@@ -1476,20 +1497,25 @@ func _on_job_finished(key: String, ok: bool, error: String, result: Dictionary) 
 		_quiet_cancel.erase(key)
 		if has_review(key):
 			reviews.discard(key)
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
+		Activity.cancelled(_toast_key(key))
 		_refresh_tile(key)
 		return
 	_refresh_tile(key)
 	_sync_install_all_btn.call_deferred()
 	var waiting := ok and bool(result.get("review", false))
+	if not ok:
+		Activity.fail(_toast_key(key), error)
+	else:
+		Activity.done(_toast_key(key), "downloaded, waiting for your answer" if waiting else "downloaded")
 	# A pack's members are answered for together, by the pack, and what a mod
 	# needs by that mod's review.
 	if _packs_page.owns(key):
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
 		_packs_page.on_job_done(key, waiting, error)
 		return
 	if _needed_for.has(key):
-		notify_clear(_toast_key(key))
+		Activity.clear_note(_toast_key(key))
 		_need_done(key, waiting, error)
 		if not waiting:
 			_drop_needs(key, true)
@@ -1501,28 +1527,21 @@ func _on_job_finished(key: String, ok: bool, error: String, result: Dictionary) 
 	if not ok:
 		# The loader's own sentence when it refused the pack, the transfer's
 		# otherwise. Either way the player learns why nothing was installed.
-		notify(_toast_key(key), "❌", "Not installed: %s" % error, -1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Not installed: %s" % error, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 	elif waiting and auto_installs():
 		if _needs_waiting(key) == 0:
 			_auto_install(key)
 			return
 		# _need_done installs it when the last of what it needs lands.
-		notify(_toast_key(key), "⏳", "Downloaded — installing once what it needs is here",
-			-1.0, MenuToasts.DWELL_INFO)
+		Activity.note("Downloaded — installing once what it needs is here", ActivityLog.Tone.BUSY, ActivityLog.NOTE_INFO_SECONDS, _toast_key(key))
 	elif waiting:
-		notify(_toast_key(key), "✅", "Downloaded — review it to install",
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Downloaded — review it to install", ActivityLog.Tone.DONE, ActivityLog.NOTE_FAIL_SECONDS, _toast_key(key))
 		# Straight to the question when the player is looking at this very mod.
 		if not _open_mod.is_empty() and _job_key(int(_open_mod["id"])) == key \
 				and _browse_detail.visible:
 			_open_single_review(key)
 			return
 	_refresh_open_mod(key)
-
-
-func notify_clear(key: String) -> void:
-	if _menu != null and _menu.has_method("notify_clear"):
-		_menu.notify_clear(key)
 
 
 # ── Review: the one question before a download is installed ───────────────────
@@ -1670,7 +1689,7 @@ func _fill_single_review() -> void:
 	discard.pressed.connect(func() -> void:
 		_drop_needs(key, true)
 		discard_review(key)
-		notify(_toast_key(key), "❌", "Download discarded", -1.0, MenuToasts.DWELL_INFO)
+		Activity.note("Download discarded", ActivityLog.Tone.FAILED, ActivityLog.NOTE_INFO_SECONDS, _toast_key(key))
 		_close_single_review())
 	actions.add_child(discard)
 
@@ -1911,16 +1930,14 @@ func _enable_and_apply(ids: Array[String]) -> void:
 		if not why.is_empty():
 			cannot.append("%s: %s" % [rec.manifest.name, why])
 	if not cannot.is_empty():
-		notify("mods:apply", "❌", "Switched on, but cannot load — %s" % "; ".join(cannot),
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Switched on, but cannot load — %s" % "; ".join(cannot), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:apply")
 		if not bool(plan["restart"]) and not _plan_is_live(plan):
 			return
 	if bool(plan["restart"]):
 		# The bar said "load it into this room"; a restart is a different promise
 		# (it replaces a shipped file, or another change is waiting). It is now
 		# the bar's own Restart now, for the player to press.
-		notify("mods:apply", "⏳", "Switched on — it needs RetroXR to restart: press Restart now",
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("Switched on — it needs RetroXR to restart: press Restart now", ActivityLog.Tone.BUSY, ActivityLog.NOTE_FAIL_SECONDS, "mods:apply")
 		return
 	_on_apply_pressed()
 
@@ -1937,7 +1954,7 @@ func _on_apply_pressed() -> void:
 	if why.is_empty():
 		why = _apply_blocker(restart)
 	if not why.is_empty():
-		notify("mods:apply", "❌", why, -1.0, MenuToasts.DWELL_FAIL)
+		Activity.note(why, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:apply")
 		_fill_banner()
 		return
 	apply_requested.emit(restart)
@@ -1985,6 +2002,11 @@ static func installed_status_text(rec: ModRecord) -> String:
 		return "Updates to %s at next restart" % rec.update_staged
 	if rec.blocked_by_dependency:
 		return "Needs another mod"
+	if rec.status == Mods.Status.LOADED and rec.manifest.is_pack():
+		var bad := Mods.members_of(rec.id).filter(func(m: ModRecord) -> bool:
+			return m.status == Mods.Status.FAILED or m.status == Mods.Status.REFUSED).size()
+		if bad > 0:
+			return "Loaded — %d of %d parts did not" % [bad, rec.manifest.members.size()]
 	return MOD_MANAGER.status_text(rec.status)
 
 
@@ -1995,7 +2017,7 @@ static func installed_status_text(rec: ModRecord) -> String:
 ## switches it on too.
 static func dependency_lines(rec: ModRecord) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	for dep: Dictionary in rec.manifest.dependencies:
+	for dep: Dictionary in Mods.needs_of(rec):
 		var dep_id := str(dep["id"])
 		var other := Mods.mod(dep_id)
 		var named := dep_id if other == null else other.manifest.name
@@ -2104,6 +2126,13 @@ func _fill_installed_detail() -> void:
 		for problem: String in api.problems():
 			vbox.add_child(MenuStyle.label("    ! " + problem, 15, MenuStyle.COLOR_BTN_UPD))
 
+	# A pack: what it carries, each as it is doing now.
+	if manifest.is_pack():
+		vbox.add_child(MenuStyle.label("Carries %d mods:" % manifest.members.size(), 16,
+			MenuStyle.COLOR_LICENSE))
+		for member: String in manifest.members:
+			vbox.add_child(_member_line(rec, member))
+
 	# A mod a dependency stops says so on that dependency's own line, below.
 	if not rec.reason.is_empty() and not rec.blocked_by_dependency:
 		var reason := MenuStyle.label(rec.reason, 16,
@@ -2160,18 +2189,41 @@ func _fill_installed_detail() -> void:
 				return
 			var out: Dictionary = Mods.remove(id)
 			if not bool(out["ok"]):
-				notify("mods:remove", "❌", str(out["error"]), -1.0, MenuToasts.DWELL_FAIL)
+				Activity.note(str(out["error"]), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:remove")
 			elif bool(out["restart"]):
-				notify("mods:remove", "✅", "Removed at the next restart", -1.0, MenuToasts.DWELL_OK)
+				Activity.note("Removed at the next restart", ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "mods:remove")
 			else:
-				notify("mods:remove", "✅", "Mod removed", -1.0, MenuToasts.DWELL_OK))
+				Activity.note("Mod removed", ActivityLog.Tone.DONE, ActivityLog.NOTE_SECONDS, "mods:remove"))
 		vbox.add_child(remove)
+
+
+## One line of a pack's detail: a mod it carries, and what it is doing. A copy
+## another pack's is used in place of says so.
+static func _member_line(pack: ModRecord, member: String) -> Label:
+	var used := Mods.mod(member)
+	var text := "    • %s" % member
+	var color := MenuStyle.COLOR_DESC
+	if used != null:
+		text = "    • %s — " % used.manifest.name
+		if used.pack != pack.id:
+			var other := Mods.mod(used.pack)
+			text += "the copy in %s is used" % (used.pack if other == null else other.manifest.name)
+		else:
+			text += installed_status_text(used).to_lower()
+			if not used.reason.is_empty() and (used.status == Mods.Status.FAILED
+					or used.status == Mods.Status.REFUSED):
+				text += ": " + used.reason
+				color = MenuStyle.COLOR_BTN_UPD
+	var line := MenuStyle.label(text, 15, color)
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return line
 
 
 func _build_unreadable_card(vbox: VBoxContainer, unreadable: Dictionary) -> void:
 	vbox.add_child(MenuStyle.spacer(8))
 	vbox.add_child(MenuStyle.label(str(unreadable["path"]).get_file(), 20, MenuStyle.COLOR_TITLE))
-	vbox.add_child(MenuStyle.label("Not loadable", 15, MenuStyle.COLOR_BTN_UPD))
+	vbox.add_child(MenuStyle.label("Now part of a pack" if unreadable.has("superseded_by")
+		else "Not loadable", 15, MenuStyle.COLOR_BTN_UPD))
 	var why := MenuStyle.label(str(unreadable["reason"]), 16, MenuStyle.COLOR_DESC)
 	why.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(why)
@@ -2179,8 +2231,7 @@ func _build_unreadable_card(vbox: VBoxContainer, unreadable: Dictionary) -> void
 	var delete := _narrow(MenuStyle.row_button("Delete this file", 18, 260, 52, false))
 	delete.pressed.connect(func() -> void:
 		if not Mods.remove_unreadable(path):
-			notify("mods:remove", "❌", "Cannot delete %s" % path.get_file(),
-				-1.0, MenuToasts.DWELL_FAIL))
+			Activity.note("Cannot delete %s" % path.get_file(), ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:remove"))
 	vbox.add_child(delete)
 
 
@@ -2242,6 +2293,7 @@ func _make_tile(title: String, subtitle: String, badge: String, badge_color: Col
 	row.custom_minimum_size = Vector2(0, TILE_BTN_H)
 	box.add_child(row)
 	var badge_lbl := MenuStyle.label(badge, 15, badge_color)
+	badge_lbl.name = "State"
 	badge_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	badge_lbl.clip_text = true
 	badge_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL

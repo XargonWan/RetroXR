@@ -145,12 +145,19 @@ const CARD_BASIS := {"ps2": Basis(Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(1,
 @export var case_family := ""
 @export var case_variant := ""
 @export var case_color := ""
-## The decoded box-texture, handed in by whoever already loaded it; else the case loads its own.
+## The decoded box-texture, handed in by whoever already loaded it; else the case loads its own. Let go once its
+## texture is made (MediaArtCache): a case kept no copy of its art in memory beside the GPU's.
 var box_image: Image
+## Its art is being made (_apply_art, on a worker): a picture taken now is of a case with no cover (picture_pending).
+var _art_busy := false
 ## Built to have its picture taken (MenuThumbBaker), not to be in the room: it
 ## asks for nothing. A case in the room asks the scraper for the panels its
 ## game lacks, and a page of tiles would have started a page of scrapes.
 var for_picture := false
+## The discs a case built for its picture shows on its hubs (GameCase.disc_slots: "" for a disc not on this
+## device), set before _ready. A tile's case stood empty, a clear cover over a bare tray, while the one a press
+## spawned had its disc in it (the owner, 2026-12-03: "i didn't see the cd game in it, it should be in there").
+var picture_discs := PackedStringArray()
 
 var model: GameCaseModel
 var sim := CaseHingeSim.new()
@@ -268,6 +275,8 @@ func _ready() -> void:
 	_build_shapes()
 	_build_hinges()
 	_build_zones()
+	if for_picture:
+		_show_picture_discs()
 	dropped.connect(_on_let_go)
 	_has_manual = not manual_path().is_empty()
 	_sync_manual()
@@ -344,6 +353,41 @@ func _spawn_disc(disc_path: String, seat: XRToolsSnapZone, umd: bool) -> void:
 	disc.add_to_group("spawned")
 	disc.global_transform = seat.global_transform
 	seat.pick_up_object(disc)
+
+
+## A picture's case (for_picture): each of `picture_discs` on the hub a spawn would seat it on (_content_steps'
+## order), as a picture only. A child of its seat, so it is in the case's copy (MenuThumbBaker.make_twin copies what
+## is UNDER the case); frozen, touching nothing and in no group, as the baker keeps the case itself: nothing that
+## walks "cartridge" or "disc" may find a disc in a menu tile, and no zone holds it.
+func _show_picture_discs() -> void:
+	if picture_discs.is_empty() or MediaCaseArt.is_kind(media_kind):
+		return
+	var umd := systemid == "psp" and _holder_zone != null
+	var seats: Array[XRToolsSnapZone] = _zones
+	if umd:
+		seats = [_holder_zone] as Array[XRToolsSnapZone]
+	var order := disc_seat_order(picture_discs.size())
+	var shown := 0
+	for i in mini(picture_discs.size(), seats.size()):
+		if picture_discs[i].is_empty():
+			continue
+		var seat := seats[i if umd else order[i]]
+		if not is_instance_valid(seat):
+			continue
+		var disc := (UMD_SCENE if umd else DISC_SCENE).instantiate() as RetroCartridge
+		disc.rom_path = picture_discs[i]
+		disc.game_label = game_label
+		disc.systemid = systemid
+		disc.for_picture = true
+		disc.freeze = true
+		disc.collision_layer = 0
+		disc.collision_mask = 0
+		seat.add_child(disc)
+		for group: StringName in disc.get_groups():
+			disc.remove_from_group(group)
+		disc.transform = Transform3D.IDENTITY
+		shown += 1
+	print("[GameCase] %s pictured with %d of %d disc(s) on its hubs" % [rom_path.get_file(), shown, picture_discs.size()])
 
 
 ## A music CD's or a DVD's own disc, on its hub.
@@ -1220,11 +1264,19 @@ func _update_reach() -> void:
 
 # ------------------------------------------------------------------ art
 func _load_art() -> void:
+	# The same game's art already made, by a case in the room or on a tile: drawn from that one texture.
+	var have := MediaArtCache.find(_art_key(), for_picture)
+	if have != null:
+		model.apply_box_texture(have)
+		return
+	_art_busy = true
 	if MediaCaseArt.is_kind(media_kind):
 		# A CD's or a DVD's: the player's own pictures beside it, RetroXR's paper for the rest.
 		var sheet := await MediaCaseArt.decode(self, media_kind, media_path, game_label, case_family, case_variant)
 		if sheet != null and is_inside_tree():
 			_apply_art(sheet)
+		else:
+			_art_busy = false
 		return
 	var img: Image = null
 	# The case's three panels as ScreenScraper cut them, when the scraper has them; else the one wrap, split by the
@@ -1238,6 +1290,8 @@ func _load_art() -> void:
 			img = await decode_image(get_tree(), path)
 	if img != null and is_inside_tree():
 		_apply_art(img)
+	else:
+		_art_busy = false
 
 
 ## Ask for this game's three panels when it has not got them: a game scraped before its scrape took them. A jewel
@@ -1258,16 +1312,55 @@ func _want_panels() -> void:
 	get_tree().call_group(PANEL_LISTENERS, &"request_case_art", rom_path, systemid)
 
 
-## One of a game's panels has landed (the spawn menu, by PANEL_GROUP): with all three there, the art goes on again.
+## One of a game's panels, or its box wrap, has landed (the spawn menu, by PANEL_GROUP): with all three panels there,
+## or the wrap, the art goes on again. A case spawned while its game was still being scraped wore no art until then.
 func on_panel_arrived(rom: String) -> void:
-	if rom == rom_path and not box_panel_paths(systemid, rom_path).is_empty():
-		_load_art()
+	if rom != rom_path:
+		return
+	if box_panel_paths(systemid, rom_path).is_empty() and box_art_path(systemid, rom_path).is_empty():
+		return
+	print("[GameCase] %s: its box art landed, put on again" % rom_path.get_file())
+	_load_art()
 
 
+## The art made into its texture off this thread, shared with every case of the same game and cut, smaller for a
+## picture and compressed where the GPU takes it (MediaArtCache). `img` is the case's own to change.
 func _apply_art(img: Image) -> void:
-	if not img.has_mipmaps():
-		img.generate_mipmaps()
-	model.apply_box_texture(ImageTexture.create_from_image(img))
+	_art_busy = true
+	var key := _art_key()
+	var tex: Texture2D = MediaArtCache.find(key, for_picture)
+	if tex == null:
+		tex = await MediaArtCache.make(get_tree(), key, img, for_picture)
+	if box_image == img:
+		box_image = null
+	_art_busy = false
+	if tex == null or not is_instance_valid(model):
+		print("[GameCase] %s: its box art made no texture" % name)
+		return
+	model.apply_box_texture(tex)
+
+
+## The key this case's art is kept under (MediaArtCache): the pictures it is made from and how they are cut for this
+## case. "" for a case with none, whose art is its own.
+func _art_key() -> String:
+	var cut := "%s/%s" % [case_family, case_variant]
+	if MediaCaseArt.is_kind(media_kind):
+		return MediaArtCache.key_of("media_case:" + media_kind, [media_path], cut + "/" + game_label)
+	if rom_path.is_empty() or systemid.is_empty():
+		return ""
+	var panels := box_panel_paths(systemid, rom_path)
+	if not panels.is_empty():
+		var paths: Array = []
+		for kind: String in PANEL_KINDS:
+			paths.append(str(panels.get(kind, "")))
+		return MediaArtCache.key_of("case_panels", paths, cut)
+	var path := box_art_path(systemid, rom_path)
+	return "" if path.is_empty() else MediaArtCache.key_of("case_wrap", [path], cut)
+
+
+## Its cover is still being made: the thumbnail baker waits for it (MenuThumbBaker._await_late_art).
+func picture_pending() -> bool:
+	return _art_busy
 
 
 ## The box-texture file for a game, or "" (resolved on the main thread: RomLibrary's folders are not threadsafe).

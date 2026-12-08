@@ -247,7 +247,7 @@ func register_media(systemid: String, dims: Dictionary) -> bool:
 
 ## The cartridge shells for a system, and which one a ROM wears.
 ##
-## `row` is {bodies, choose, palette, uv_label}:
+## `row` is {bodies, choose, tint, palette, mix, uv_label}:
 ##
 ##   bodies    [{id, label, model, size}]: each shape a cartridge can be. `id` is
 ##             namespaced and is saved with a cartridge the player forced it on;
@@ -257,16 +257,24 @@ func register_media(systemid: String, dims: Dictionary) -> bool:
 ##   choose    func(info) -> {body, preset}: this ROM's body id and shell colour.
 ##             `info` is {systemid, rom_path, file, region, market}. Optional,
 ##             and either key may be left out. It must be a STATIC function: the
-##             mod's entry object is not kept after register().
+##             mod's entry object is not kept after register(). A third key,
+##             `palette`, names one of the GAME's palettes (CartridgeColor's
+##             PALETTE_PATHS id, "gbc" say) that `preset` is read from on the body
+##             it picked, in place of the mod's own: a branded clear body wears
+##             the game's Crystal.
 ##   tint      the names of the bodies' materials that are shell plastic. Those
 ##             are what a colour is painted on; with none the models keep their
 ##             own materials and the spawn menu offers no colours for them.
 ##   palette   a CartridgeShellPalette resource of shell colours, the swatches
 ##             beside the colour mixer. Needs `tint`.
+##   mix       false leaves the color mixer out for these bodies: the palette's
+##             colors are the only ones offered (a printed shell a flat color
+##             would ruin). Needs `palette`. True when left out.
 ##   uv_label  the bodies' label mesh is UV-mapped as the sticker itself.
 ##
 ## It replaces the game's own shells for that system, all of them, and one mod
-## holds a system: a second is told who has it and is not used.
+## holds a system: a second is told who has it and is not used. A mod that wants
+## to add bodies alongside the system default should call add_cart_bodies.
 func register_cart_shell(systemid: String, row: Dictionary) -> bool:
 	systemid = SystemIds.canonical(systemid)
 	var holder := ModCartShells.owner_of(systemid)
@@ -278,6 +286,65 @@ func register_cart_shell(systemid: String, row: Dictionary) -> bool:
 	if not err.is_empty():
 		return _fail("cartridge shell %s: %s" % [systemid, err])
 	_note("media", "%s cartridge shells (%d)" % [systemid, ModCartShells.bodies(systemid).size()])
+	return true
+
+
+## A mod calls add_cart_bodies to add cartridge bodies alongside a system's
+## default bodies. The defaults come from the game's shells, or from a mod that
+## called register_cart_shell for the system. Several mods can add bodies to the
+## same system.
+##
+## `row` takes the same keys as register_cart_shell, and four of them work
+## differently here.
+##
+##   bodies    A ROM gets one of these only when choose claims it or the player
+##             picks it. A ROM that nobody claims keeps its default body.
+##   choose    Return one of the row's bodies for a ROM that came in it, and {}
+##             for any other ROM. The game ignores an answer that names another
+##             row's body.
+##   palette   These colours are offered only on the row's bodies.
+##   tint      The game looks these material names up on every cartridge, so they
+##             must not match material names on the default bodies.
+##
+## The Body row in the hold menu lists the added bodies after the defaults. The
+## player can pick one for any ROM, and that pick wins over every claim. Calling
+## this again for the same system replaces the mod's earlier row.
+func add_cart_bodies(systemid: String, row: Dictionary) -> bool:
+	systemid = SystemIds.canonical(systemid)
+	var err := ModCartShells.add_bodies(systemid, row, id)
+	if not err.is_empty():
+		return _fail("cartridge bodies %s: %s" % [systemid, err])
+	_note("media", "%s cartridge bodies (%d)" % [systemid, (row.get("bodies", []) as Array).size()])
+	print("[Mods] %s added %d cartridge bodies to %s" % [
+		id, (row.get("bodies", []) as Array).size(), systemid])
+	return true
+
+
+## A toys-to-life figure's own model: an amiibo, a Skylander, a Disney Infinity
+## figure or a Lego Dimensions minifigure, in place of the standee the game
+## stands it as. `systemid` is the figure's line (amiibo, skylanders,
+## disneyinfinity, legodimensions) and `key` says WHICH figure, by what its tag
+## says it is (never a hash of the dump, which holds the tag's UID and its save):
+##
+##   amiibo        16 hex digits, the id amiibo databases list (head + tail)
+##   skylanders    "<character id>" or "<character id>/<variant id>"
+##   any line      "name:<file name>", the dump's name without its extension
+##
+## `row` is {scene, on_base}: `scene` the whole figure, base included, its origin
+## the middle of the base's underside, +Y up, its front toward +Z; `on_base` true
+## stands it on the game's own base instead. ModFigureModels has the details.
+## Call once per figure; one mod holds a key.
+func register_figure_model(systemid: String, key: String, row: Dictionary) -> bool:
+	systemid = SystemIds.canonical(systemid)
+	var holder := ModFigureModels.owner_of(systemid, key)
+	if not holder.is_empty() and holder != id:
+		_warn("%s figure %s already has a model from mod '%s'; this mod's is not used"
+			% [systemid, key, holder])
+		return false
+	var err := ModFigureModels.register(systemid, key, row, id)
+	if not err.is_empty():
+		return _fail("figure model %s %s: %s" % [systemid, key, err])
+	_note("media", "%s figure %s" % [systemid, ModFigureModels.normalize_key(systemid, key)])
 	return true
 
 
@@ -451,8 +518,11 @@ func register_power_brick(brick_id: String, row: Dictionary) -> bool:
 
 ## Add a battery label: another print for the cells, picked on the Power tab by
 ## holding a cell's row. `spec`: {label, color (the picker's swatch), textures:
-## {"AA"|"AAA"|"C" -> a texture laid out as that size's label}}. Only the sizes given
-## offer it. Saved on each cell by its id; a cell whose label's mod is gone wears the
+## {size -> a texture laid out as that size's label}}, a size one of CellSlots.SIZES
+## ("AA", "AAA", "C", "D", "9V", "CR2032", "CR2025"; RetroXR-models has each one's
+## template). A coin cell's is its printed + face, the square image's circle the
+## face, painted with the steel showing (it is worn as print, not the model's etched steel).
+## Only the sizes given offer it. Saved on each cell by its id; a cell whose label's mod is gone wears the
 ## model's own.
 func register_cell_label(label_id: String, spec: Dictionary) -> bool:
 	if not _namespaced(label_id, "cell label id"):
@@ -830,6 +900,7 @@ func withdraw() -> void:
 	ConsolePadArt.drop_mod(id)
 	MediaDimensions.drop_mod(id)
 	ModCartShells.drop_mod(id)
+	ModFigureModels.drop_mod(id)
 	ExpansionCatalog.drop_mod(id)
 	ArcadeBayShells.drop_mod(id)
 	ScreenscraperSystems.drop_mod(id)

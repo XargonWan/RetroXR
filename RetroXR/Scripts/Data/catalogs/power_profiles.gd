@@ -55,6 +55,8 @@ const _ROWS := {
 	"wiiu":       {"inlet": "dc", "plug": "wiiu_dc_plug", "brick": "wiiu_ac_adapter"},
 	# The Genesis model is the Model 2: Sega's MK-2103, the 32X's adapter too.
 	"genesis":    {"inlet": "dc", "plug": "eiaj_03", "brick": "sega_mk2103_adapter"},
+	# The Pico takes the Mega Drive 2's MK-2103 at its DC IN.
+	"sega_pico":  {"inlet": "dc", "plug": "eiaj_03", "brick": "sega_mk2103_adapter"},
 	"mastersystem": {"inlet": "dc", "plug": "barrel_5_5x2_1", "brick": "sms_ac_adapter"},
 	"atarijaguar": {"inlet": "dc", "plug": "barrel_5_5x2_1", "brick": "jaguar_ac_adapter"},
 	# The AES's PRO-POW comes with the Neo Geo mod, which registers it.
@@ -90,6 +92,9 @@ const _ROWS := {
 	"nds_primitive":            {"internal": true, "brick": "ags_ac_adapter"},
 	"n3ds_primitive":           {"internal": true, "brick": "wap_ac_adapter"},
 	"psp_primitive":            {"internal": true, "brick": "psp_ac_adapter"},
+	# Its battery is built in. No brick yet: the PCH-ZAC1's plug is the Vita's
+	# own multi-use connector, which no PowerBrickCatalog row draws (psvita.md).
+	"psvita_primitive":         {"internal": true},
 	# Three cells in each grip, standing the long way.
 	# The US Game Gear (the model's build) takes EIAJ-03, the MK-2103 it shipped with;
 	# Japan's and Europe's took a 5.5 x 2.1 in another jack (gamegear_ac_adapter).
@@ -104,9 +109,11 @@ const _ROWS := {
 		"bay": {"size": "AA", "count": 1, "along": "x", "at": [0.0, 0.3]}},
 	"wonderswan_color":         {"cells": "1 x AA",
 		"bay": {"size": "AA", "count": 1, "along": "x", "at": [0.0, 0.3]}},
-	"neo_geo_pocket":           {"cells": "2 x AA",
+	"neo_geo_pocket":           {"cells": "2 x AA", "brick": "ngp_ac_adapter", "plug": "eiaj_01",
+		"dc_jack": "res://Scenes/Objects/cables/gbc_dc_port.tscn",
 		"bay": {"size": "AA", "count": 2, "along": "x", "at": [0.0, 0.0]}},
-	"neo_geo_pocket_color":     {"cells": "2 x AA",
+	"neo_geo_pocket_color":     {"cells": "2 x AA", "brick": "ngp_ac_adapter", "plug": "eiaj_01",
+		"dc_jack": "res://Scenes/Objects/cables/gbc_dc_port.tscn",
 		"bay": {"size": "AA", "count": 2, "along": "x", "at": [0.0, 0.0]}},
 	"pokemon_mini":             {"cells": "1 x AAA",
 		"bay": {"size": "AAA", "count": 1, "along": "x", "at": [0.0, 0.1]}},

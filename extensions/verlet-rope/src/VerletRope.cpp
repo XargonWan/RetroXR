@@ -140,6 +140,9 @@ void VerletRope::_bind_methods()
     ClassDB::bind_method(D_METHOD("set_collision_radius", "value"), &VerletRope::SetCollisionRadius);
     ClassDB::bind_method(D_METHOD("get_collision_radius"), &VerletRope::GetCollisionRadius);
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collision_radius"), "set_collision_radius", "get_collision_radius");
+    ClassDB::bind_method(D_METHOD("set_fray_collision_radius", "value"), &VerletRope::SetFrayCollisionRadius);
+    ClassDB::bind_method(D_METHOD("get_fray_collision_radius"), &VerletRope::GetFrayCollisionRadius);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fray_collision_radius"), "set_fray_collision_radius", "get_fray_collision_radius");
 
     ClassDB::bind_method(D_METHOD("set_surface_friction", "value"), &VerletRope::SetSurfaceFriction);
     ClassDB::bind_method(D_METHOD("get_surface_friction"), &VerletRope::GetSurfaceFriction);
@@ -249,6 +252,9 @@ void VerletRope::_bind_methods()
     ClassDB::bind_method(D_METHOD("set_ribbon_spacing", "value"), &VerletRope::SetRibbonSpacing);
     ClassDB::bind_method(D_METHOD("get_ribbon_spacing"), &VerletRope::GetRibbonSpacing);
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ribbon_spacing"), "set_ribbon_spacing", "get_ribbon_spacing");
+    ClassDB::bind_method(D_METHOD("set_trunk_radius", "value"), &VerletRope::SetTrunkRadius);
+    ClassDB::bind_method(D_METHOD("get_trunk_radius"), &VerletRope::GetTrunkRadius);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "trunk_radius"), "set_trunk_radius", "get_trunk_radius");
 
     ClassDB::bind_method(D_METHOD("set_ribbon_colors", "value"), &VerletRope::SetRibbonColors);
     ClassDB::bind_method(D_METHOD("get_ribbon_colors"), &VerletRope::GetRibbonColors);
@@ -345,6 +351,7 @@ void VerletRope::_bind_methods()
                          &VerletRope::SetFrayEndAnchorOffset);
     ClassDB::bind_method(D_METHOD("get_fray_start_point", "group"), &VerletRope::GetFrayStartPoint);
     ClassDB::bind_method(D_METHOD("get_fray_end_point", "group"), &VerletRope::GetFrayEndPoint);
+    ClassDB::bind_method(D_METHOD("get_breakout_transform", "end"), &VerletRope::GetBreakoutTransform);
 }
 
 // ── Anchors ─────────────────────────────────────────────────────────────────

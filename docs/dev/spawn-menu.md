@@ -72,6 +72,94 @@ the menu's scripts read the theme while they load, and the reverse is a cycle
 - `ChipBar`'s deferred callbacks check `is_instance_valid`: a menu torn down mid-frame
   otherwise raises script errors in suites.
 
+**Dropdowns (2026-12-05).** A `VRDropdown`'s list is its own quad in front of the panel
+(`DropdownPanel`), and three rules go with that. **It covers nothing in the panel**: the tiles'
+"is something over us" rule asks `VRDropdown.open_in_panel()` (true only for a list drawn IN the
+panel, where there is no Viewport2Din3D), not "is one open", which turned every 3D tile on a page
+flat for as long as a filter's list was. **It closes when its dropdown goes out of sight**
+(`NOTIFICATION_VISIBILITY_CHANGED`, both dropdown classes): the quad hangs off the host panel, so
+hiding the page did not hide it and it stayed over the next page. **It is drawn at the host's
+scale**: the toggle's rect goes to the popout in the host's own pixels, ORIGIN AND SIZE through
+its transform (the unscaled size was half the toggle, so the list opened over the toggle and to
+its left), and `DropdownOptions2D.set_density` lays the list out in logical pixels and draws it
+doubled, as `SpawnMenu2D.ui_scale` does the menu, with the toggle's own text size, rows as tall
+as the toggle, `RowButton` rows and the chosen one held down in the accent. A card of ACTIONS (a
+game's menu) shares the class and keeps density 1 and its own buttons. `menu_layout_tests
+dropdown/`; `game_menu_probe -- --games=psx --live --source=downloaded --dropdown` (dropdown.png,
+left.png, grid.png).
+
+**The cartridge hold card (2026-12-05).** A cartridge's Body and Shell questions
+(`SpawnMenuSpawnView._show_cart_spawn_options`) are built from these parts, and a new body or
+palette goes through them, never back to painted bars.
+
+- **Bodies wrap in an `HFlowContainer`** (`Bodies`), so any number fit. With Live 3D tiles on
+  each is a **`CartBodyTile`** (`Scripts/UI/widgets/cart_body_tile.gd`): a picture of the
+  cartridge itself, this ROM's label on it, in that body and in the shell chosen so far; a
+  system with one body gets that one picture (`ShellPreview`). Otherwise they are `Chip`
+  toggles. Either way the Button's `text` is the body's name.
+- **`CartBodyPictures`** (`Scripts/UI/spawn_menu/cart_body_pictures.gd`) keeps the tiles true:
+  it builds each cartridge through the baker (`MenuThumbBaker.build_medium` +
+  `stand_for_picture`, lit by the shared `dress_stage`), and on every shell change
+  **repaints the cartridges already built** (`RetroCartridge.reshell`: `CartridgeColor` keeps
+  each surface's own material, so a shell is painted over the last) and has each tile draw
+  ONE frame (`UPDATE_ONCE`, never `UPDATE_ALWAYS`). `reshell` answers false when the shell
+  brings ANOTHER body (a Game Boy Color swatch on the Auto tile): that tile gets a new
+  cartridge. It is told through `chosen["on_shell"]`, which `_pick_shell` calls. **It is a
+  child of the VIEW, not of the card's rows**: a node freed while one of its own awaits is out
+  cannot be resumed, so it outlives the rows by that await and frees itself.
+  `CartBodyPictures.wanted()` is the gate: Live 3D on, a real renderer, and
+  `MenuThumbBaker.may_build_now()`, so **a headset keeps the chips unless Build 3D Tiles Right
+  Away is on** (nothing is built in front of the player). Measured on a desk: 15-90 ms a
+  cartridge, the Game Boy Camera 290; a Quest is OWED.
+- **The colors go with the body** (`_body_takes_color`, asked as the cartridge decides what it
+  paints: the camera, else a non-empty `ModCartShells.shell_finish` for the body's model).
+  `ShellSection` (heading, swatches, mixer) is hidden for a body that takes none, and a color
+  picked before it is dropped: a mod's body that named no `tint`, per body where mods ADD
+  bodies to a system (`ModApi.add_cart_bodies`). The swatches are refilled by
+  `ModCartShells.palette_key` (an added body offers its row's palette alone), and the Custom
+  swatch is shown by `_body_mixes` (`ModCartShells.mixes`: a row's `mix: false` is "my
+  palette only", and a color mixed before is dropped).
+- **A shell is a `ShellSwatch`** (`Scripts/UI/widgets/shell_swatch.gd`): a 56 px square of the
+  plastic, a two-tone shell its two halves, a clear one a lighter inner edge, a metal-flake one
+  its flakes, `AUTO` and the hue-ringed `CUSTOM` beside each other in `ShellOwn`. Its `text` IS
+  the shell's name but is never drawn (clear ink), which is why the suites still find a shell
+  by its text; the name is read on `ShellName`, beside the Shell heading, while a swatch is
+  pointed at, and goes back to the chosen one's (`ShellSwatch.name_on`, the label's `chosen`
+  meta; the swatch's own methods, not lambdas holding both nodes). A palette is one wrapping
+  run, standard / released / never-used with a gap between, titled only where there are
+  several (a Game Boy's two shells).
+- **The mixer (`ShellMixer`) is visible only while Custom is the choice**, and on a row that
+  is name, slider, value on one line the SLIDER takes the row's room (names one width, sized
+  to the card's text by `_dress_options_card`).
+- **SPAWN goes in `SpawnOptionsCard.foot()`**, under the scroll (`_spawn_options_foot`; on
+  Classic's page it is still the last row). The card was 951 px of content with SPAWN below
+  the fold; an N64's is 410 with its three body pictures.
+- `_dress_options_card` skips `CartBodyTile` and `ShellSwatch` (it makes any button 60 px tall
+  or more a 40 px row).
+
+`spawn_menu_tests hold/` (`CartBodyPictures.forced = 1` builds the pictures headless);
+`game_menu_probe -- --games=n64 --search=<a downloaded game> --hold=@game [--pick=Blue|@custom]
+[--point=<name>] [--no-mods] [--theme=retroxr_classic] [--add-bodies --body=<name>]`
+(game_card.png, game_card_body.png, game_card_pick.png; `--add-bodies` adds a palette-only
+body and a no-tint body to the system as two mods would, plain boxes, for the run).
+The probe prints `Lambda capture ... was freed` at quit with or without this card: not this
+card's.
+
+**The color and region cards are pictures too (2026-12-06).** On the pop-out card
+(`_card_pictures`: the card, not the page laid over the menu, which keeps its bars and rows),
+`_show_model_spawn_options` (a console's, pad's, card's or battery's colors) and
+`_show_region_spawn_options` (a cord's or adapter's regions) make each choice a `CartBodyTile`
+through `_picture_choice`: the picture is the choice's own SPAWN TOKEN's, the one its menu tile
+wears (`get_or_request_token`, registered in `_spawn_tile_art` so `_fill_spawn_tiles` lands it),
+so nothing is stood on the card. Until it is in, and where none is made (a headset that puts
+the build off), the tile shows a square of the color (`CartBodyTile.plain`, a child named
+`Blank`). A color with no shipped or saved picture is baked the first time the card is opened (ten of
+an N64's thirteen on a desk, a few seconds). `game_menu_probe -- --system=n64 "--hold=Nintendo 64"` (card.png; it waits
+for the pictures and prints how many never came). The speaker cable's and the extension cable's
+cards (lengths, plug colors) still use `_swatch_button` bars. A headset is OWED. One
+shell choice is ONE color: a front and a back picked apart is not expressible yet. Pointer
+hover on the card in a headset is OWED.
+
 ## Mod pages
 
 `MenuPageCatalog`: `register_mod_page`, `pages_under(host)`, `add_tabs(host, tabs, menu)`
@@ -109,6 +197,29 @@ a menu theme or page, no hook, nothing dressed; `ModManager.fingerprint` and
   under the menu, seen from above (Quest, 2026-11-29), so a tile cut there shows its picture.
   `game_menu_probe --system=snes --live --scroll=330 [--curved]` photographs a cut row straight
   on, from below and from above. The panel must be drawn with its picture's alpha. Off, a tile shows its flat 2D art.
+- **A tile whose thing has a COPY (a pack's, the shipped one, this machine's twin) is never
+  in the builds' line** (`MenuThumbBaker._start_copies`, 2026-11-29). Copies are read
+  `copy_slots()` at once (2 on a Quest, of its FOUR pool threads; up to 6 on a desk) and put
+  on their tiles the moment they land: no rest between them, no two-frame wait, and no
+  scroll quiet (`note_scroll` holds BUILDS only). Read, made and readied on a worker, and on
+  Vulkan the meshes, textures and pipelines are made on that worker too
+  (`RenderingServerDefault::mesh_create_from_surfaces`), so this thread pays ~0.3 ms a tile
+  to enter the tree. A Game Boy page of 12: 1.7 s one by one before, 0.27-0.34 s now
+  (`game_menu_probe --games=gb --live` prints `page filled`). Two engine facts behind it:
+  **Godot runs LOW-priority pool tasks on at most 30% of the pool** (`worker_thread_pool.cpp`,
+  `low_priority_thread_ratio`), ONE thread on a Quest, so copy reads go in at high priority
+  and `copy_slots()` caps them; and **a debug build flushes the log at every print**
+  (`flush_stdout_on_print.debug`), ~15 ms a line on a desk: two lines a tile were most of
+  what each tile seemed to cost. The copies log ONE line a page (`N copies on their tiles in
+  X ms`) and name only a read over `COPY_SLOW_MS`. Never put a print back on a per-tile path.
+- **A refresh of the open page (a scrape landing, a download) builds it again in the SAME call, keeping the
+  scroll** (`SystemGridBrowser.refresh_detail`): so `open_system` must `remove_child` the old page before it frees it.
+  Only queued, the old list stood in the vbox until the frame's end, the new one was laid out under its whole height
+  and bound the rows for the top of the page, then moved up with no resize or scroll to bind it again: a BLANK page
+  until the system was reopened (2026-12-03; `spawn_menu_tests refresh/`).
+- **A tile's case is rebuilt when its BOX art or panels land, not only its wheel/label** (`spawn_scrape_ui`), and
+  it holds its discs as pictures (`RetroGameCase.picture_discs`: under the case, frozen, in no group). A game
+  downloaded from RomM gets its tile before its auto scrape finishes; it kept a blank, empty case (2026-12-03).
 
 ## Mods' previews (2026-11-29)
 
@@ -119,6 +230,16 @@ that its pages offer only with a mod running are listed in
 `DevTools/room/menu_extra_tokens.json`). A **mod's pack ships its own** under
 `res://mods/<id>/menu_copies/`: `manifest.json`, one `.scn` and one `.pic` (WebP bytes) a
 thing, `parts/` (`ModPreviews`, `Scripts/UI/spawn_menu/mod_previews.gd`, has the format).
+
+**An engine move renames shipped parts.** `MenuCopyShipper` names a part by a hash of its
+mesh's arrays AND a text form of its materials' settings, and a new Godot's materials carry
+other properties: the first re-ship under 4.8 (2026-12-04) wrote 376 new parts for meshes
+already shipped, and left 328 old ones nothing referred to (8.5 MB). The shipper never removes
+a part, so after a re-ship list the parts nothing names and delete those: search every `.scn`
+AND every part (a mesh part names its texture parts) for both kinds, `m_<20 hex>.res` (meshes)
+and `t_<20 hex>.res` (textures); all are zstd-compressed `RSCC` files, so decompress before
+searching. `menu_copy_fresh_tests` fails on a part that is gone (a first try that searched for
+`m_` alone removed every texture part, and it said so).
 
 - **Made on a desk by `Tools/bake_mod_previews.py`**, from finished packs, as a FAMILY
   (every pack of the folder), windowed, one Godot process per set of mods
@@ -135,8 +256,11 @@ thing, `parts/` (`ModPreviews`, `Scripts/UI/spawn_menu/mod_previews.gd`, has the
   match it, less those that say noop) are exactly its `with`, at those versions, with its
   `needs` running and the game's own thing unchanged since (`base` = the game manifest's
   `s`).** Anything else (an old pack with no manifest, another format, a mod nobody baked
-  with) has no copy and is built behind a curtain as before, and `_want_mods_things`'s walk
-  runs only for running mods with no previews (`ModPreviews.unbaked`).
+  with) has no copy and is built behind a curtain as before. **What a pack with no previews
+  (`ModPreviews.unbaked`) ADDS is built only once its tile has asked** (wanted, then built
+  behind the next curtain). The boot walk through every page for it (`_want_mods_things`)
+  was REMOVED on 2026-11-29: it built a whole menu's worth once per mod list, for the one
+  legacy pack left (`xenu.ps1pad`), and that walk ran a Quest out of memory. Never bring it back.
 - **The bake must be repeatable or it proves nothing**: `--fixed-fps 60`, no gravity on the
   stage, `seed()` by token, 45 frames' settle (`SHIP_SETTLE_FRAMES`), a font compared by
   name (its settings hold the glyph cache) and a TV's per-instance glass-wear flip left out.
@@ -146,6 +270,339 @@ thing, `parts/` (`ModPreviews`, `Scripts/UI/spawn_menu/mod_previews.gd`, has the
 - Runs are kept under `--work` by what the packs ARE (their CRCs, previews aside), the
   tokens and the game's tree hashes; `--reuse` takes them whatever the commit.
 
+## Build 3D Tiles Right Away (2026-12-01)
+
+GRAPHICS > Menu, on a headset only (`AppPrefs.tiles_build_now`, ON by default since
+2026-12-01, the player's call; off brings the wanted list back). On, a
+headset builds a thing with no copy the moment its tile comes on screen, as a desk does:
+`MenuThumbBaker.headset_rules()` answers false, so nothing is put on the wanted list, a kind
+that has proved slow is still built, and `_prepare_menu` holds no loading screen for
+previews. A tile already put off this session is asked for again (`_put_off`). The cost is
+the one the wanted list hides: each build is its whole `_ready` on the main thread, a late
+frame or several. Not measured on a Quest with the option on.
+
+With it on nothing is left for a loading screen: the wanted list is cleared, in memory and
+on disk, when it is read at startup and again at the next `prebuild` (`_drop_wanted`), and no
+curtain is held to build previews.
+
+**A tile whose thing is being made says so**: "3D" on a dark disc in a ring going round, in
+the middle of its flat picture (`MenuTileStage._mark_making`, asked of
+`MenuThumbBaker.is_making_thing` / `is_making_token` at every placing). A tile whose thing is
+NOT coming now (put off to a loading screen, or failed) wears none. `game_menu_probe --making`
+photographs it.
+
+GRAPHICS > Menu also says what the tiles have saved on the device, 3D copies and 2D pictures,
+counted off the main thread (`MenuThumbBaker.saved_sizes`).
+
+## A copy this machine saves is small (2026-12-01)
+
+A copy made on the player's machine (a "twin", `user://menu_thumbs/twins/`: a game's
+cartridge, case or disc, a mod's thing with no pack copy) was saved as it stood, with every
+mesh and every painted picture in it. Measured on 300 of them: 293 MB, of which 96 MB was
+the same bodies written again for each game and 148 MB labels and covers as raw RGBA with
+mipmaps (3 MB a cover). `MenuTwinParts.lighten` runs on the save's worker before the pack:
+
+- **A mesh is written once** under `twins/parts/`, named by what it is (the ship step's
+  rule), and each copy refers to it: one body on disk and, once loaded, one in memory for
+  every tile that draws it. A mesh whose OWN material holds a painted picture is one game's
+  and stays in its copy.
+- **A painted picture stays in its copy, compressed** (lossy WebP 0.85, lossless for a
+  normal map). It is not a part: it goes when its copy does, so parts never need collecting.
+- **A game's own art (box art, disc and cartridge labels) is made at a tile's size, 512 px at
+  most, and kept GPU-compressed** (`MediaArtCache`, `TWIN_VERSION` 4, 2026-12-03): a thing built
+  `for_picture` (a case, its hub discs, a cartridge or disc from the baker) asks for the small
+  one. Nine PlayStation games on their tiles drew 26.0 MiB of art at the full scans, 2.0 MiB
+  now (`game_menu_probe --games=psx --live` prints the sum).
+- **Nothing live is changed**: a material is duplicated before its picture is swapped, and a
+  mesh is saved without its path being taken (unlike `MenuCopyShipper`, which is offline).
+- **One copy at a time** (`MenuTwinParts._one`). Several at once ended the process with a
+  segmentation fault twice on a desk; which call it was is not known. Do not take the lock out
+  without finding that.
+
+Twelve Game Boy and five Super NES copies: 3.6 MB with their 26 parts (about 17 MB before).
+Copies saved before this stay as they are until their thing is built again. How many are
+kept is the player's: OPTIONS > Storage > 3D tiles kept (`AppPrefs.tile_copies_kept`, 1500 by
+default, 50 to 50000; it was a fixed 300, which a library reached and then lost its oldest
+copies at every launch). Lowered, the oldest go at once (`MenuThumbBaker.trim_twins`).
+Not run on a Quest.
+
+**Clear saved 3D tiles** beside it (asks twice) deletes every twin and every shared part
+(`MenuThumbBaker.clear_twins`, `MenuTwinParts.clear` under `_one`, which also forgets
+`_known`); the shipped copies stay. Tiles on screen keep what they stand; each is built again
+when next asked. The Storage page's descriptions are on the hint bar and as tooltips
+(`_explain`), not under the rows: small wrapped print in a row would be stowed into the bar
+by `MenuSettingGrid._floor_labels`, so the saved-sizes figure beside the button is one
+unwrapped line.
+
+**SPACE USED and CACHES** (2026-12-06, `StorageCaches`, `storage_caches_tests`). CACHES is one
+row per thing kept only to save time (`StorageCaches.ORDER`: netplay files received, rendered
+book pages, core copies and partial BIOS downloads, menu tile pictures, the mesh cache, Kavita
+covers, mod.io pictures, RA badges + patched Satellaview games, the shader cache, old logs),
+each with its size and a Clear that asks twice; SPACE USED is the player's own data (cores,
+BIOS, saves, states, RomM games, scraped art, Kavita books, prints), measured and never
+offered. Nothing a press takes is the player's. What a press leaves is decided by
+`_clearable`: a core copy under a minute old (it may be between its copy and its load: Core.cpp
+holds a mutex for that window GDScript cannot share), a `.part` under an hour old, the running
+`godot.log`, and every page folder of a book open in the room (`keep_for`, read on the main
+thread from `PDFBook.page_cache_dir()`); netplay files refuse in a session (`busy_reason`).
+Clearing the menu pictures tells every live `MenuThumbBaker` to forget its saved list
+(`forget_saved_pictures`, group `menu_thumb_bakers`). **Sizes are `FileAccess.get_size`, never
+an open**: opening each file was 16 ms a file on Windows (5264 mesh files, 84 s; SPACE USED
+95 s), the static call 0.2 ms (caches 4.5 s, SPACE USED 4.5 s, one desktop library). The
+caches are measured first and filled in, then SPACE USED. Leftover core copies are also swept
+once at launch (`sweep_core_copies_at_launch`, BootScene, before any room), on top of
+Core.cpp's own sweep at every core start. The Vulkan pipeline cache is NOT a row: the engine
+writes it back from memory at quit, so a clear from inside the process does nothing. Windowed
+look: `menu_look_probe --only=OPTIONS --tabs=STORAGE --tab-wait=25 --scrolls=3`. Quest sizes
+and a headset OWED.
+
+## A spawn flies out of its tile (2026-12-01)
+
+Pressing a tile makes the object as before (`SpawnMenuController._place_spawned`: in the
+pressing hand in a headset, held on the crosshair ray at a desk) and what stood in the tile
+flies out to it (`SpawnFlight`, `Scripts/Effects/spawn_flight.gd`).
+
+- **The tile's thing is what travels, never the object.** It is a copy of the object's
+  meshes with no script and no body, so it cannot become the object, and a body is never
+  scaled. The object is in place from the start, undrawn; the copy goes from where it stood
+  to the object's LIVE transform (a hand moves), its size going from the tile's to 1, in
+  `SpawnFlight.DURATION`; then the object is drawn and the copy freed.
+- **The tile says it was pressed** (`MenuTileStage.note_press(tile, same)`, ahead of the
+  spawn signal: game tiles connect it before the spawn on the same signal, spawn tiles on
+  `button_down`, forgotten on a `button_up` away from the tile: a button says `pressed`
+  BEFORE `button_up`, and noted on the way up it was heard after the spawn, so the NEXT
+  thing spawned flew out of that tile) and the controller collects with `take_pressed(obj)`. The
+  controller is still told nothing but data; a press that came to nothing calls
+  `forget_press`.
+- **`same` is false when the press makes something other than the tile shows.** A disc
+  game's tile shows its CASE where it has case art, and a plain press makes the DISC
+  (`AppPrefs.tile_spawns_disc` on; off, the default since 2026-12-01, the press makes the case). Then the case stays in its box and a copy made of the
+  object itself (`MenuThumbBaker.make_twin`) leaves the tile's face. The same when no thing
+  stands in the tile. With Live 3D off there is no stage and no flight.
+- **The box refills.** The key is marked `_regrow`: its box stays open and empty (not back
+  to the flat picture), the tile asks for its thing by the usual path, and the one that
+  arrives grows from nothing (`_grows`, `GROW_TIME`). Nothing arriving in `REGROW_KEPT_MS`
+  puts the picture back.
+- **What goes INTO a spawned thing waits for `SpawnFlight.landed`** (`_landed`): a case's
+  discs made while the case was undrawn hung in the air where it was going.
+- **A lead flies to the part the hand takes** (`SpawnFlight.start(..., toward)`): a cable
+  is a root holding its plugs, the root stays where the spawn began and the plug is in
+  the hand. Flown to the root, its copy went off to a spot by the menu.
+- **The flier is in the room's light**, off the stage's light layer, from the moment it
+  leaves: under both it flew out washed white and landed dark.
+- **Where a spawn starts is `spawn_spot`: `SPAWN_IN_FRONT` on the PLAYER's side of the
+  panel (its +Z).** It was `-basis.z * 0.5`, half a meter behind the menu, under a comment
+  that said "in front": a thing no hand took appeared back there.
+- Not flown: a spawn from the hold menu (shells and colors) and rows that are not tiles.
+
+Checks: `menu_layout_tests` `stage/fly/`; `game_menu_probe -- --live --spawn` (the plain
+press) and `--spawn=other` (the corner button), windowed with `--fixed-fps 60`, which
+record the frames and print where the object ended as the panel sees it (PASS needs +z).
+Headset feel and the Quest's cost are OWED.
+
+## Activity: what is going on in the background (2026-12-01)
+
+Downloads (games, cores, BIOS and extras, mods and mod packs, netplay content), a RomM
+sync and the scrape queue used to say what they were doing as one line of text on a toast
+quad floating in front of the menu: away from the thing it was about, gone in seconds,
+with nothing to press. They are JOBS on one record now, and a line with no job behind it
+("Drop Item From Hand First") is a NOTE.
+
+- **`Activity`** (autoload, `Scripts/Data/activity/activity.gd`, class `ActivityLog`). A
+  job: `queue` / `begin` / `update` / `done` / `fail` / `cancelled`, with a kind, a group,
+  a title, a detail line, a figure, progress, and the `cancel` / `retry` / `open` Callables
+  given by WHOEVER STARTS IT (it holds the catalog row or the key; no service lists its
+  own jobs or keeps what became of them). `note(text, tone, seconds, key)`; a key lets a
+  later note replace it and `clear_note` take it down. History is the session's, 50 rows.
+  An autoload because the menu is built again on a theme or mod change and leaves the
+  tree with the player on every room change.
+- **A RomM sync that must wait is a QUEUED job** (2026-12-05). RomM is asked for one platform
+  at a time and `RommCatalog.sync_platform` IGNORES a call made while it is busy, so every ask
+  goes through `SpawnMenuOptionsView.queue_romm_sync`, which says each waiting platform on the
+  record (`_say_queued`: "Waiting for <the one in front> to finish", its Cancel takes it out of
+  the queue; the sync starting begins the same job). Before, Retry on a failed sync pressed
+  while another ran changed nothing on the page, and a platform page opened during another's
+  sync called the catalog directly and was never synced at all (it sat empty under "Syncing
+  from RomM...", which was the other platform's). The page now says "Waiting to sync from
+  RomM: <platform> is syncing first." `activity_tests queue/`. The memory card panel's own
+  first sync (`memory_card_panel.gd`) still calls the catalog directly.
+- **Callables are methods, never lambdas**, on anything that can be freed (a view, the
+  menu): a method's connection and its Callable go dead with their object; a lambda that
+  captured it does not, and the record outlives every menu.
+- **`update` says something only when the percent or the words change.** A download
+  reports every 256 KB; nothing downstream may rebuild per tick.
+- **The scrape queue is ONE job** (done / total, running and failed in its detail); its
+  cancel drops what is waiting. A mod PACK is one job too, its members not jobs of their
+  own.
+- **A job can carry PARTS** (`ActivityLog.set_parts`: `{title, detail, figure, progress}`,
+  never logged, no part of the summary, emptied when it ends), and the page gives such a job
+  **Details**, which opens them out as indented rows. The scrape job's parts are each game
+  being scraped (`ScrapeQueue.running_items`: reading the file, asking ScreenScraper, or its
+  files by `media_to_fetch`, each waiting / downloading / done / failed, named by
+  `ScreenscraperClient.MEDIA_WORDS`) and a last "N waiting" row naming the next five
+  (`SpawnMenu2D.scrape_parts`, pushed on `item_changed` and `progress`). Gaining parts is a
+  change of the page's SHAPE (`+p`), or the row never grows its button.
+- **Building 3D tiles is a job** (`MenuThumbBaker.ACTIVITY_KEY`, kind `build`): how many
+  things wait to be BUILT (no copy to read), which is being built, or how long until the
+  next (a slow kind rests 6 x 900 ms on a Quest), and Details naming them by `build_line`.
+  The line holds a page the player has LEFT too, which nothing said: a Quest with thirty
+  adapter mods and no previews in them spun the Power tab's tiles for minutes while the
+  player looked at Electronics (2026-12-02). Cancel (`drop_builds`) lets the waiting builds
+  go; a tile on screen asks again. The job leaves the page when the line is empty, and
+  when the baker leaves the tree.
+- **A held tile with no colors wears the palette** (`SpawnMenuSpawnView._mark_hold`): the
+  speaker cable, the power rows and the extension cable open a picker when held and said
+  nothing of it; the game tiles' mark is the one used.
+- **Per-key cancel and retry** were added where a row needs them: `RommDownloader.cancel`
+  / `retry`, `CoreDownloadManager.cancel` / `retry`, `FirmwareInstaller.retry` (it had
+  `cancel`), each with a `*_queued` signal for a job that has to wait. A BIOS cell's cancel
+  called `cancel_current()`, which stopped whichever firmware job was RUNNING: a cell whose
+  file was still waiting stopped a stranger's download. A mod download has no retry here
+  (its Download button is the retry).
+- **`MenuStatusLine`** (`Scripts/UI/spawn_menu/menu_status_line.gd`), added by the shell
+  under the page in both shells: the jobs' summary and a hairline that fills with them, a
+  note in its tone's color for its time, an unseen failure, or nothing. Always the same
+  height. It hears the record's signals and has a `_process` only while a timed note is
+  up. The floating toast quad is gone from the spawn menu.
+- **`MenuToasts` / `ToastPanel` remain** for the view-following HUD (`HudToasts`: netplay,
+  update available, and now how a job ENDED while the menu was closed,
+  `SpawnMenuController._say_outcome_on_hud`) and for the memory card panel's own stack.
+
+Checks: `activity_tests` (the record and the line); `DevTools/room/activity_look_probe`
+(windowed, made-up jobs; `--theme`, `--size`, `--page`); `DevTools/perf/download_ui_probe`
+times a job's tick.
+
+**Progress on the thing itself.** A game's tile wears a `ProgressRing` round its percent
+while it comes down, and a pause mark with an empty ring while it WAITS behind another
+download (it looked like any game still on the server; `RommSpawnSync.is_waiting`, read
+from the job). A rom row says "waiting" and a press takes it out of the queue
+(`RommDownloader.cancel(rom_id)`). The scrape button tells being scraped NOW from waiting
+(`ScrapeQueue.is_running`; both were an hourglass emoji). A core's row button reads the
+percent, and a mod's tile and open page say "Downloading 42%": the LABEL is written at
+each new percent, the tile is not built again. A core row's cancel is on the Activity page,
+not the row: every click on the panel arrives twice, so a press there cannot mean cancel.
+`game_menu_probe -- --romm --downloads` shows a tile at 42% and one waiting.
+
+**The services that fetch are the `Library` autoload's** (`LibraryServices`,
+`Scripts/Data/library/library_services.gd`): the RomM catalog and downloader, the core
+and firmware downloaders and the scrape queue, with the one RomM config, cache manifest,
+scraper config and gamelist manager they share. They were children of the menu, which
+leaves the tree with the player on EVERY room change, and each stops its work when it
+leaves the tree: a download was cancelled by walking through a door, its job left
+"running" on the record for ever, and a menu built again threw them all away. The menu
+TAKES them (`SpawnMenu2D._init_*`, `cores_view`) and must connect METHODS to them, never
+lambdas. Made on first use (`Library.ensure()`), not at startup: BootScene may still be
+moving the data root. `activity_tests` `library/` reads the menu's source for a `.new()`
+or `add_child` of one. Still the menu's: the RomM SYNC QUEUE (`options_view`; a menu
+built again drops syncs that had not started) and `AutoScraper`. A real download carried
+through a room change has not been run: OWED.
+
+**The Activity page** (`SpawnMenuActivityView`, the tenth built-in page, id `activity`):
+RUNNING (a bar, a figure, Cancel where the job gave one; more than `FOLD_PAST` of a group
+are one row with Show all / Cancel all), NEEDS ATTENTION (why, Retry where given, Dismiss;
+kept until then) and FINISHED (Clear finished). A job that only MOVED is patched in its
+row; the rows are built again only when their shape changes (`_shape_now`), once a frame,
+and never out of sight. Showing the page marks the failures seen.
+
+- `activity` and `about` are the rail's FOOT (`"foot": true` in `SpawnMenu2D.PAGES`); a
+  mod's rail pages go above them. `MenuThemeCatalog.PAGE_IDS` names the same ten.
+- **Its button says the summary** (`MenuShell.set_activity`): on the rail a `ProgressRing`
+  (`Scripts/UI/widgets/progress_ring.gd`) round the glyph and a count at the corner, red
+  with the number of failures nobody has looked at; in the Top shell the tab reads
+  "ACTIVITY (3)" or "(! 1)". Pressing the status line opens the page.
+
+## Media as tiles (2026-12-01)
+
+A book, a tape, a DVD, an album (as a CD, a cassette or a record) and a poster are tiles in
+a theme with `spawn_tiles`, as a game is: a baked picture until the thing itself stands in
+the tile's box, and pressed, it flies out to the room.
+
+- **A medium has a spawn token: `media:<kind>:<path>`** (`MediaTokens`,
+  `Scripts/Data/library/media_tokens.gd`; kinds `book video dvd cd cassette record poster
+  case_cd case_dvd`). It had none, each was a path on one of eight signals, so its row
+  could be nothing but a line of text. With a token, everything a spawn tile does is the
+  SAME code: `_as_spawn_tile`, the baker's token jobs, `MenuTileStage.assign_token`, the
+  saved copy, `SpawnFlight`. It names a file on this machine: never shipped
+  (`_collect_tile_tokens` leaves them out), saved or sent.
+- **`SpawnMenuController._spawn_medium(token, capture)` makes every medium**, for the room
+  or for a picture; the eight `_on_spawn_*_requested` handlers call it, so a row and a tile
+  make the same thing. A case for a picture is `for_picture` (closed, empty), as a game's.
+- **The grid is pooled** (`_add_media_tiles`, a `VirtualRowList` with columns): a tile is
+  made a spawn tile the first time it is bound and only re-pointed after that
+  (`_bind_media_tile`); on a scroll the baker keeps only what is on screen (`keep_only`).
+  `spawn_menu_tests media_tiles/` holds 5000 tapes to a few dozen tiles.
+- **A CD and a DVD follow the games' rule** (`AppPrefs.tile_spawns_disc`): the tile is the
+  case and its corner button the bare disc, or the other way about
+  (`media_tile_kind` / `media_other_kind`). The corner's spawn flies out as a copy of what
+  it made (`note_press(btn, false)`). Delete is the tile's other corner, two taps as before.
+- **The baker waits for a medium's own pictures** (`_await_late_art`): a disc's label, a
+  tape's sleeve and a book's cover are decoded off the main thread after the thing enters
+  the tree (`MediaLabelLoader.is_busy`, `PDFBook.picture_pending`); stopped and copied two
+  frames in, it was a blank disc for ever. A medium's token key holds its file's time, so a
+  changed cover is another picture.
+  **The wait is by the clock (`LATE_ART_SECONDS`, 20 s) and a thing whose pictures never
+  came is not kept** (2026-12-06): it was 180 frames, and a book reported EVERY page being
+  rendered, the fifteen fetched ahead included, so a book never read before (one just
+  downloaded from Kavita) was taken with its "Loading page" cover and saved that way for
+  good. `PDFBook.picture_pending()` is now its file still opening or one of its two boards'
+  pages; a give-up frees the thing, saves nothing and fails the job for the session
+  (`book_tests preview/`). A book's key carries `|cover`, so pictures made before are made again.
+- **The Books tab has two sides while Kavita is set up** (2026-12-06): a row of two chips
+  under the media's own, "On this device" (the books folder) and "Kavita"
+  (`_populate_books_tab`'s `BookSources`, `ChipBar.plain_chip`), each with the page to
+  itself; Kavita was under every book of the folder. The side last shown is
+  `AppPrefs.books_source`. The browser stays in the tree on the folder's side, hidden
+  (`KavitaBrowser.shown`), so a download carries on, and asks its server nothing until its
+  side is opened. Not set up, there are no chips. `spawn_menu_tests books_sides/`.
+- **The Books tab's head does not scroll** (2026-12-06): the tab is a box of `Head` (the
+  two sides' chips, then Kavita's back / title / reload / tiles-or-rows / filter / status,
+  `KavitaBrowser.pin_head`) over the `List` scroll, as the games' toolbar is kept above the
+  games. Kavita's header button swaps tiles for rows from what the page already holds
+  (`AppPrefs.book_tiles`, `_set_tiled`); a theme without tiles has rows and no button.
+- **Kavita's pages on the Books tab are the same tiles** (`KavitaBrowser`, 2026-12-06): the
+  libraries, a library's series under their covers and a series' books, one pooled grid a
+  page. A book's tile says where the book is as a game's does: its cover with a keep-a-copy
+  corner where Kavita serves its pages (press = read it from the server), dimmed under the
+  download glyph where it must come down first (EPUB), a percent in a `ProgressRing` while
+  it does, and **a copy on this device stands in the tile as a book**
+  (`SpawnMenuSpawnView.stand_on_tile` with its `media:book:<path>` token, the Books tab's
+  own stage), with delete in its corner. `stand_on_tile(tile, hole, art, "")` takes the
+  thing out again: a pooled tile calls it at every bind. A right-to-left book leaves as a
+  copy of what was made (`note_press(tile, false)`), since the one standing was built left
+  to right. Books of a series that share a title are named by their volume first
+  (`_name_apart`). `kavita_tests tiles/`; `game_menu_probe -- --tab=Books --live
+  --kavita=<library> [--kavita-keep]` shoots the pages against the server OPTIONS > Kavita
+  names (seen 2026-12-06 on a desk: four libraries, five series, a PDF kept and standing).
+  A headset and a Quest OWED.
+- In a theme without tiles (Classic) the rows are as they were.
+
+`game_menu_probe -- --tab=CDs` (Videos, Records, Tapes, DVDs, Books, Posters) shoots a tab
+on the 3D panel with the things standing in it. Seen with one album and two videos; DVDs,
+books and posters have not been looked at (none on the dev machine), nor a headset.
+
+## A game's medium by its file (2026-12-08)
+
+A system whose games came on several media chooses each game's by its file:
+`MediaForm.kind_for(systemid, rom_path)` (`Scripts/Data/library/media_form.gd`) is
+`cart`, `tape`, `floppy525`, `floppy` or `disc`. With no rows for a system it is the
+system's one medium (`system_kind`: a disc system's disc, `FLOPPY_525_SYSTEMS` the
+5.25-inch disk, `FLOPPY_SYSTEMS` the 3.5, else a cartridge), so nothing else changed. The
+game ships the C64's rows (`crt` cart; `tap`, `t64` tape; `d81` the 3.5-inch disk, since a
+1581 disk is one; `d64 d71 d80 d82 g64 g41 x64 nib nbz prg p00` the 5.25; anything else the
+system's); an `.m3u` is its first entry's; mods add rows with `register_media`'s
+`extensions`.
+
+Everything that shapes a piece asks it: `SpawnForm.is_disc`, `FloppyShell.cart_body` (the
+5.25 or 3.5 body, else none), `MediaDimensions.cart_size` (a tape is
+`MediaForm.TAPE_SIZE`, a C64 cartridge 68.47 x 88.87 x 20.1 mm) and `ModCartShells`
+(a shell row's `kinds`). The spawner and the tile baker set `RetroCartridge.media_kind`;
+the room saves it as `medium` on a several-media system's pieces only, and an entry
+without it is worked out again in `_ready`. A tape piece wears `CompactCassette` as
+`TapeShell` (head edge -Y, side A +Z, its title on side A's paper, the scraped label on
+`LabelA`). Slots filter by it: `RetroSystemModel.accepted_media_kinds()` on a console's
+own slot (`RetroSystem._takes_media_kind`), a unit row's `media_kinds` on its bay.
+Tests: `spawn_menu_tests form/`, `bay_tests floppy/`, `mod_tests media/` and `cartshell/`.
+
 ## Checks
 
 `menu_layout_tests`, `spawn_menu_tests` (`previews/`). Windowed probes: `DevTools/room/menu_look_probe`
@@ -154,3 +611,7 @@ thing, `parts/` (`ModPreviews`, `Scripts/UI/spawn_menu/mod_previews.gd`, has the
 
 OWED: a headset and a Quest for all of it (legibility, the rail, tiles, the boxes' cost and
 look), pointer clicks on the pop-out card, the curved panel, scrolling with live tiles.
+- **Tile pictures are compressed too** (2026-12-03): shipped ones import VRAM Compressed with no
+  mipmaps (`texture_import_tests thumbs/`: re-check the `.import` after `menu_look_probe --ship`,
+  which writes new ones that Godot imports Lossless), baked and saved ones go through
+  `MediaArtCache.compress_flat` on a worker. A quarter of RGBA8 each.

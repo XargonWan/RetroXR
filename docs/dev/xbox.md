@@ -102,14 +102,73 @@ neither firmware nor saves.
 - Diagnostics below WARN are dropped by libretro-godot; the core's user-facing failures come
   as `SET_MESSAGE` + ERROR.
 
-## One Xbox at a time
+## Several Xboxes: one machine per CONSOLE NUMBER
 
-QEMU builds its machine once per process. Since `9d29e0b3c6` the first copy of the library
-loaded owns the machine and every later copy forwards to it, so sequential launches work
-(unload, load the next disc, even from a fresh temp copy) and a SECOND running console is
-refused by the core. `XboxStorage.busy_elsewhere` refuses first, in the room's words, the way
-a second Sega CD is refused. Every loaded copy stays pinned in memory (~100 MB a launch);
-reusing one temp path per core in libretro-godot would fix that and is not done.
+QEMU builds its machine once per process copy and holds its disk open. Since
+`9d29e0b3c6` the first copy loaded owned the only machine and a second running
+console was refused. Since 2026-12-07 the core keeps a machine per console
+number (`xemu_console`, 1-8): a copy loading content drives the machine of that
+console wherever it runs, parked since an earlier game (so sequential launches
+still reuse one machine), and creates one when the console has none. Console 1
+is the disk, EEPROM and units there have always been; console N keeps its own in
+`save/xemu/xemu/console<N>/`, with a disk copied from the system folder and an
+EEPROM generated for it (its own MAC: a LAN needs one per console).
+`XboxStorage` gives a starting Xbox the lowest number no running Xbox holds, so
+a lone Xbox is always console 1; only a ninth is refused. The point of it is
+system link: ethernet-lan.md "The Xbox". Every loaded copy stays pinned in
+memory (~100 MB a launch), as before.
+
+## Smooth play: what stuttered and what is left (2026-12-07)
+
+Measured with the core's `XEMU_LIBRETRO_PACE=1` (README: one WARN line per console every
+10 s with the guest's flip intervals, the new frames reaching the frontend, `retro_run`
+intervals and frame waits, shader compiles in the window, and a line per frame over 50 ms
+on the process clock, so two consoles' stalls can be lined up). Two Xboxes, Halo system link,
+`lan_probe --core=xemu` (`~/xbox_lan`), GL renderer (the desktop default), RTX 5070 Laptop GPU. A
+screenshot from the probe costs a frame itself: never shoot in a window being measured.
+
+Three causes, all in the fork:
+
+1. **Judder, on every Xbox, with or without a cable.** The guest's vblank came from the core's
+   own 60 Hz clock and `retro_run` from the frontend's; a 30 fps game's flip then landed now just
+   before, now just after the frontend took a frame: 9-28 frames of 50 ms (then one of 17) every
+   10 s while the guest itself flipped at a steady 33. Now every `retro_run` posts the vblank as
+   it returns (the clock only while the frontend is not calling): 0 such frames, worst 36 ms.
+2. **The GL shader cache was never reused.** Its startup list is written only at a shutdown the
+   libretro machine never has, so every session compiled every shader again (100-230 ms each,
+   in the NVIDIA driver, and it holds up the OTHER console's GL work too: 55-85 ms frames with
+   no compile of their own). Now the list is rewritten 5 s after new shaders; the loader also
+   leaked the list's file handle, which on Windows made every rewrite fail. Compiles per session
+   went 31/32 -> 0/1 for the same play.
+3. **`retro_run` blocked up to 100 ms** for a frame while the GPU emulation was busy (a level
+   loading), holding the frontend, its audio and the vblanks; now 20 ms (normal waits are 2-6,
+   15 at most), and the last frame is shown again.
+
+Left: a shader seen for the very first time on this install still compiles synchronously
+(xemu's GL and Vulkan renderers both do; asynchronous compiling would mean skipping draws, a
+renderer project of its own). Once seen it is cached, and the two consoles share the room's one
+`system/xemu` cache. Warm, a 2.5-minute match (running, fire, grenades, melee, jumps on both)
+held 33 ms with no stall, apart from one 67 ms frame at the session's first plasma shot (two
+texture uploads). The map load is a 0.7-0.9 s loading screen. No stall lined up with link
+traffic: every one had a compile or a texture upload on one of the two machines (an uncabled
+in-game comparison was not run; the judder above was measured cabled and is not the cable's).
+
+**Halo 2 is heavier** (2026-12-08, same rig, the fork rebased on upstream; one ~2-minute
+scripted Slayer match per row, two consoles; a "hitch" is a frame over half as long again as
+the 33 ms median):
+
+| renderer, caches | frames reaching the frontend | hitches (console 1 / 2) | stalls over 100 ms |
+|---|---|---|---|
+| GL, first session | about half, in the worst stretch | 26-42 a 10 s window at worst | dozens, up to 1.1 s |
+| GL, second | 100% | 16 / 16 | 16 |
+| Vulkan, first | 99-100% | 35 / 25 | many, up to 1.2 s |
+| Vulkan, second | 100% | 8 / 11 | 7 |
+
+Every stall left is the first sight of something: new shaders or Vulkan pipelines (spawns are
+random, so a second session still meets new ones), and in GL a surface download with its texture
+conversions, Halo 2's render-to-texture effects. Between them play holds 33 ms. Vulkan compiles
+far more pipelines than GL compiles programs (945 / 440 in its first session) but, once cached,
+was the smoother of the two here.
 
 ## Saves, and how they reach RomM
 

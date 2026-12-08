@@ -14,6 +14,17 @@
 ## Files go to res://mods/<owner>/menu_copies/ (gitignored, never exported): the
 ## paths the copies refer to each other by are the ones they will have in the pack.
 ##
+## `--groups=<json>` (with `--owner` and `--tokens` still given): several owners' things in
+## ONE run, [{"owner", "tag", "tokens"}, ...], each group built and written in turn beside its
+## own mod. A run is 40 s of the game starting and under a second a thing, so the bake puts
+## every mod whose things no other running mod can change into one (Family.merged). A copy
+## that came to refer into another owner's folder is named in its row ("stray") and refused.
+##
+## `--repair` (with `--tokens=<json list>`): only the parts those things draw that
+## were shipped EMPTY are written again (MenuCopyShipper.repair_only), under the
+## names they have, into res://mods/<owner>/menu_copies/parts/; no copy, picture or
+## report row. For putting a baked pack right without baking its family again.
+##
 ## `--verify` (with `--bake-mods=<baked packs> --tokens=walk`) builds and writes
 ## nothing: for every thing the menu stands for it loads what a tile would take (a
 ## pack's copy and picture, or the game's), and names each that would be BUILT.
@@ -22,9 +33,14 @@ extends Node
 const MENU := preload("res://Scenes/UI/spawn_menu.tscn")
 
 var _owner := ""
+var _groups: Array = []
 var _tokens_arg := ""
 var _report := ""
 var _list_only := false
+## `--mine=<mod id>` (with --tokens=walk): of everything the menu stands for, only the things
+## that mod matches or adds are built and reported; `listed` in the report says how many the
+## walk found. One launch for one mod's bake (bake_mod_previews.py --one).
+var _mine := ""
 var _verify := false
 var _controller: Node3D = null
 
@@ -37,6 +53,13 @@ func _ready() -> void:
 			_tokens_arg = a.trim_prefix("--tokens=")
 		elif a.begins_with("--report="):
 			_report = a.trim_prefix("--report=")
+		elif a.begins_with("--groups="):
+			var read: Variant = JSON.parse_string(FileAccess.get_file_as_string(a.trim_prefix("--groups=")))
+			_groups = read if read is Array else []
+			if _groups.is_empty():
+				print("[bake] --groups names no group: %s" % a)
+				get_tree().quit(1)
+				return
 		elif a.begins_with("--tag="):
 			MenuThumbBaker.ship_tag = a.trim_prefix("--tag=")
 		elif a == "--verify":
@@ -46,6 +69,10 @@ func _ready() -> void:
 			_report = "user://bake_verify.json"
 		elif a == "--list-only":
 			_list_only = true
+		elif a.begins_with("--mine="):
+			_mine = a.trim_prefix("--mine=")
+		elif a == "--repair":
+			MenuThumbBaker.repairing = true
 	if _owner.is_empty() or _tokens_arg.is_empty() or _report.is_empty():
 		print("[bake] needs --owner, --tokens and --report")
 		get_tree().quit(1)
@@ -85,29 +112,52 @@ func _ready() -> void:
 	tokens.sort()
 	print("[bake] %d things" % tokens.size())
 	MenuThumbBaker._refresh_touch()
+	var listed := tokens.size()
+	var walked: Array = tokens.duplicate() if not _mine.is_empty() else []
+	if not _mine.is_empty():
+		# The walk made every tile it passed ask for its thing: some four hundred builds this
+		# mod's few would wait behind (and be given up on, 90 s with nothing moving).
+		baker.drop_builds()
+		tokens = tokens.filter(func(t: Variant) -> bool:
+			return str(t).split(":").has(_mine) or MenuThumbBaker.matching_mods(str(t), {}).has(_mine))
+		print("[bake] %d of them %s matches or adds" % [tokens.size(), _mine])
 	if _verify:
 		MenuThumbBaker.shipping = false
 		_check(tokens)
 		return
 	var things := {}
 	var failed := PackedStringArray()
-	if not _list_only:
-		await _build(baker, tokens)
-	for token: String in tokens:
-		var row: Dictionary = baker.shipped_rows.get(token, {})
-		if row.is_empty() and not _list_only:
-			failed.append(token)
-			continue
-		var out := row.duplicate()
-		out["matching"] = MenuThumbBaker.matching_mods(token, row).keys()
+	# One owner's things at a time: each is written beside ITS mod, under its own tag.
+	var groups: Array = _groups
+	if groups.is_empty():
+		groups = [{"owner": _owner, "tag": MenuThumbBaker.ship_tag, "tokens": tokens}]
+	for group: Dictionary in groups:
+		MenuThumbBaker.ship_dir = ModPreviews.dir_of(str(group["owner"]))
+		MenuThumbBaker.ship_tag = str(group.get("tag", ""))
+		var theirs: Array = group["tokens"]
+		if groups.size() > 1:
+			print("[bake] group %s%s: %d things" % [group["owner"], MenuThumbBaker.ship_tag, theirs.size()])
 		if not _list_only:
-			out["picture"] = _write_picture(baker, token)
-			var parts := {}
-			_parts_of(MenuThumbBaker.ship_dir.path_join(str(row["file"])), parts)
-			out["parts"] = parts.keys()
-		things[token] = out
+			await _build(baker, theirs)
+		for token: String in theirs:
+			var row: Dictionary = baker.shipped_rows.get(token, {})
+			if row.is_empty() and not _list_only:
+				failed.append(token)
+				continue
+			var out := row.duplicate()
+			out["matching"] = MenuThumbBaker.matching_mods(token, row).keys()
+			if not _list_only:
+				out["picture"] = _write_picture(baker, token)
+				var parts := {}
+				var stray := {}
+				_parts_of(MenuThumbBaker.ship_dir.path_join(str(row["file"])), parts, stray)
+				out["parts"] = parts.keys()
+				if not stray.is_empty():
+					out["stray"] = stray.keys()
+					print("[bake] %s refers outside its owner's folder: %s" % [token, ", ".join(PackedStringArray(stray.keys()))])
+			things[token] = out
 	print("[bake] %d built, %d not: %s" % [things.size(), failed.size(), ", ".join(failed)])
-	var wrote := JsonStore.write_text(_report, JSON.stringify({"running": running, "things": things,
+	var wrote := JsonStore.write_text(_report, JSON.stringify({"running": running, "things": things, "listed": listed, "walked": walked,
 		"failed": failed, "region": AppPrefs.mains_region, "format": ModPreviews.FORMAT,
 		"twin": MenuThumbBaker.TWIN_VERSION, "picture": MenuThumbBaker.VERSION}), "bake")
 	print("[bake] %s" % ("DONE" if wrote else "could not write the report"))
@@ -173,14 +223,18 @@ func _build(baker: MenuThumbBaker, tokens: Array) -> void:
 		print("[bake] nothing moved for 90 s: gave up on %s" % ", ".join(PackedStringArray(waiting.keys())))
 
 
-## The parts this bake wrote that `file` draws with, a mesh's textures too.
-func _parts_of(file: String, into: Dictionary) -> void:
+## The parts this bake wrote that `file` draws with, a mesh's textures too. `stray` takes
+## every baked part it refers to that is NOT its owner's or the game's: another mod's folder.
+func _parts_of(file: String, into: Dictionary, stray: Dictionary) -> void:
 	var own := MenuThumbBaker.ship_dir.path_join("parts") + "/"
 	for dep: String in ResourceLoader.get_dependencies(file):
 		for piece: String in dep.split("::", false):
-			if piece.begins_with(own) and not into.has(piece.get_file()):
-				into[piece.get_file()] = true
-				_parts_of(piece, into)
+			if piece.begins_with(own):
+				if not into.has(piece.get_file()):
+					into[piece.get_file()] = true
+					_parts_of(piece, into, stray)
+			elif piece.contains("/menu_copies/") and not piece.begins_with("res://Textures/menu_copies/"):
+				stray[piece] = true
 
 
 ## The thing's flat picture as WebP bytes under a name the editor's import leaves alone.

@@ -30,10 +30,12 @@ func _ready() -> void:
 		get_tree().quit(1))
 
 	await _group_filter()
+	await _group_refresh_detail()
 	await _group_cartridges()
 	_group_counts()
 	_group_tokens()
 	await _group_menu_grab()
+	_group_stick_click()
 	await _group_typing_hidden()
 	_group_parse_token()
 	await _group_colors()
@@ -60,6 +62,9 @@ func _ready() -> void:
 	await _group_objects()
 	await _group_locate()
 	await _group_media_list()
+	await _group_media_tiles()
+	await _group_books_sides()
+	await _group_spawn_form()
 	await _group_case_rows()
 	_group_copy()
 	_group_shipped()
@@ -158,6 +163,9 @@ func _group_copy() -> void:
 func _group_review() -> void:
 	# A kind proved slow still takes its SHIPPED copy: the check came first, and a
 	# shipped NES controller was failed for the run without its scene being read.
+	# Headset rules as they are with Build 3D Tiles Right Away off (it is on by default).
+	var build_now_was := AppPrefs.tiles_build_now
+	AppPrefs.tiles_build_now = false
 	MenuThumbBaker.curtain_only = 1
 	MenuThumbBaker.curtain_up = 0
 	var baker := MenuThumbBaker.new()
@@ -197,6 +205,7 @@ func _group_review() -> void:
 	var uk := baker._token_key("power_strip")
 	AppPrefs.mains_region = saved_region
 	_ok(japan != uk, "review/a token's key follows the outlet region")
+	AppPrefs.tiles_build_now = build_now_was
 	MenuThumbBaker.curtain_only = -1
 	MenuThumbBaker.curtain_up = -1
 	baker.queue_free()
@@ -462,7 +471,7 @@ func _group_previews() -> void:
 			and MenuThumbBaker.has_shipped_copy("pad"),
 		"previews/a pack's copy is taken when its mod alone shapes the thing", str(MenuThumbBaker.mod_copy_of("pad")))
 	_ok(not MenuThumbBaker.mod_copy_of("mod:a.shell:thing").is_empty(), "previews/and of the mod's own thing")
-	_ok(ModPreviews.unbaked().is_empty(), "previews/every running mod ships previews: nothing to walk the pages for")
+	_ok(ModPreviews.unbaked().is_empty(), "previews/every running mod ships previews: none is legacy")
 
 	run.call(both, {"a.shell": shell, "a.phones": phones})
 	_ok(not MenuThumbBaker.mod_copy_of("pad").is_empty(),
@@ -474,16 +483,65 @@ func _group_previews() -> void:
 	run.call(both, {"a.shell": shell})
 	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty() and MenuThumbBaker.needs_own_build("pad"),
 		"previews/an old pack that matches the thing too: no copy fits, it is built here")
-	_ok(ModPreviews.unbaked() == PackedStringArray(["a.phones"]), "previews/and the old pack is named for the walk")
+	_ok(ModPreviews.unbaked() == PackedStringArray(["a.phones"]), "previews/and the old pack is named as legacy")
 
+	# A version is a label: the copy names WHICH mods it was baked with, and that is what is matched.
 	run.call({"a.shell": "a.shell@1.1.0"}, {"a.shell": shell}, {"Pad": {"a.shell": true}})
-	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/a copy baked at another version is refused")
+	_ok(not MenuThumbBaker.mod_copy_of("pad").is_empty(),
+		"previews/a copy is taken whatever version its mods are at now: a bump is not another look")
+	var by_id := shell.duplicate(true)
+	for row: Dictionary in by_id["copies"]:
+		row["with"] = ["a.shell"]
+		row["needs"] = ["a.shell"]
+	run.call({"a.shell": "a.shell@3.0.0"}, {"a.shell": by_id}, {"Pad": {"a.shell": true}})
+	_ok(not MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/and so is one that names its mods by id alone")
+	var needs_other := shell.duplicate(true)
+	(needs_other["copies"][0] as Dictionary)["needs"] = ["a.shell", "a.gone"]
+	run.call({"a.shell": "a.shell@1.0.0"}, {"a.shell": needs_other}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/a copy that needs a mod that is not running is refused")
 
 	var other_format := shell.duplicate()
 	other_format["twin"] = MenuThumbBaker.TWIN_VERSION + 1
 	run.call({"a.shell": "a.shell@1.0.0"}, {"a.shell": other_format}, {"Pad": {"a.shell": true}})
 	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty() and ModPreviews.unbaked().size() == 1,
 		"previews/a pack baked for another copy format counts as an old pack")
+
+	# The packer's gate (pack_mod.gd --check, ModPreviewCheck): a pack is not ready to ship
+	# until previews of THIS format, baked from the files it holds NOW, are in it.
+	_eq([ModPreviewCheck.FORMAT, ModPreviewCheck.TWIN, ModPreviewCheck.PICTURE, ModPreviewCheck.DIR],
+		[ModPreviews.FORMAT, MenuThumbBaker.TWIN_VERSION, MenuThumbBaker.VERSION, ModPreviews.DIR],
+		"previews/the packer's check knows the formats the menu reads (it restates them: it runs before any autoload)")
+	var pack_root := "res://mods/a.shell/"
+	var own_files := [[pack_root + "pad.glb", 120, "aa"], [pack_root + "mod_main.gd", 40, "bb"]]
+	var as_baked := ModPreviewCheck.fingerprint(own_files)
+	_eq(ModPreviewCheck.fingerprint([["mods/a.shell/mod_main.gd", 40, "bb"], ["mods/a.shell/pad.glb", 120, "aa"]]), as_baked,
+		"previews/a pack's fingerprint is of its files, in whatever order and with or without res://")
+	_ok(ModPreviewCheck.counted(pack_root + "pad.glb", "a.shell") and not ModPreviewCheck.counted(pack_root + "mod.json", "a.shell")
+		and not ModPreviewCheck.counted(pack_root + "thumbnail.png", "a.shell")
+		and not ModPreviewCheck.counted(pack_root + "menu_copies/pad.scn", "a.shell")
+		and not ModPreviewCheck.counted("res://mods/b.other/pad.glb", "a.shell"),
+		"previews/it leaves out the previews themselves, the mod.json (the version lives there) and another mod's files")
+	var baked := {"format": ModPreviews.FORMAT, "twin": MenuThumbBaker.TWIN_VERSION, "picture": MenuThumbBaker.VERSION,
+		"mod": "a.shell@1.0.0", "content": as_baked, "copies": [{"token": "pad", "file": "pad.scn", "picture": "pad.pic"}]}
+	var members := PackedStringArray([pack_root + "mod.json", pack_root + "menu_copies/manifest.json",
+		pack_root + "menu_copies/pad.scn", pack_root + "menu_copies/pad.pic"])
+	_eq(ModPreviewCheck.pack_problem(baked, members, pack_root, as_baked), "",
+		"previews/a pack whose previews were baked from the files it holds is ready to ship, at any version")
+	_ok(ModPreviewCheck.pack_problem({}, members, pack_root, as_baked).contains("ships no menu previews"),
+		"previews/a pack with none is refused")
+	var changed := ModPreviewCheck.fingerprint([[pack_root + "pad.glb", 121, "cc"], [pack_root + "mod_main.gd", 40, "bb"]])
+	_ok(changed != as_baked and ModPreviewCheck.pack_problem(baked, members, pack_root, changed).contains("have changed since"),
+		"previews/and so is one whose files have changed since its previews were baked")
+	var unstamped: Dictionary = baked.duplicate(true)
+	unstamped.erase("content")
+	_ok(ModPreviewCheck.pack_problem(unstamped, members, pack_root, as_baked).contains("do not say what they were baked from"),
+		"previews/and one whose previews do not say what they were baked from")
+	var stale: Dictionary = baked.duplicate(true)
+	stale["twin"] = MenuThumbBaker.TWIN_VERSION - 1
+	_ok(ModPreviewCheck.pack_problem(stale, members, pack_root, as_baked).contains("another format"),
+		"previews/and previews of a format this build would not use")
+	_ok(ModPreviewCheck.pack_problem(baked, members.slice(0, 3), pack_root, as_baked).contains("not in the pack"),
+		"previews/and a manifest naming a file the pack does not hold")
 
 	MenuThumbBaker._manifest["pad"]["s"] = "game2"
 	run.call({"a.shell": "a.shell@1.0.0", "x": "x@1"}, {"a.shell": shell}, {"Pad": {"a.shell": true}})
@@ -495,7 +553,10 @@ func _group_previews() -> void:
 	var needy := shell.duplicate(true)
 	needy["copies"][0]["needs"] = ["a.shell@1.0.0", "a.plug@3.0.0"]
 	run.call({"a.shell": "a.shell@1.0.0", "a.plug": "a.plug@3.0.1"}, {"a.shell": needy}, {"Pad": {"a.shell": true}})
-	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/what the mod depends on is at another version: refused")
+	_ok(not MenuThumbBaker.mod_copy_of("pad").is_empty(),
+		"previews/what the mod depends on is running, at whatever version: the copy is taken")
+	run.call({"a.shell": "a.shell@1.0.0"}, {"a.shell": needy}, {"Pad": {"a.shell": true}})
+	_ok(MenuThumbBaker.mod_copy_of("pad").is_empty(), "previews/and refused when what it depends on is not running")
 
 	var regional := shell.duplicate(true)
 	regional["copies"][0]["r"] = 1
@@ -526,6 +587,9 @@ func _group_wanted() -> void:
 	var saved: Variant = _snapshot_file(MenuThumbBaker.WANTED_FILE)
 	var had_no_twins := OS.has_environment("XENU_NO_TWINS")
 	OS.set_environment("XENU_NO_TWINS", "1")
+	# The wanted list is kept only with Build 3D Tiles Right Away off (on by default).
+	var build_now_was := AppPrefs.tiles_build_now
+	AppPrefs.tiles_build_now = false
 	MenuThumbBaker.curtain_only = 1
 	MenuThumbBaker.curtain_up = 0
 	var baker := MenuThumbBaker.new()
@@ -607,12 +671,31 @@ func _group_wanted() -> void:
 		"wanted/a copy is handed to its tile with no picture stage made")
 	copy.free()
 	fresh.queue_free()
+	# What waits to be BUILT is a job on the Activity page: how many, which, and
+	# Cancel lets them go; an empty line takes the job off the page.
+	var line := MenuThumbBaker.new()
+	for name: String in ["Alpha", "Beta", "Gamma"]:
+		var waits := {"key": "thing:t_" + name, "rom_path": "token:zz_" + name, "systemid": "", "label": name,
+			"as_case": false, "token": "zz_" + name.to_lower(), "only_thing": true}
+		line._queue.append(waits)
+		line._queued[waits["key"]] = true
+	line._say_activity(1)
+	var building := Activity.job(MenuThumbBaker.ACTIVITY_KEY)
+	_ok(ActivityLog.is_live(building) and str(building["figure"]) == "3 waiting" and (building["parts"] as Array).size() == 3
+		and str((building["parts"] as Array)[0]["title"]).ends_with("Alpha"),
+		"wanted/things waiting to be built are a job on the Activity page, each named in its Details", str(building))
+	line.drop_builds()
+	_ok(line._queue.is_empty() and line._queued.is_empty(), "wanted/its Cancel lets every waiting build go")
+	line._say_activity(1)
+	_ok(not Activity.has_job(MenuThumbBaker.ACTIVITY_KEY), "wanted/with nothing left to build the job leaves the page")
+	line.free()
 	MenuThumbBaker.curtain_only = -1
 	MenuThumbBaker.curtain_up = -1
 	if not had_no_twins:
 		OS.unset_environment("XENU_NO_TWINS")
 	baker.queue_free()
 	await get_tree().create_timer(2.3).timeout
+	AppPrefs.tiles_build_now = build_now_was
 	_restore_file(MenuThumbBaker.WANTED_FILE, saved)
 
 
@@ -661,6 +744,15 @@ func _group_local_counts() -> void:
 		await get_tree().process_frame
 	_ok(view._local_counts.has("nes") and view._local_count_task == -1,
 		"local_counts/and its number lands back on the view")
+	# A tile that is held for more and has no colors to show (the speaker cable's
+	# length and plugs) wears the palette mark; a plain one does not.
+	var speaker := view._spawn_tab_button(["RCA Speaker Cable", "speaker_cable"])
+	var plain := view._spawn_tab_button(["Ethernet Hub", "ethernet_hub"])
+	for btn: Button in [speaker, plain]:
+		view.add_child(btn)
+		view._as_spawn_tile(btn)
+	_ok(speaker.has_node("HoldMark") and speaker.tooltip_text.contains("Hold") and not plain.has_node("HoldMark"),
+		"local_counts/a tile that can be held says so with the palette, one that cannot does not", speaker.tooltip_text)
 
 	var browser := SystemGridBrowser.new()
 	add_child(browser)
@@ -846,6 +938,32 @@ func _group_filter() -> void:
 	# that lost half its systems.
 	browser._on_filter_changed("")
 	_eq(_visible_names(browser).size(), 4, "filter/clearing restores every tile")
+
+
+## A refresh of the open system page (a scrape landing, a download finishing) builds the page again in the same call.
+## The old page must be OUT of it before the new one is laid out: only queued, it stood in the page until the frame's
+## end and the new list was laid out under the old one's whole height, its rows bound for the wrong place, and the
+## page went blank (2026-12-03, a GBC game downloaded from RomM then auto-scraped).
+func _group_refresh_detail() -> void:
+	var browser := SystemGridBrowser.new()
+	add_child(browser)
+	_spawned.append(browser)
+	await get_tree().process_frame
+	browser.set_systems([{"systemid": "gbc", "name": "Game Boy Color"}])
+	var built: Array = []
+	browser.set_detail_populator(func(_sid: String, vbox: VBoxContainer) -> void:
+		var tall := Control.new()
+		tall.custom_minimum_size = Vector2(10, 4000)
+		vbox.add_child(tall)
+		built.append(tall))
+	browser.open_system("gbc")
+	await get_tree().process_frame
+	_eq(browser._detail_vbox.get_child_count(), 1, "refresh/an opened page holds its rows")
+	browser.refresh_detail()
+	_eq(browser._detail_vbox.get_child_count(), 1,
+		"refresh/a refreshed page holds only its new rows, the old ones already out of it")
+	_ok(browser._detail_vbox.get_child(0) == built[1], "refresh/and those are the rows the refresh built")
+	_ok((built[0] as Node).get_parent() == null, "refresh/the old rows left the page in the same call")
 
 
 ## The tiles the grid is currently showing.
@@ -1062,6 +1180,48 @@ func _group_typing_hidden() -> void:
 
 
 # ── grab/ — the menu is taken by a grip PRESSED on it, by an empty hand ──────
+
+## The left stick click: while a held device owns it (`disabled`: a TV remote's OK,
+## a pad's SELECT) it opens NO menu, not even the pointed object's. The object
+## branch used to run first, so a remote aimed at a set opened the set's menu on
+## every OK. Driven through a subclass recording what the click would open.
+func _group_stick_click() -> void:
+	var src := GDScript.new()
+	src.source_code = """extends "res://Scripts/UI/spawn_menu/spawn_menu_controller.gd"
+var host: Node3D = null
+var opened: Array = []
+func _get_pointed_options_host(_p) -> Node3D:
+	return host
+func _open_options_for(h: Node3D) -> void:
+	opened.append("options:" + str(h.name))
+func _toggle_menu() -> void:
+	opened.append("menu")
+func _hide_menu() -> void:
+	pass
+func _note_menu_verb_used() -> void:
+	pass
+"""
+	_ok(src.reload() == OK, "stickclick/the recording controller compiles")
+	var menu := Node3D.new()
+	menu.set_script(src)
+	var tv := Node3D.new()
+	tv.name = &"TV"
+	menu.set("host", tv)
+	menu.call("_on_controller_button", "primary_click")
+	_eq(menu.get("opened"), ["options:TV"], "stickclick/free hand: the click opens the pointed object's menu")
+	menu.set("host", null)
+	menu.call("_on_controller_button", "primary_click")
+	_eq(menu.get("opened"), ["options:TV", "menu"], "stickclick/pointing at nothing: the spawn menu")
+	menu.set("opened", [])
+	menu.set("disabled", true)
+	menu.set("host", tv)
+	menu.call("_on_controller_button", "primary_click")
+	menu.set("host", null)
+	menu.call("_on_controller_button", "primary_click")
+	_eq(menu.get("opened"), [], "stickclick/held device owns the click: no object menu, no spawn menu")
+	tv.free()
+	menu.free()
+
 
 ## A hand carrying a console with its grip held grabbed the menu as soon as its
 ## ray crossed it, and dragged the menu off with the console (2026-11-29): the
@@ -1638,6 +1798,153 @@ func _group_hold() -> void:
 	press_text.call("Blue")
 	press_text.call("+  SPAWN")
 	_eq(sent["options"], {"shell_preset": "blue"}, "hold/a palette swatch after mixing drops the mix")
+
+	# The card's look: shells are squares of their plastic that name themselves on
+	# the heading, bodies are chips, and the mixer is there only for Custom.
+	view._show_cart_spawn_options("n64", "Selftest", spawn)
+	var find_text := func(text: String) -> Button:
+		for b: Node in view._spawn_options_panel.find_children("*", "Button", true, false):
+			if (b as Button).text.strip_edges() == text:
+				return b as Button
+		return null
+	var readout := panel_part.call("ShellName") as Label
+	var mixer := panel_part.call("ShellMixer") as Control
+	var blue := find_text.call("Blue") as ShellSwatch
+	var two_tone := find_text.call("Gold front, silver back") as ShellSwatch
+	_ok(blue != null and blue.custom_minimum_size == Vector2(ShellSwatch.SIDE, ShellSwatch.SIDE)
+		and blue.get_parent() is HFlowContainer, "hold/a shell is a square swatch in a row that wraps")
+	_ok(two_tone != null and two_tone.back.a > 0.0 and not two_tone.back.is_equal_approx(two_tone.color)
+		and blue.back.a == 0.0, "hold/a two-tone shell's swatch is its two halves, a plain one's is one")
+	_ok(readout != null and readout.text == SpawnMenuSpawnView.AUTO_SHELL_NAME,
+		"hold/the Shell heading reads Auto while nothing else is chosen")
+	two_tone.mouse_entered.emit()
+	_eq(readout.text, "Gold front, silver back", "hold/a swatch pointed at reads its name out")
+	two_tone.mouse_exited.emit()
+	_eq(readout.text, SpawnMenuSpawnView.AUTO_SHELL_NAME, "hold/and the chosen one's again once the pointer leaves")
+	blue.button_pressed = true
+	two_tone.mouse_entered.emit()
+	two_tone.mouse_exited.emit()
+	_eq(readout.text, "Blue", "hold/a chosen swatch is the name the heading goes back to")
+	_ok(mixer != null and not mixer.visible, "hold/the color mixer is put away while a palette shell is chosen")
+	custom = panel_part.call("ShellCustom") as Button
+	custom.button_pressed = true
+	custom.pressed.emit()
+	_ok(mixer.visible and readout.text == custom.text and custom.text.begins_with("Custom"),
+		"hold/choosing Custom opens the mixer and the heading reads the mix", readout.text)
+	(panel_part.call("ShellHue") as HSlider).value = 300.0
+	_eq(readout.text, custom.text, "hold/and follows the color as it is mixed")
+	blue.button_pressed = true
+	_ok(not mixer.visible, "hold/a palette shell after it puts the mixer away again")
+	var bodies_row := panel_part.call("Bodies") as Control
+	var usa := find_text.call("USA / PAL") as Button
+	_ok(bodies_row is HFlowContainer and usa != null and usa.get_parent() == bodies_row
+		and usa.theme_type_variation == &"Chip" and not (usa is ShellSwatch),
+		"hold/the bodies are chips in a row that wraps, however many there are")
+	view._close_spawn_options_panel()
+
+	# The colors go with the body: asked the way the cartridge decides what it paints.
+	for takes: String in ["n64", "snes", "gb", "gbc", "gba", "nes"]:
+		_ok(SpawnMenuSpawnView._body_takes_color(takes, "", ""), "hold/a %s cartridge's body takes a shell color" % takes)
+	var untinted := {"bodies": [{"id": "t.notint:plain", "label": "Plain", "size": Vector3(0.116, 0.075, 0.018),
+		"model": "res://imported-assets/carts/nintendo_64/n64_cartridge_usa.glb"}]}
+	_eq(ModCartShells.register("n64", untinted, "t.notint"), "", "hold/(a mod's N64 body with no tint registers)")
+	_ok(not SpawnMenuSpawnView._body_takes_color("n64", "", "t.notint:plain"),
+		"hold/a mod's body that named no shell plastic takes none")
+	ModCartShells.drop_mod("t.notint")
+	# A body that takes none is offered none: the section goes, and a color picked before it with it.
+	view._show_cart_spawn_options("n64", "Selftest", spawn)
+	var section := panel_part.call(String(SpawnMenuSpawnView.SHELL_SECTION)) as Control
+	var swatch_box := panel_part.call("ShellSwatches") as VBoxContainer
+	var auto_swatch := panel_part.call("ShellAuto") as Button
+	var picked := {"shell_preset": "blue", "shell_color": "", "shell_flake": false, "body_region": ""}
+	_ok(section != null and section.visible and swatch_box.get_parent() == section,
+		"hold/the shell's heading, swatches and mixer are one section, shown for a body that takes a color")
+	ModCartShells.register("n64", untinted, "t.notint")
+	SpawnMenuSpawnView._fill_shell_swatches(swatch_box, "n64", "", picked, auto_swatch)
+	_ok(not section.visible and str(picked["shell_preset"]).is_empty() and auto_swatch.button_pressed,
+		"hold/a body that takes no color puts the section away and drops the color picked", str(picked))
+	ModCartShells.drop_mod("t.notint")
+	SpawnMenuSpawnView._fill_shell_swatches(swatch_box, "n64", "", picked, auto_swatch)
+	_ok(section.visible, "hold/and a body that takes one brings it back")
+	view._close_spawn_options_panel()
+
+	# Pictures of the bodies: each tile is the cartridge SPAWN would give, repainted as the shell is picked.
+	view._thumbs = MenuThumbBaker.new()
+	view.add_child(view._thumbs)
+	CartBodyPictures.forced = 1
+	view._show_cart_spawn_options("n64", "Selftest", spawn)
+	var keeper := view.find_child("BodyPictures", false, false) as CartBodyPictures
+	var japan_tile := find_text.call("Japan") as CartBodyTile
+	_ok(keeper != null and japan_tile != null and japan_tile.get_parent() is HFlowContainer,
+		"hold/with pictures on, a body is a tile in the wrapping row and still found by its name")
+	for i in 240:
+		await get_tree().process_frame
+		if keeper.settled() and keeper.cartridge_of(N64CartShell.REGION_JPN) != null:
+			break
+	var jp := keeper.cartridge_of(N64CartShell.REGION_JPN)
+	var us := keeper.cartridge_of(N64CartShell.REGION_USA)
+	_ok(jp != null and us != null and keeper.cartridge_of("") != null, "hold/every body's cartridge is built for its tile")
+	_ok(jp != null and us != null and jp._body_model() != us._body_model() and jp._body_model().contains("jpn"),
+		"hold/each tile's cartridge is in its own body", "%s / %s" % [jp._body_model() if jp != null else "", us._body_model() if us != null else ""])
+	_ok(jp != null and jp.get_parent() == japan_tile.stage() and not jp.is_in_group("spawned") and jp.freeze,
+		"hold/it stands on the tile's own stage, frozen and out of the room's groups")
+	var shell_of := func(cart: RetroCartridge) -> String:
+		var said := PackedStringArray()
+		for surface: Dictionary in CartridgeColor.shell_surfaces(cart.get_node("CartModel")):
+			var mat := (surface["mesh"] as MeshInstance3D).get_surface_override_material(int(surface["surface"]))
+			var std := mat as BaseMaterial3D
+			said.append(str(std.albedo_color) if std != null else (str(mat.get_class()) if mat != null else "own"))
+		return ",".join(said)
+	var grey: String = shell_of.call(jp)
+	(find_text.call("Red") as Button).button_pressed = true
+	(find_text.call("Red") as Button).pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(keeper.cartridge_of(N64CartShell.REGION_JPN) == jp and jp.shell_preset == &"red" and shell_of.call(jp) != grey,
+		"hold/a swatch repaints the cartridge already on the tile", "%s -> %s" % [grey, shell_of.call(jp)])
+	var fresh := await view._thumbs.build_medium("n64", "", "Selftest", {"body_region": N64CartShell.REGION_JPN, "shell_preset": "red"})
+	add_child(fresh)
+	_eq(shell_of.call(jp), shell_of.call(fresh), "hold/and it is painted as one spawned in that shell is")
+	(panel_part.call("ShellHue") as HSlider).value = 120.0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(jp.shell_color.begins_with("#") and jp.shell_preset == &"" and shell_of.call(jp) != shell_of.call(fresh),
+		"hold/a color being mixed is painted on it too", jp.shell_color)
+	fresh.queue_free()
+	view._close_spawn_options_panel()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ok(not is_instance_valid(keeper) and not is_instance_valid(jp), "hold/closing the card frees its pictures and their cartridges")
+	CartBodyPictures.forced = 0
+	view._show_cart_spawn_options("n64", "Selftest", spawn)
+	_ok(not ((find_text.call("Japan") as Button) is CartBodyTile) and view.find_child("BodyPictures", false, false) == null,
+		"hold/with pictures off the bodies are chips and nothing is built")
+	view._close_spawn_options_panel()
+	CartBodyPictures.forced = -1
+
+	# The card's foot: SPAWN stands under the scroll, and the card is that much taller.
+	var card := (load("res://Scenes/UI/spawn_options_card.tscn") as PackedScene).instantiate() as SpawnOptionsCard
+	holder.add_child(card)
+	card.open("Selftest").add_child(MenuStyle.spacer(400))
+	var bare := card.wanted_px(100000.0).y
+	var foot_btn := Button.new()
+	foot_btn.custom_minimum_size = Vector2(0, 54)
+	card.foot().add_child(foot_btn)
+	var scroll_of := func(n: Node) -> ScrollContainer:
+		var at := n.get_parent()
+		while at != null and not (at is ScrollContainer):
+			at = at.get_parent()
+		return at as ScrollContainer
+	_ok(scroll_of.call(foot_btn) == null and scroll_of.call(card.content()) != null,
+		"hold/the card's foot is outside the scroll its rows are in")
+	_ok(card.wanted_px(100000.0).y >= bare + 54.0 * SpawnOptionsCard.UI_SCALE,
+		"hold/and the card grows by what stands there", "%s then %s" % [bare, card.wanted_px(100000.0).y])
+	card.clear()
+	await get_tree().process_frame
+	_ok(is_equal_approx(card.wanted_px(100000.0).y, SpawnOptionsCard.MIN_HEIGHT * SpawnOptionsCard.UI_SCALE)
+		and not is_instance_valid(foot_btn),
+		"hold/emptied, the card's foot is emptied with it")
+	card.queue_free()
 
 	# The colour wheel beside the sliders: each follows the other.
 	view._show_cart_spawn_options("n64", "Selftest", spawn)
@@ -2810,6 +3117,295 @@ func _group_case_rows() -> void:
 	AppPrefs.cases_in_objects_changed.disconnect(ear)
 	AppPrefs.cases_in_objects_changed.disconnect(view._on_cases_in_objects_changed)
 	AppPrefs.set_cases_in_objects(was)
+
+
+# ── form/ — a tile shows what the press on it makes ───────────────────────────
+
+## The press and the tile's picture each decided what a game spawns as, and
+## parted: a CHD was a disc to the press and a board to the picture, and a tile
+## showed a case by whether the game had case art while the press gave one by
+## the games toolbar's button. SpawnForm is the one rule both ask.
+func _group_spawn_form() -> void:
+	if not _wanted("form/"):
+		return
+	_eq([SpawnForm.is_disc("psx", "/roms/psx/Game.chd"), SpawnForm.is_disc("snes", "/roms/snes/Game.sfc"),
+		SpawnForm.is_disc("arcade", "/roms/arcade/kinst/kinst.chd"), SpawnForm.is_disc("arcade", "/roms/arcade/kinst.zip")],
+		[true, false, true, false],
+		"form/a disc system's game and an arcade game's CHD are discs; a cartridge and a board are not")
+	_eq([SpawnForm.is_arcade_disc("arcade", "/roms/arcade/kinst/kinst.chd"), SpawnForm.is_arcade_disc("psx", "/roms/psx/Game.chd")],
+		[true, false], "form/and only the arcade's CHD is an ARCADE disc, the kind with no cartridge body")
+	# A game's medium by its file (MediaForm), for a system whose games came on
+	# several: the C64's. Every other system keeps its one medium.
+	var c64_kinds := {}
+	for ext: String in ["crt", "tap", "t64", "d64", "d71", "d80", "d81", "d82", "g64", "g41", "x64",
+			"nib", "nbz", "prg", "p00", "zip", "TAP"]:
+		c64_kinds[ext] = MediaForm.kind_for("c64", "/roms/c64/Game." + ext)
+	_eq(c64_kinds, {"crt": "cart", "tap": "tape", "t64": "tape", "d64": "floppy525", "d71": "floppy525",
+			"d80": "floppy525", "d81": "floppy", "d82": "floppy525", "g64": "floppy525", "g41": "floppy525",
+			"x64": "floppy525", "nib": "floppy525", "nbz": "floppy525", "prg": "floppy525", "p00": "floppy525",
+			"zip": "floppy525", "TAP": "tape"},
+		"form/a C64 game is the medium its file is; anything else a 5.25 in disk")
+	_eq([MediaForm.kind_for("snes", "/roms/snes/Game.tap"), MediaForm.kind_for("psx", "/roms/psx/Game.crt"),
+			MediaForm.kind_for("amiga", "/roms/amiga/Game.d64"), MediaForm.kind_for("vic20", "/roms/vic20/Game.tap")],
+		["cart", "disc", "floppy", "floppy"], "form/other systems keep their one medium whatever the file")
+	_eq([SpawnForm.is_disc("c64", "/roms/c64/Game.d64"), SpawnForm.is_disc("c64", "/roms/c64/Game.tap")],
+		[false, false], "form/no C64 piece is a disc")
+	var m3u_dir := OS.get_user_data_dir().path_join("spawn_form_m3u")
+	DirAccess.make_dir_recursive_absolute(m3u_dir)
+	var m3u := m3u_dir.path_join("Game.m3u")
+	var f := FileAccess.open(m3u, FileAccess.WRITE)
+	f.store_string("# side list
+Game (Side A).tap
+Game (Side B).tap
+")
+	f.close()
+	_eq(MediaForm.kind_for("c64", m3u), "tape", "form/a playlist is its first entry's medium")
+	var was := AppPrefs.tile_spawns_disc
+	AppPrefs.tile_spawns_disc = false
+	_eq([SpawnForm.case_first(true), SpawnForm.case_first(false)], [true, false],
+		"form/by default a game with a case is given, and shown, in it; one with none is not")
+	AppPrefs.tile_spawns_disc = true
+	_eq(SpawnForm.case_first(true), false, "form/with discs chosen its tile is the disc")
+	AppPrefs.tile_spawns_disc = was
+	# A headset builds nothing in front of the player, unless the player asked
+	# for tiles to be built as they come on screen.
+	var rules_was := MenuThumbBaker.curtain_only
+	var now_was := AppPrefs.tiles_build_now
+	MenuThumbBaker.curtain_only = 1
+	AppPrefs.tiles_build_now = false
+	var held_back := MenuThumbBaker.headset_rules()
+	AppPrefs.tiles_build_now = true
+	_eq([held_back, MenuThumbBaker.headset_rules()], [true, false],
+		"form/a headset puts builds off to a loading screen, and builds them right away where the player asked")
+	# And then nothing is kept to build behind a loading screen: the list is
+	# cleared, in memory and on disk, and prebuild has nothing to hold one for.
+	var list_baker := MenuThumbBaker.new()
+	add_child(list_baker)
+	var wanted_file := ProjectSettings.globalize_path(MenuThumbBaker.WANTED_FILE)
+	var wanted_kept := FileAccess.get_file_as_bytes(wanted_file) if FileAccess.file_exists(wanted_file) else PackedByteArray()
+	var had_file := FileAccess.file_exists(wanted_file)
+	DirAccess.make_dir_recursive_absolute(wanted_file.get_base_dir())
+	var wf := FileAccess.open(wanted_file, FileAccess.WRITE)
+	wf.store_string(JSON.stringify({"k": {"key": "k", "rom_path": "token:tv", "token": "tv", "systemid": "", "label": "", "as_case": false}}))
+	wf.close()
+	list_baker._read_wanted()
+	var prebuilt: int = await list_baker.prebuild()
+	_eq([list_baker._wanted.size(), FileAccess.file_exists(wanted_file), prebuilt], [0, false, 0],
+		"form/with tiles built right away the list kept for a loading screen is cleared and nothing is prebuilt")
+	if had_file:
+		var back := FileAccess.open(wanted_file, FileAccess.WRITE)
+		back.store_buffer(wanted_kept)
+		back.close()
+	list_baker.free()
+	# How many 3D copies are kept is the player's (OPTIONS > Storage), in bounds.
+	var kept_was := AppPrefs.tile_copies_kept
+	AppPrefs.tile_copies_kept = 400
+	var asked_400 := MenuThumbBaker.twins_most()
+	AppPrefs.tile_copies_kept = 3
+	var asked_3 := MenuThumbBaker.twins_most()
+	AppPrefs.tile_copies_kept = kept_was
+	_eq([asked_400, asked_3, AppPrefs.TILE_COPIES_DEFAULT], [400, AppPrefs.TILE_COPIES_LEAST, 1500],
+		"form/the copies kept are as many as the player says, never fewer than a page needs")
+	_eq(SpawnMenuGraphicsView.saved_line({"copies": {"count": 3, "bytes": 2048}, "pictures": {"count": 10, "bytes": 1048576}}),
+		"Saved on this device: 3 3D tiles (2 KB) and 10 2D pictures (1 MB).",
+		"form/Graphics says how much the tiles have saved, 3D and 2D")
+	AppPrefs.tiles_build_now = now_was
+	MenuThumbBaker.curtain_only = rules_was
+	# The tile and the picture ask that rule and nothing of their own: whether
+	# the case has ART was the tile's private second opinion.
+	var tiles := FileAccess.get_file_as_string("res://Scripts/UI/spawn_menu/views/spawn_game_tiles.gd")
+	var baker := FileAccess.get_file_as_string("res://Scripts/UI/spawn_menu/menu_thumb_baker.gd")
+	var ctl := FileAccess.get_file_as_string("res://Scripts/UI/spawn_menu/spawn_menu_controller.gd")
+	_ok(tiles.count("SpawnForm.case_first(") == 3 and not tiles.contains("_has_case_art"),
+		"form/a tile's picture, its standing thing and its press all ask SpawnForm, and art is not asked",
+		"%d uses" % tiles.count("SpawnForm.case_first("))
+	_ok(baker.contains("SpawnForm.is_disc(systemid, rom_path)") and ctl.contains("SpawnForm.is_disc(systemid, rom_path)"),
+		"form/the picture and the press ask the same disc rule")
+
+
+# ── books_sides/ — the Books tab's two sides: the folder, and Kavita ──────────
+
+## With Kavita set up the Books tab has a row of two chips under the media's
+## own, and each side has the page to itself. Kavita was under every book of
+## the folder, a long scroll away.
+func _group_books_sides() -> void:
+	if not _wanted("books_sides/"):
+		return
+	var config_path := KavitaConfig.config_path()
+	var saved: Variant = _snapshot_file(config_path)
+	var was := AppPrefs.books_source
+	AppPrefs.books_source = AppPrefs.BOOKS_LOCAL
+	var scroll := ScrollContainer.new()
+	scroll.size = Vector2(800, 900)
+	add_child(scroll)
+	_spawned.append(scroll)
+	var view := SpawnMenuSpawnView.new()
+	_spawned.append(view)
+	view._books_vbox = VBoxContainer.new()
+	scroll.add_child(view._books_vbox)
+	# What the tab keeps above its scrolling list.
+	view._books_head = VBoxContainer.new()
+	add_child(view._books_head)
+	_spawned.append(view._books_head)
+
+	# Not set up: the tab is the folder's alone, as it was.
+	KavitaConfig.new().save_config()
+	view._populate_books_tab()
+	_ok(view._books_head.get_node_or_null("BookSources") == null and not view._kavita_browser.visible,
+		"books_sides/without Kavita set up there are no chips and no Kavita")
+
+	# Set up (a server nothing listens on): two chips, the folder's side on.
+	var cfg := KavitaConfig.new()
+	cfg.enabled = true
+	cfg.base_url = "http://127.0.0.1:9"
+	cfg.auth_key = "sides"
+	cfg.save_config()
+	view._populate_books_tab()
+	var chips := view._books_head.get_node_or_null("BookSources")
+	var local := chips.get_node_or_null(AppPrefs.BOOKS_LOCAL) as Button if chips != null else null
+	var kavita := chips.get_node_or_null(AppPrefs.BOOKS_KAVITA) as Button if chips != null else null
+	if local == null or kavita == null:
+		_ok(false, "books_sides/with Kavita set up the tab has a chip for each side")
+	else:
+		_ok(local.button_pressed and not kavita.button_pressed and local.theme_type_variation == &"Chip",
+			"books_sides/with Kavita set up the tab has two chips, the folder's on")
+		_ok(not view._kavita_browser.visible and view._kavita_browser._identity.is_empty(),
+			"books_sides/on the folder's side Kavita is hidden and its server is asked for nothing")
+		_ok(view._kavita_browser.get_parent() == view._books_vbox,
+			"books_sides/but its browser is still in the tree, for a download to carry on")
+		var browser := view._kavita_browser
+		kavita.pressed.emit()
+		for f in 3:
+			await get_tree().process_frame
+		chips = view._books_head.get_node_or_null("BookSources")
+		var folder_things := 0
+		for child: Node in view._books_vbox.get_children():
+			# The folder's side is its tiles, its rows, or the line saying it is empty.
+			if child != chips and child != view._kavita_browser and not child.is_queued_for_deletion() 					and (child is VirtualRowList or child is Label or child is Button):
+				folder_things += 1
+		_ok(AppPrefs.books_source == AppPrefs.BOOKS_KAVITA and view._kavita_browser == browser and browser.visible
+			and folder_things == 0, "books_sides/the Kavita chip shows Kavita alone, in the same browser",
+			"%d thing(s) of the folder left" % folder_things)
+		_ok(chips != null and chips.get_parent() == view._books_head and browser._head.get_parent() == view._books_head
+			and chips.get_index() < browser._head.get_index(),
+			"books_sides/the chips and Kavita's header are above the list, not scrolled with it")
+		_ok(chips != null and (chips.get_node(AppPrefs.BOOKS_KAVITA) as Button).button_pressed
+			and not (chips.get_node(AppPrefs.BOOKS_LOCAL) as Button).button_pressed,
+			"books_sides/and its chip is the one that is on")
+		(chips.get_node(AppPrefs.BOOKS_LOCAL) as Button).pressed.emit()
+		for f in 3:
+			await get_tree().process_frame
+		_ok(AppPrefs.books_source == AppPrefs.BOOKS_LOCAL and not browser.visible,
+			"books_sides/the folder's chip puts Kavita away again")
+	if is_instance_valid(view._kavita_browser):
+		view._kavita_browser.queue_free()
+	AppPrefs.set_books_source(was)
+	AppPrefs.books_source = was
+	_restore_file(config_path, saved)
+
+
+# ── media_tiles/ — a medium is a tile, named by a token of its own ────────────
+
+## A book, a tape, a disc, a record and a poster had no spawn token: each was a
+## path on one of eight signals, so its row could be nothing but a line of
+## text. MediaTokens names one, and in a theme with tiles the lists are a pooled
+## grid of spawn tiles.
+func _group_media_tiles() -> void:
+	if not _wanted("media_tiles/"):
+		return
+	var windows_path := "C:/Users/someone/retroxr/music/An Album: Live"
+	var token := MediaTokens.make(MediaTokens.CD, windows_path)
+	_eq(MediaTokens.parse(token), [MediaTokens.CD, windows_path],
+		"media_tiles/a token reads back its kind and its path, colons and all")
+	_ok(MediaTokens.is_token(token) and not MediaTokens.is_token("model:nes:nes_001"),
+		"media_tiles/and is told from the catalog's tokens")
+	_eq([MediaTokens.parse("media:hologram:/x"), MediaTokens.parse("media:cd:"), MediaTokens.parse("media:cd")], [[], [], []],
+		"media_tiles/a kind nobody knows, or no path, is no medium")
+	_eq([MediaTokens.case_of(MediaTokens.CD), MediaTokens.case_of(MediaTokens.DVD), MediaTokens.case_of(MediaTokens.RECORD),
+		MediaTokens.bare_of(MediaTokens.CASE_DVD), MediaTokens.bare_of(MediaTokens.CD)],
+		[MediaTokens.CASE_CD, MediaTokens.CASE_DVD, "", MediaTokens.DVD, ""],
+		"media_tiles/a CD and a DVD have a case, and a case its disc; a record has none")
+	_eq(MediaTokens.label_of(token), "An Album: Live", "media_tiles/a tile is called what the file is")
+
+	# What a tile shows is what a press gives: the case by default, the bare
+	# disc when the games toolbar says discs. One rule for games and media.
+	var was := AppPrefs.tile_spawns_disc
+	AppPrefs.tile_spawns_disc = false
+	_eq([SpawnMenuSpawnView.media_tile_kind(MediaTokens.CD), SpawnMenuSpawnView.media_other_kind(MediaTokens.CD),
+		SpawnMenuSpawnView.media_tile_kind(MediaTokens.RECORD), SpawnMenuSpawnView.media_other_kind(MediaTokens.RECORD)],
+		[MediaTokens.CASE_CD, MediaTokens.CD, MediaTokens.RECORD, ""],
+		"media_tiles/by default a CD's tile is its case and its corner the bare disc; a record is just a record")
+	AppPrefs.tile_spawns_disc = true
+	_eq([SpawnMenuSpawnView.media_tile_kind(MediaTokens.DVD), SpawnMenuSpawnView.media_other_kind(MediaTokens.DVD)],
+		[MediaTokens.DVD, MediaTokens.CASE_DVD], "media_tiles/with discs chosen it is the other way about")
+	AppPrefs.tile_spawns_disc = was
+
+	# The grid is pooled, as the rows were: 5000 tapes are a few dozen tiles.
+	var scroll := ScrollContainer.new()
+	scroll.size = Vector2(800, 900)
+	add_child(scroll)
+	_spawned.append(scroll)
+	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(vbox)
+	var view := SpawnMenuSpawnView.new()
+	_spawned.append(view)
+	view._thumbs = MenuThumbBaker.new()
+	var items: Array = []
+	for i in 5000:
+		items.append({"path": "/videos/clip_%04d.mp4" % i, "label": "clip_%04d" % i})
+	view._add_media_tiles(vbox, items, MediaTokens.VIDEO, "/videos")
+	for f in 4:
+		await get_tree().process_frame
+	var list := vbox.get_child(vbox.get_child_count() - 1) as VirtualRowList
+	var built := list.get_child_count() if list != null else -1
+	_ok(list != null and list.get_row_count() == 5000 and list.columns >= 3 and built > 0 and built < 80,
+		"media_tiles/5000 tapes are one grid, several to a row, and only the tiles on screen are built",
+		"%d controls, %d columns" % [built, list.columns if list != null else -1])
+	var first: Button = null
+	for c: Node in (list.get_children() if list != null else []):
+		if c is Button and str(c.get_meta(&"path", "")) == "/videos/clip_0000.mp4":
+			first = c
+	if first == null:
+		_ok(false, "media_tiles/the first tape has a tile")
+		view._thumbs.free()
+		return
+	_eq([str(first.get_meta(SpawnMenuSpawnView.META_SPAWN_TOKEN, "")), (first.get_node("TileName") as Label).text],
+		[MediaTokens.make(MediaTokens.VIDEO, "/videos/clip_0000.mp4"), "clip_0000"],
+		"media_tiles/a tile stands for its tape's token and wears its name")
+	_ok(first.get_node_or_null("Delete") != null and first.get_node_or_null("Other") == null,
+		"media_tiles/a tape's tile has its delete and no other form")
+	var asked: Array = []
+	view.spawn_requested.connect(func(t: String) -> void: asked.append(t))
+	first.pressed.emit()
+	_eq(asked, [MediaTokens.make(MediaTokens.VIDEO, "/videos/clip_0000.mp4")], "media_tiles/pressed, it asks for its token")
+	# Bound to another file, the same tile stands for that one.
+	view._bind_media_tile(first, {"path": "/videos/other.mp4", "label": "other"}, MediaTokens.VIDEO)
+	asked.clear()
+	first.pressed.emit()
+	_eq([asked, (first.get_node("TileName") as Label).text], [[MediaTokens.make(MediaTokens.VIDEO, "/videos/other.mp4")], "other"],
+		"media_tiles/and bound to another file it is that file's")
+	# A CD's tile has the other form in its corner.
+	var cd_box := VBoxContainer.new()
+	cd_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(cd_box)
+	AppPrefs.tile_spawns_disc = false
+	view._add_media_tiles(cd_box, [{"path": "/music/Album", "label": "Album"}], MediaTokens.CD, "/music")
+	for f in 4:
+		await get_tree().process_frame
+	var cd_list := cd_box.get_child(cd_box.get_child_count() - 1) as VirtualRowList
+	var cd_tile: Button = null
+	for c: Node in cd_list.get_children():
+		if c is Button and str(c.get_meta(&"path", "")) == "/music/Album":
+			cd_tile = c
+	asked.clear()
+	if cd_tile != null:
+		cd_tile.pressed.emit()
+		(cd_tile.get_node("Other") as Button).pressed.emit()
+	_eq(asked, [MediaTokens.make(MediaTokens.CASE_CD, "/music/Album"), MediaTokens.make(MediaTokens.CD, "/music/Album")],
+		"media_tiles/a CD's tile gives it in its case, and its corner the bare disc")
+	AppPrefs.tile_spawns_disc = was
+	view._thumbs.free()
 
 
 # ── media_list/ — a library tab costs the rows on screen, not the files ───────

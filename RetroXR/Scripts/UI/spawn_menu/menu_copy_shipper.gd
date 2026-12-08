@@ -18,10 +18,24 @@ extends RefCounted
 const PARTS := "res://Textures/menu_copies/parts"
 
 ## Where the parts go (a suite gives a scratch folder).
-var parts := PARTS
+var parts := PARTS:
+	set(value):
+		# Another owner's folder (a bake of several mods' things in one process): what was
+		# swapped for the last owner's parts is looked at again for this one.
+		if value != parts:
+			_done.clear()
+		parts = value
 ## Folders of parts already shipped (the game's, for a mod's bake): a part found
 ## there by its name, which is its content, is referred to and not written again.
 var known_parts := PackedStringArray()
+## A part file this small holds nothing: a resource with no data in it (the 362
+## bytes a texture was saved as before keep_compressed_buffer). It is not a
+## part, and is written again by whichever copy next draws with it.
+const EMPTY_PART_BYTES := 400
+## Write the parts a copy draws with and NOT the copy: for putting right parts
+## that were shipped empty without touching a copy or the manifest
+## (menu_look_probe --repair-parts).
+var repair_only := false
 ## Resource instance id -> the shipped resource standing for it.
 var _done: Dictionary = {}
 var wrote_parts := 0
@@ -33,6 +47,8 @@ func ship(copy: Node3D, file: String) -> Error:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(parts))
 	for node: Node in copy.find_children("*", "GeometryInstance3D", true, false):
 		_walk(node)
+	if repair_only:
+		return OK
 	var packed := PackedScene.new()
 	var err := packed.pack(copy)
 	if err != OK:
@@ -69,13 +85,45 @@ func _resource(res: Resource, prop: String) -> Resource:
 	return out
 
 
-static func _own_file(res: Resource) -> bool:
-	return not res.resource_path.is_empty() and not res.resource_path.contains("::")
+## Has it a file of its own, to be referred to where it is? Not a part this process wrote
+## beside ANOTHER owner: a mesh two mods' things share takes the path of the first part
+## written of it (take_over_path), and the second mod's copy would refer into the first
+## mod's pack, which need not be there with it. Such a one is written again, here.
+func _own_file(res: Resource) -> bool:
+	var path := res.resource_path
+	if path.is_empty() or path.contains("::"):
+		return false
+	if not path.contains("/menu_copies/parts/"):
+		return true
+	var dir := path.get_base_dir()
+	return dir == parts or known_parts.has(dir)
+
+
+## A texture part this process wrote beside another owner, brought here under the same name
+## (its name is its content): the file's bytes copied, never encoded a second time, or the
+## lossy picture read back would hash to another name than this owner's own run gives it.
+func _carried(tex: Texture2D) -> Texture2D:
+	var path := tex.resource_path
+	if path.contains("::") or not path.contains("/menu_copies/parts/") or not path.get_file().begins_with("t_"):
+		return null
+	var part := path.get_file()
+	var there := _shipped_part(part)
+	if there.is_empty():
+		there = parts.path_join(part)
+		var err := DirAccess.copy_absolute(ProjectSettings.globalize_path(path), ProjectSettings.globalize_path(there))
+		if err != OK:
+			push_warning("[MenuCopyShipper] could not bring %s to %s (%s)" % [path, there, error_string(err)])
+			return null
+		wrote_parts += 1
+	return load(there) as Texture2D
 
 
 func _texture(tex: Texture2D, normal: bool) -> Texture2D:
 	if _own_file(tex):
 		return tex
+	var carried := _carried(tex)
+	if carried != null:
+		return carried
 	var img := tex.get_image()
 	if img == null or img.is_empty():
 		return tex
@@ -91,9 +139,19 @@ func _texture(tex: Texture2D, normal: bool) -> Texture2D:
 	if not there.is_empty():
 		return load(there)
 	var path := parts.path_join(part)
+	# Putting right what was shipped empty writes nothing new: a part no copy
+	# refers to yet (a model changed since) is the full ship step's to write.
+	if repair_only and not FileAccess.file_exists(path):
+		return tex
 	if not img.has_mipmaps():
 		img.generate_mipmaps(normal)
 	var pct := PortableCompressedTexture2D.new()
+	# Or it is saved EMPTY: outside the editor the class throws its compressed
+	# data away once the GPU has it, and ResourceSaver then writes a texture of
+	# no size (362 bytes). Every painted texture shipped that way drew as the
+	# missing-texture magenta: the decks' displays, the sets' screens, the
+	# placeholder consoles' labels (24 parts, 45 copies, found 2026-12-01).
+	pct.keep_compressed_buffer = true
 	pct.create_from_image(img, PortableCompressedTexture2D.COMPRESSION_MODE_LOSSLESS if normal
 		else PortableCompressedTexture2D.COMPRESSION_MODE_LOSSY, normal, 0.85)
 	if ResourceSaver.save(pct, path) != OK:
@@ -131,6 +189,8 @@ func _mesh(mesh: Mesh) -> Mesh:
 	if not there.is_empty():
 		return load(there)
 	var path := parts.path_join(part)
+	if repair_only and not FileAccess.file_exists(path):
+		return mesh
 	if ResourceSaver.save(mesh, path, ResourceSaver.FLAG_COMPRESS) != OK:
 		push_warning("[MenuCopyShipper] could not write %s" % path)
 		return mesh
@@ -141,9 +201,15 @@ func _mesh(mesh: Mesh) -> Mesh:
 
 func _shipped_part(part: String) -> String:
 	for dir: String in known_parts + PackedStringArray([parts]):
-		if FileAccess.file_exists(dir.path_join(part)):
-			return dir.path_join(part)
+		var path := dir.path_join(part)
+		if FileAccess.file_exists(path) and not is_empty_part(path):
+			return path
 	return ""
+
+
+static func is_empty_part(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	return file != null and file.get_length() <= EMPTY_PART_BYTES
 
 
 ## What a SHIPPED copy draws, as one short word: the same for two builds that draw

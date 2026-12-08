@@ -41,7 +41,8 @@ v310.9.16 DLLs below, each held to this machine's SHA-256. It is never what a re
 **Runtime DLLs are not in the repo.** The engine `LoadLibrary`s `sl.interposer.dll`
 from beside the executable; without it DLSS silently does not exist. Copy
 `bin/x64/*.dll` from the Streamline SDK release matching the headers' MINOR
-(`sl_version.h` 2.10.0 -> `NVIDIA-RTX/Streamline` release `v2.10.3`, 213 MB zip)
+(`sl_version.h` 2.14.16 -> `NVIDIA-RTX/Streamline` release `v2.14.16`, 276 MB zip; 2.10.0 -> `v2.10.3`
+before 2026-12-04)
 into `bin/`. Streamline verifies NVIDIA's signature on each and logs it.
 
 **The DLSS model DLLs are NVIDIA's own SDK's, newer than Streamline's** (2026-11-12): `nvngx_dlss.dll`,
@@ -52,6 +53,17 @@ generation, second-gen Ray Reconstruction), from `github.com/NVIDIA/DLSS` tag `v
 plugins over the air (2.14.16 here, `C:/ProgramData/NVIDIA/NGX/models/sl_*`). Which DLL is really in use is read
 off the running engine's modules (the child `godot.windows.editor.x86_64.exe`, not the console wrapper), never the
 log: Streamline does not log the `nvngx` it opens. RetroXR sets no DLSS preset (Streamline's default).
+
+**Streamline 2.14.16 (2026-12-04, engine `3f044bbf65` on `nvidia-pt-dlss-retroxr-4.8`).** The headers are
+the release's stock `include/` with the one edit the 2.10 copy carried: the `[[deprecated]]` on the
+`PFun_slSetTag` alias in `sl_core_api.h` stays commented out. Every DLSS / DLSS-D preset kept its value,
+so the engine compiles unchanged (its Super Resolution presets count up from F, which 2.14 calls
+deprecated; RetroXR sets none). The 2.14.16 SDK bundles the SAME DLSS models, 310.9.16, byte for byte,
+so the overlay above is now a no-op. Checked on the RTX 5070 with a throwaway project: plugins load and
+verify, DLSS and Ray Reconstruction report available, frames render in `SCALING_3D_MODE_DLSS`. The same
+run with the 2.10.3 DLLs beside the exe came out identical: the runtime takes either header version, and
+the driver's own over-the-air plugins are loaded either way, so only the modules list says which ran.
+DLSS 5 ("3D-guided neural rendering") is in no public Streamline release yet.
 
 ## Our fix on top: `4bdd1f149b`
 
@@ -73,13 +85,14 @@ editor converts project files. Test from a copy:
   master`). Its only local edits are test scaffolding, visible in `git diff`:
   `project.godot` gets `config/use_custom_user_dir=true` +
   `custom_user_dir_name="RetroXR-rtx"` (so `user://` is `%APPDATA%/RetroXR-rtx`,
-  seeded from the real one minus caches), the `RtxShot` autoload and
-  `pathtracing/max_transparency_layers=0`; `rtx/` is untracked. Never carry those,
+  seeded from the real one minus caches), the `RtxShot` autoload
+  (`RtxShot="*res://DevTools/perf/rtx_shot.gd"`) and `pathtracing/max_transparency_layers=0`. Never carry those,
   or the `.import` files the 4.8 editor rewrites, to master. GDExtension binaries,
   `.godot/` and mod packs are gitignored: copy them in. A plain copy (the first
   attempt) drifted, and runs before the user dir was set read AND wrote the
   player's real saves and prefs.
-- `rtx/rtx_shot.gd` (an autoload in the copy only): `RTX_SHOT=secs,...` saves
+- `DevTools/perf/rtx_shot.gd` (in the repo since 2026-12-04, an autoload in the copy only; it lived
+  untracked in `~/RetroXR-rtx/RetroXR/rtx/` until then): `RTX_SHOT=secs,...` saves
   the root viewport and logs luma, fps and the environment; `RTX_ENV=k=v,...`
   changes the environment at 30 s (`tonemap exposure ambient glow debug`);
   `RTX_ROOM=<id>` changes room at 12 s; `RTX_DUMP=1` lists the room shell's meshes;
@@ -178,6 +191,58 @@ editor converts project files. Test from a copy:
    smear; the general fix is the engine's transparent pass writing the RR guides.
 5. Godot 4.8-dev logs ~11k "causing RenderingServer synchronizations" warnings a
    run with RetroXR's separate render thread, raster or traced alike.
+9. **The 3D menu tiles crashed the engine -- FIXED** (engine `74f4cceafe`, 2026-12-02, upstream's
+   `1b414da560` cherry-picked). NVIDIA's branch was cut from 4.8-dev master before upstream fixed a
+   use-after-return: `instance_geometry_get_shader_parameter_list` and
+   `canvas_item_get_instance_shader_parameter_list` take an OUT pointer (`List<PropertyInfo> *`) but were
+   `FUNC2C`, which off the render thread only PUSHES the call and returns. The caller's stack `List` is gone
+   when the render thread runs `InstanceUniforms::get_property_list` and pushes into it: an access violation
+   at `instance_uniforms.cpp:147` from `CommandQueueMT::_flush`. RetroXR reaches it through the 3D menu tile
+   copies, which walk a copy's properties (a `GeometryInstance3D` lists its instance shader parameters)
+   off the main thread (`MenuThumbBaker._save_twin`, "copied PowerCord: 4 parts"). Stock 4.7.2 has the fix
+   (`c1bef1e2c4`, `FUNC2SC`: push and wait), which is why only the RTX build died. The release template
+   died with nothing logged 20-30 s after launch, 3 runs of 3, right after a
+   `Dumped failed shader … closest_hit.glsl` (problem 4, unrelated and not fatal); the safe thread model did
+   not help, because a WORKER thread still pushes. With `74f4cceafe` the same v0.16.0 export, live 3D on,
+   ran 180 s with the copy made. No other `FUNC?C` in `servers/` takes a pointer.
+
+## Making a release build (2026-12-02; v0.16.0's was held for problem 9, fixed since)
+
+What the v0.16.0 attempt did, so the next one starts here:
+
+- `scons platform=windows target=template_release -j18` in `~/godot-rtx` (~25 min cold) gives
+  `bin/godot.windows.template_release.x86_64.exe`; the engine-rtx workflow's `targets: template_release`
+  does the same in CI.
+- Export from a FRESH detached worktree of the release tag (`git worktree add --detach
+  ~/RetroXR-rtx-release v0.16.0`, then `git submodule update --init --recursive`), never the main checkout
+  or `~/RetroXR-rtx`. `Tools/build.py windows --target both` there. Edits, committed on the detached HEAD
+  and tagged `v0.16.0-rtx` locally (never pushed: a `v*` tag runs release.yml), so the build stamp says
+  `v0.16.0-rtx` and not `-dirty`: `config/use_custom_user_dir=true` +
+  `custom_user_dir_name="RetroXR-RTX"` (4.8 writes user:// resources, menu tile copies among them, that
+  4.7 need not read back; the data root is shared, a relocated one is not followed), and the
+  "Windows Desktop" preset's `custom_template/release` pointing at the RTX template. Import with the RTX
+  editor (`--import`, then `--editor --quit` twice: 0 errors), export, and check the exe names the
+  template's commit. The export log's parse errors are DevTools probes and one test suite
+  (`archive_safety_tests`: 4.8 rejects `char(0)`), none in the game.
+- Beside the exe: every DLL in `~/godot-rtx/bin` (Streamline `bin/x64`, the three `nvngx_dlss*` held to
+  engine-rtx.yml's SHA-256s, Godot's D3D12 DLLs), NVIDIA's two licence texts (DLSS/RTX SDKs from
+  `NVIDIA/DLSS` at the DLSS tag, Streamline's `license.txt` at its tag) and a readme.
+- **The DLSS licence (NVIDIA RTX SDKs License 7.1) wants attribution**: DLSS and the NVIDIA marks on the
+  splash, the About box and the credits; naming NVIDIA as supplier on a website needs NVIDIA's written
+  approval (7.1 a). The About tab's NVIDIA section (`SpawnMenuAboutView.NVIDIA_SECTION`, shown only when
+  the engine has the `Streamline` singleton, `welcome_tests`) is the About/credits part; the splash logo
+  is not done.
+- **The RTX build's boot splash is its own** (RTX worktree only, never master): the headset mark in the
+  bottom-right corner, `Tools/art/gen_corner_splash.py --root <rtx checkout>` writing
+  `Textures/boot_splash_rtx.png`, and in that checkout's `project.godot`
+  `boot_splash/image.windows="res://Textures/boot_splash_rtx.png"` + `boot_splash/stretch_mode.windows=1`
+  (Keep; the 16:9 canvas matches the 1280 x 720 the window opens at). Godot's splash has no position,
+  so the corner is in the picture. Check it with `ProjectSettings.get_setting_with_override()`: plain
+  `get_setting()` ignores feature overrides and reads the base image (that misled the first check).
+- Asset name must NOT start `RetroXR-win-` (`UpdatePlan.pick_asset` takes the first such zip, so the
+  updater could install the RTX build over the regular one): `RetroXR-RTX-windows-x86_64-<ver>-experimental.zip`.
+- The desktop is often LOCKED for a background session: a screen grab is all black. Save the root
+  viewport from inside the game instead.
 
 Headset: impossible (no stereo). A shipped build would need the fork on 4.7.2 or
 RetroXR on 4.8, and the Streamline DLLs (NVIDIA's licence) in the Windows package.

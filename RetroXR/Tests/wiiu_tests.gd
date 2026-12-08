@@ -4,7 +4,7 @@
 ##     "$godot" --headless --path RetroXR res://Tests/wiiu_tests.tscn
 ##     "$godot" --headless --path RetroXR res://Tests/wiiu_tests.tscn -- --only=pairing
 ##
-## Groups: model views pairing ids touch axes cradle
+## Groups: model views pairing ids touch axes cradle stylus trash
 extends "res://Tests/test_suite.gd"
 
 const SYSTEM_SCENE := preload("res://Scenes/Objects/system.tscn")
@@ -60,6 +60,12 @@ func _ready() -> void:
 		_test_an_empty_wii_u_boots_its_menu()
 	if _wants("migrate"):
 		_test_the_wii_u_moves_to_parallel_gx2()
+	if _wants("usb"):
+		await _test_the_pro_controller_takes_a_mini_b_lead()
+	if _wants("stylus"):
+		await _test_the_gamepad_stylus_comes_out()
+	if _wants("trash"):
+		await _test_a_binned_wii_u_lets_go_of_its_pads()
 
 	for n in _spawned:
 		if is_instance_valid(n):
@@ -548,3 +554,131 @@ func _test_the_wii_u_moves_to_parallel_gx2() -> void:
 		and not FileAccess.file_exists(save.path_join("parallel_gx2/Cemu/mlc01/x.dat"))
 		and str(both).contains("both cores"), "migrate/two mlc01s are both left as they are, and said", str(both))
 	OS.move_to_trash(root)
+
+
+# ── usb/ ─────────────────────────────────────────────────────────────────────
+
+## The WUP-005 charges through a USB Mini-B socket on its top edge, beside SYNC
+## (2026-11-29: it had none, so the Mini-B lead had nowhere to go). The lead's
+## Mini-B end seats in it, mouth out of the -Z face and key side up; its USB-A
+## end does not fit.
+func _test_the_pro_controller_takes_a_mini_b_lead() -> void:
+	var pro := await _pad(PRO_SCENE)
+	var port := pro.get_node_or_null("UsbPort") as XRToolsSnapZone
+	_ok(port != null, "usb/the Pro Controller has a USB socket")
+	if port == null:
+		return
+	_eq(Connectors.of(port), "usb_mini_b", "usb/it is a Mini-B one")
+	var out := pro.global_basis.inverse() * port.global_basis.z
+	_ok(out.dot(Vector3(0, 0, -1)) > 0.99, "usb/its mouth faces out of the top edge (-Z)", str(out))
+	var at := pro.to_local(port.global_position)
+	_ok(absf(at.z + 0.034) < 0.002, "usb/at the body's -Z face", str(at))
+	var lead := (load("res://Scenes/Objects/cables/usb_mini_b_cable.tscn") as PackedScene).instantiate() as Node3D
+	lead.position = pro.position + Vector3(0, 0.3, 0)
+	add_child(lead)
+	_spawned.append(lead)
+	await _wait(10)
+	var a := lead.get_node("PlugA0") as Node3D
+	var b := lead.get_node("PlugB0") as Node3D
+	_ok(not a.is_in_group(port.snap_require), "usb/the lead's USB-A end does not fit it")
+	_ok(b.is_in_group(port.snap_require), "usb/its Mini-B end does")
+	port.pick_up_object(b)
+	await _wait(6)
+	_ok(port.picked_up_object == b, "usb/the Mini-B plug seats")
+	var socket := port.find_child("UsbMiniBSocket", true, false) as Node3D
+	_ok(socket != null and b.global_basis.y.dot(socket.global_basis.y) > 0.99
+		and b.global_basis.z.dot(-socket.global_basis.z) > 0.99,
+		"usb/right way up and into it")
+	port.drop_object()
+	await _wait(2)
+
+
+# ── stylus/ ──────────────────────────────────────────────────────────────────
+
+## The GamePad's stylus, out of its silo in the top edge as the DS's is (Stylus): the stand-in's own,
+## and a dressed model's in its place (the xenu.wiiugamepad mod's scan carries Stylus and StylusBay).
+func _test_the_gamepad_stylus_comes_out() -> void:
+	var pad := await _pad(GAMEPAD_SCENE) as WiiUGamePad
+	await _wait(2)
+	var s := pad.stylus()
+	_ok(s != null, "stylus/ the stand-in GamePad's stylus is a pickable of its own")
+	if s == null:
+		return
+	var tip := pad.to_local(s.poke_tool_tip())
+	# In along +Z from the top edge (-Z): the tip is the end deep in the silo, not the head at the edge.
+	_ok(tip.z > 0.0 and absf(tip.x - WiiUGamePad.STYLUS_X) < 0.003,
+		"stylus/ its tip is the end that goes in first, at the silo's x", str(tip))
+	_ok(s.captive_well != null and pad.is_ancestor_of(s.captive_well),
+		"stylus/ it lies in a cradle on the GamePad")
+	# A hand takes it within the cradle's reach of the cradle's origin: that must be the head at the top
+	# edge, where it is reached for, not the stylus's middle inside the body (2 cm in, over the right stick).
+	var seat := pad.to_local(s.captive_well.global_position)
+	_ok(seat.z < -WiiUGamePad.BODY.z * 0.5 + 0.005, "stylus/ it is taken at its head, by the top edge", str(seat))
+	var baked := pad.get_node("Model/Stylus") as MeshInstance3D
+	_ok(not baked.visible, "stylus/ and the model's own mesh is hidden while it is out")
+
+	# A model dressed over the stand-in, with its own stylus (a long box along +Y here, as the scan's
+	# pulls out along its +Y, turned into the pad's frame by the shell's transform).
+	var model := pad.get_node("Model") as Node3D
+	var shell := Node3D.new()
+	shell.name = "ModShell"
+	var theirs := MeshInstance3D.new()
+	theirs.name = "Stylus"
+	var rod := BoxMesh.new()
+	rod.size = Vector3(0.004, 0.004, 0.09)
+	theirs.mesh = rod
+	theirs.position = Vector3(-0.05, 0.0, -0.02)
+	shell.add_child(theirs)
+	var their_bay := Node3D.new()
+	their_bay.name = "StylusBay"
+	their_bay.position = Vector3(-0.05, 0.0, -0.065)
+	shell.add_child(their_bay)
+	model.add_child(shell)
+	pad._dock_stylus()
+	var dressed := pad.stylus()
+	_ok(dressed != null and (dressed.get_node("Mesh") as MeshInstance3D).mesh == rod,
+		"stylus/ a dressed model's own stylus is the one taken out")
+	_ok(model.get_node_or_null("Stylus") == null and model.get_node_or_null("StylusBay") == null,
+		"stylus/ and the stand-in's stylus and silo go")
+	_ok(not is_instance_valid(s) or s.is_queued_for_deletion(), "stylus/ the stand-in's pickable with them")
+	if dressed != null:
+		var dtip := pad.to_local(dressed.poke_tool_tip())
+		_ok(dtip.z > -0.02, "stylus/ the dressed one's tip is its end away from its own silo mouth", str(dtip))
+
+	pad.get_parent().remove_child(pad)
+	_ok(pad.stylus() == null, "stylus/ out of the tree, the GamePad takes its stylus with it")
+	add_child(pad)
+	await _wait(2)
+	_ok(pad.stylus() != null, "stylus/ and back in, it is built again")
+
+
+# ── trash/ ───────────────────────────────────────────────────────────────────
+
+## A Wii U binned in the storage box with its GamePad and a Pro Controller paired: both let go of it as it
+## leaves. Neither sits in a socket, so before this nothing told them, and every frame each sent its input to
+## the console's Libretro node while Vanish freed it a piece at a time; a Quest release build crashed in
+## Libretro::SetJoypadState (2026-12-06). A debug build stops the call as a SCRIPT ERROR instead, which the
+## runner fails this suite on.
+func _test_a_binned_wii_u_lets_go_of_its_pads() -> void:
+	var sys := await _console()
+	var pad := await _pad(GAMEPAD_SCENE) as WiiUGamePad
+	var pro := await _pad(PRO_SCENE)
+	var link := sys.get_wii_link()
+	_eq([link.pair(pad), link.pair(pro)], [0, 1], "trash/ the GamePad and a Pro Controller pair")
+	_ok(pad.get("_connected_system") == sys, "trash/ the GamePad is bound to the console")
+	Trash.delete_with_dependents(sys)
+	# The shrink (0.3 s), then out of the tree: from that frame on the pads must be free of it, while it is
+	# still an object (once freed, a reference to it reads as null either way and proves nothing).
+	var until := Time.get_ticks_msec() + 3000
+	while is_instance_valid(sys) and sys.is_inside_tree() and Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+	_ok(is_instance_valid(sys) and pad.get("_connected_system") != sys and pro.get("_connected_system") != sys,
+		"trash/ as it leaves the tree, both pads let go of it, before its core is freed")
+	# Then the console freed over the following frames, the pads sending input every one.
+	while is_instance_valid(sys) and Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+	await _wait(10)
+	_ok(not is_instance_valid(sys), "trash/ the console is freed")
+	_ok(pad.get("_connected_system") == null and pro.get("_connected_system") == null,
+		"trash/ and both pads let go of it as it left (they sent their input to its freed core before)")
+	_ok(is_instance_valid(pad) and is_instance_valid(pro), "trash/ the wireless pads themselves stay in the room")

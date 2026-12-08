@@ -511,11 +511,27 @@ func get_core_state(core_name: String, remote_date: String) -> String:
 		return "BUSY"
 	if not manifest.is_downloaded(core_name):
 		return "Download"
-	# If we have a remote date and it differs from what we stored, offer UPDATE
+	# If we have a remote date and it differs from what we stored, offer UPDATE.
+	# A download with NO date stored is of an unknown release, so a known one is an
+	# update too: the BIOS / Extras row once queued its cores with no date, and the
+	# printer core sat a protocol behind the extension for weeks, never offered.
 	var stored_date := manifest.get_remote_date(core_name)
-	if remote_date != "" and stored_date != "" and remote_date != stored_date:
+	if remote_date != "" and remote_date != stored_date:
 		return "UPDATE"
 	return "Re-Download"
+
+
+## The newest release known of `core_name`: the last listing's, or this build's
+## own known tag before a listing has come in (CoreSources.version_of). "" when
+## neither names one.
+func latest_remote_date(core_name: String) -> String:
+	for entry: Dictionary in available_cores:
+		if str(entry.get("core_name", "")) == core_name:
+			var listed := str(entry.get("remote_date", ""))
+			if not listed.is_empty():
+				return listed
+			break
+	return CoreSources.version_of(core_name)
 
 
 # ---------------------------------------------------------------------------
@@ -530,12 +546,58 @@ func get_core_state(core_name: String, remote_date: String) -> String:
 func enqueue_core(core_name: String, remote_date: String, label: String = "") -> void:
 	if is_queued(core_name):
 		return
-	_queue.append({
+	# Every download records which release it was, or it can never be offered
+	# the next one (get_core_state): a caller that knows none gets the newest known.
+	if remote_date.is_empty():
+		remote_date = latest_remote_date(core_name)
+		print("[CoreDownloadManager] %s queued with no release named; recording %s"
+				% [core_name, remote_date if not remote_date.is_empty() else "(none known)"])
+	var job := {
 		"core_name": core_name,
 		"remote_date": remote_date,
 		"label": label if not label.is_empty() else core_name,
-	})
+	}
+	_asked[core_name] = job.duplicate()
+	_queue.append(job)
+	# Said only when it has to wait: one that starts at once says so itself.
+	if is_busy():
+		job_queued.emit(job_key(core_name), str(job["label"]))
 	_pump()
+
+
+## Asked for and waiting its turn behind the one under way.
+signal job_queued(key: String, label: String)
+
+## core name -> the job as it was asked for, so one that failed or was stopped
+## can be asked for again (retry) with nothing but its key.
+var _asked: Dictionary = {}
+
+
+## Ask again for a core download that failed or was stopped.
+func retry(key: String) -> bool:
+	var core_name := key.trim_prefix(JOB_PREFIX)
+	var asked: Dictionary = _asked.get(core_name, {})
+	if asked.is_empty() or is_queued(core_name):
+		print("[Cores] retry: %s %s" % [key, "is already queued" if is_queued(core_name) else "was never asked for here"])
+		return false
+	print("[Cores] retry: %s asked for again" % key)
+	enqueue_core(core_name, str(asked["remote_date"]), str(asked["label"]))
+	return true
+
+
+## Stop ONE download by key: the one under way, or one still waiting, which is
+## taken out of the queue. cancel_current stops whichever is running.
+func cancel(key: String) -> void:
+	var core_name := key.trim_prefix(JOB_PREFIX)
+	if _current == core_name:
+		cancel_current()
+		return
+	for i in _queue.size():
+		if str(_queue[i]["core_name"]) == core_name:
+			_queue.remove_at(i)
+			job_cancelled.emit(key)
+			return
+	print("[Cores] cancel: %s is neither running nor waiting" % key)
 
 
 func is_queued(core_name: String) -> bool:

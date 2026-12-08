@@ -104,6 +104,11 @@ adb shell monkey -p com.xenu.retroxr 1                           # GodotApp isn'
     → `{"saved":1}`; it replaces a `shell` file in place. Windows curl wants a relative
     or Windows path, not `/c/...`, and the PC's adb daemon can die mid-run and take the
     forward with it: re-check `adb forward --list` per file.
+    **`run-as com.xenu.retroxr` cannot reach `/sdcard`** (Permission denied on `cp`/`rm` under
+    `Android/data/com.xenu.retroxr/files/`, 2026-12-05), so it is no way to make a pushed file
+    the app's; it does read `files/` (`run-as ... cat files/logs/godot.log` is the game's log).
+    With the Web File Manager off, `adb push` over a pack still works (stop the app first, so a
+    mounted pack is not rewritten under it); the file is then `shell`'s until an upload replaces it.
   - **Under `roms/` the page also says what the LIBRARY will make of each entry**
     (`RomFolderNotes`, yellow, advice only): the system and the types it takes, a file
     of another type, a subfolder the scan never enters (`roms/gba/Golden Sun/`), a
@@ -248,7 +253,7 @@ draws its first frame, about 10-20 s on a debug build.
 
 ### "Stuck on the loading screen": which engine is it running?
 
-Read the banner first. `Godot Engine v4.7.2.stable.official…` is **stock** Godot, which
+Read the banner first. `Godot Engine v4.8.rc1.official…` (`v4.7.2.stable.official…` before 2026-12-04) is **stock** Godot, which
 deadlocks at boot on a Quest (engine-patches.md); ours prints `…custom_build…`, and boot
 now logs `[Boot] running STOCK Godot` as an error when it is not. The 2026-09-30 report
 was exactly this: a `place_engine.py --restore` used to tidy up after a probe build had
@@ -278,7 +283,10 @@ not a crash. Delete the lldb-server copy from the app dir afterwards.
 
 A Quest bug report (`adb bugreport`, or the headset's own, a zip) keeps native crashes in
 `FS/data/tombstones/tombstone_NN`: `Cmdline: com.xenu.retroxr`, the crashing thread, the
-signal, registers and a backtrace (no `logs:` section on Horizon OS). The engine frames have
+signal, registers and a backtrace (no `logs:` section on Horizon OS). **A release's engine
+symbols are a PRIVATE draft release, `symbols-v<ver>`** (release.yml, since 2026-12-02; never an asset
+of the public release, which v0.16.0 briefly had: its zip is kept off-repo by hand):
+`llvm-symbolizer --obj=libgodot_android.so 0x<pc> …` with the one in it. The engine frames have
 no names because the shipped library is stripped (`.dynsym` only), but it is built with
 plain `-s` and no LTO, so **relinking `~/godot/bin/obj` without `-s` gives the same code with
 symbols**: `scons -n verbose=yes platform=android arch=arm64 target=template_release

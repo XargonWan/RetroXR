@@ -13,12 +13,35 @@
 ## High Quality (ASTC 4x4 on a Quest) is chosen per texture and is not checked:
 ## tools.md says which textures want it and how that was measured.
 ##
+## Since 2026-12-04 most of them import with 4.8's STREAMED importer
+## (`streamed_texture_2d`, performance.md "Texture streaming"): it always
+## compresses for the GPU and always builds mipmaps, so it has neither option;
+## what still applies is the mobile file and the normal-map setting.
+##
+## The menu's shipped tile pictures (res://Textures/menu_thumbs, 412 of them,
+## 256 x 256 with transparency) are flat pictures, drawn at their own size: they
+## import VRAM Compressed WITHOUT mipmaps (a quarter of RGBA8; 2026-12-03 they
+## were Godot's default Lossless, 19 MB of the Quest's textures for 72 of them).
+## A new one arrives Lossless unless its .import is set, which `thumbs/` catches.
+##
+## The system icons (res://Textures/SystemIcons, 271 SVGs, 213-330 px, drawn
+## from 60 px list rows up to the compact tiles) import VRAM Compressed, High
+## Quality (BPTC on desktop, ASTC 4x4 on a Quest: DXT5 blotched their small
+## red details) WITH mipmaps, for the 60 px rows. They were Lossless without
+## mipmaps until 2026-12-04: ~61 MB loaded, ~20 MB now. `icons/` holds them.
+##
 ## Reads .import files only; no renderer, no device.
 ##
 ##   "$godot" --headless --path RetroXR res://Tests/texture_import_tests.tscn
 extends "res://Tests/test_suite.gd"
 
 const ROOT := "res://imported-assets"
+const THUMBS := "res://Textures/menu_thumbs"
+const ICONS := "res://Textures/SystemIcons"
+const STREAMED := "streamed_texture_2d"
+# Drawn by shaders that never read UV (the street projects its panoramas from VERTEX), so 4.8's
+# streaming gets no feedback for them and leaves them at their smallest mip: never streamed.
+const NEVER_STREAMED := ["res://imported-assets/bedroom/street/"]
 const RASTER := ["png", "jpg", "jpeg", "webp", "tga", "bmp"]
 ## "normal" as a word of the file name: _normal, Normal_, NormalGL. Not
 ## "trees_NormalTree_Bark", which is a tree's bark.
@@ -34,20 +57,30 @@ func _ready() -> void:
 	var no_mips: Array[String] = []
 	var no_mobile: Array[String] = []
 	var normals: Array[String] = []
+	var streamed := 0
+	var wrongly_streamed: Array[String] = []
 	var normal_name := RegEx.create_from_string(NORMAL_NAME)
 	for path: String in imports:
 		var cfg := ConfigFile.new()
-		if cfg.load(path) != OK or str(cfg.get_value("remap", "importer", "")) != "texture":
+		if cfg.load(path) != OK:
+			continue
+		var importer := str(cfg.get_value("remap", "importer", ""))
+		if importer != "texture" and importer != STREAMED:
 			continue
 		var src := path.trim_suffix(".import")
 		# An .import left behind by a deleted image imports nothing.
 		if not FileAccess.file_exists(src):
 			continue
 		textures += 1
-		if int(cfg.get_value("params", "compress/mode", 0)) != 2:
+		if importer == STREAMED:
+			streamed += 1
+			for dir: String in NEVER_STREAMED:
+				if src.begins_with(dir):
+					wrongly_streamed.append(src)
+		elif int(cfg.get_value("params", "compress/mode", 0)) != 2:
 			lossless.append(src)
 			continue
-		if not bool(cfg.get_value("params", "mipmaps/generate", false)):
+		elif not bool(cfg.get_value("params", "mipmaps/generate", false)):
 			no_mips.append(src)
 		if not (cfg.has_section_key("remap", "path.etc2") or cfg.has_section_key("remap", "path.astc")):
 			no_mobile.append(src)
@@ -57,12 +90,64 @@ func _ready() -> void:
 
 	# A walk that finds nothing passes every case below.
 	_ok(textures >= 100, "found the model textures (%d)" % textures)
+	# The streamed importer is what keeps a far object's textures small; a mass
+	# revert to the plain one would pass every case below.
+	_ok(streamed >= 790, "most of them stream (%d of %d)" % [streamed, textures])
+	_ok(wrongly_streamed.is_empty(), "nothing a UV-less shader draws streams (it stays blurry)", _list(wrongly_streamed))
 	_ok(lossless.is_empty(), "every model texture imports VRAM Compressed", _list(lossless))
 	_ok(no_mips.is_empty(), "...with mipmaps", _list(no_mips))
 	_ok(no_mobile.is_empty(), "...and an ETC2 or ASTC file for the Quest", _list(no_mobile))
 	_ok(normals.is_empty(), "every normal map imports as a normal map", _list(normals))
 
+	_thumbs()
+	_icons()
 	_finish()
+
+
+func _thumbs() -> void:
+	var imports: Array[String] = []
+	_walk(THUMBS, imports)
+	var found := 0
+	var lossless: Array[String] = []
+	var with_mips: Array[String] = []
+	for path: String in imports:
+		var cfg := ConfigFile.new()
+		if cfg.load(path) != OK or str(cfg.get_value("remap", "importer", "")) != "texture":
+			continue
+		if not FileAccess.file_exists(path.trim_suffix(".import")):
+			continue
+		found += 1
+		if int(cfg.get_value("params", "compress/mode", 0)) != 2:
+			lossless.append(path.trim_suffix(".import"))
+		elif bool(cfg.get_value("params", "mipmaps/generate", false)):
+			with_mips.append(path.trim_suffix(".import"))
+	_ok(found >= 100, "thumbs/ found the shipped tile pictures (%d)" % found)
+	_ok(lossless.is_empty(), "thumbs/ every shipped tile picture imports VRAM Compressed", _list(lossless))
+	_ok(with_mips.is_empty(), "thumbs/ ...and without mipmaps (drawn at its own size)", _list(with_mips))
+
+
+func _icons() -> void:
+	var imports: Array[String] = []
+	var dir := DirAccess.open(ICONS)
+	if dir:
+		for f: String in dir.get_files():
+			if f.ends_with(".svg.import"):
+				imports.append(ICONS.path_join(f))
+	var found := 0
+	var wrong: Array[String] = []
+	for path: String in imports:
+		var cfg := ConfigFile.new()
+		if cfg.load(path) != OK or str(cfg.get_value("remap", "importer", "")) != "texture":
+			continue
+		if not FileAccess.file_exists(path.trim_suffix(".import")):
+			continue
+		found += 1
+		if int(cfg.get_value("params", "compress/mode", 0)) != 2 \
+				or not bool(cfg.get_value("params", "compress/high_quality", false)) \
+				or not bool(cfg.get_value("params", "mipmaps/generate", false)):
+			wrong.append(path.trim_suffix(".import"))
+	_ok(found >= 200, "icons/ found the system icons (%d)" % found)
+	_ok(wrong.is_empty(), "icons/ every system icon imports VRAM Compressed, High Quality, with mipmaps", _list(wrong))
 
 
 func _walk(dir_path: String, out: Array[String]) -> void:

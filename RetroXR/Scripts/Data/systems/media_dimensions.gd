@@ -38,6 +38,8 @@ const CART_SIZES: Dictionary = {
 	# The cartridge model's shell (genesis_cart.glb, a caliper-measured US cart), so
 	# the per-axis fit is 1:1. The 32X's `connector` is derived from this height.
 	"genesis":       Vector3(0.108, 0.067, 0.017),
+	# A Storyware book closed (RetroXR-models sega/pico/cart): 182 wide, 225 to its tab, 14 thick.
+	"sega_pico":     Vector3(0.182, 0.225, 0.0143),
 	# A JAMMA arcade board (arcade_board.tscn, baked by DevTools/gen/gen_arcade_board.gd):
 	# a bare PCB, 200 mm across the comb edge, 300 mm to insert, 35 mm over its
 	# tallest part. Real boards were every size, so this is one that stands for
@@ -98,6 +100,9 @@ const CART_SIZES: Dictionary = {
 	# hand out a caddy ~40% too big. Note the PSP appears in DISC_DIAMETERS too:
 	# that is the bare platter sealed inside, this is the caddy you actually hold.
 	"psp": Vector3(0.064, 0.064, 0.0042),
+	# The PS Vita game card: 22 x 30 x 2 mm (consolemods.org's cartridge table),
+	# not measured off a card here.
+	"psvita": Vector3(0.022, 0.030, 0.002),
 	# A dotcode card, which is a trading card: every e-Reader card is the same
 	# portrait 63 x 88 mm stock, Nintendo's own series and the Pokemon-e TCG
 	# cards alike. Nominal, not measured off a card.
@@ -411,6 +416,19 @@ static func cart_size(systemid: String, rom_path := "", body_model := "") -> Vec
 			return FLOPPY_SIZE
 		if mod_row.has("cart_size"):
 			return mod_row["cart_size"] as Vector3
+	# A system whose games come on more than one medium (MediaForm: a C64 .crt is a
+	# cartridge, a .tap a cassette, a .d64 a 5.25-inch disk) is sized by the file's.
+	if not rom_path.is_empty() and MediaForm.has_rows(systemid):
+		var kind := MediaForm.kind_for(systemid, rom_path)
+		if kind != MediaForm.system_kind(systemid):
+			var by_kind := MediaForm.size_of_kind(systemid, kind)
+			if kind == MediaForm.KIND_FLOPPY_525 and body_model == FloppyShell.BODY_525:
+				return FloppyShell.SIZE_525
+			# A mod's cartridge shell for the system, asked without its body: its first.
+			if kind == MediaForm.KIND_CART and ModCartShells.applies(systemid, rom_path):
+				return ModCartShells.default_size(systemid)
+			if by_kind != Vector3.ZERO:
+				return by_kind
 	# A floppy system with a row of its own (the 64DD) is sized by that row.
 	if FLOPPY_SYSTEMS.has(systemid) and not CART_SIZES.has(systemid):
 		# The 5.25-inch model is thicker than the slab through its flaps and tab.
@@ -550,7 +568,7 @@ static var prepared_labels: Dictionary = {}
 ## The scraper saves support-texture media to
 ## <roms_root>/<systemid>/media/label/<rom_basename>.<ext> (screenscraper_client
 ## download_all_media), named after the ROM file — mirror _load_wheel_texture.
-static func load_label_texture(systemid: String, rom_path: String) -> Texture2D:
+static func load_label_texture(systemid: String, rom_path: String, picture := false) -> Texture2D:
 	# One made ahead of time, off the main thread, for exactly this object
 	# (MenuThumbBaker): decoding a label scan here is 25 ms on a desktop.
 	if prepared_labels.has(rom_path):
@@ -566,17 +584,26 @@ static func load_label_texture(systemid: String, rom_path: String) -> Texture2D:
 			return null
 		art.generate_mipmaps()
 		return ImageTexture.create_from_image(art)
-	return load_media_texture(systemid, rom_path, "label")
+	return load_media_texture(systemid, rom_path, "label", picture)
 
 
 ## The image for a medium's edge label (a 64DD disk's spine), from
 ## <roms_root>/<systemid>/media/spine/<rom_basename>.<ext>, or null.
-static func load_spine_texture(systemid: String, rom_path: String) -> Texture2D:
-	return load_media_texture(systemid, rom_path, "spine")
+static func load_spine_texture(systemid: String, rom_path: String, picture := false) -> Texture2D:
+	return load_media_texture(systemid, rom_path, "spine", picture)
 
 
 ## A ROM's image from one of its media folders, named after the ROM file.
-static func load_media_texture(systemid: String, rom_path: String, folder: String) -> Texture2D:
+## `picture`: for a thing built for the menu (RetroCartridge.for_picture), kept at a tile's size and compressed,
+## here on the main thread (a small picture: a few ms). The room's full one is decoded as it was and not
+## compressed here: that would be an encode on the main thread at every spawn.
+static func load_media_texture(systemid: String, rom_path: String, folder: String, picture := false) -> Texture2D:
+	# One texture for every cartridge, disc and tile of the same game (MediaArtCache): the room's copy of a game and
+	# its tile's drew two.
+	var key := media_key(systemid, rom_path, folder)
+	var have := MediaArtCache.find(key, picture)
+	if have != null:
+		return have
 	var img := load_media_image(systemid, rom_path, folder)
 	if img == null:
 		return null
@@ -584,8 +611,16 @@ static func load_media_texture(systemid: String, rom_path: String, folder: Strin
 	# both of which are read at a glancing angle in VR. Without mips the print shimmers as the
 	# head moves. (The project's no-mipmaps rule is about emulator SCREENS, where sharp aliased
 	# pixel art is the point — the opposite case.)
+	if picture:
+		return MediaArtCache.adopt(key, img, MediaArtCache.finish(img, true), true)
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	return MediaArtCache.adopt(key, img, img.get_size(), false)
+
+
+## The key a ROM's picture from `folder` is shared under (MediaArtCache): the file load_media_image reads first.
+static func media_key(systemid: String, rom_path: String, folder: String) -> String:
+	var paths := media_image_paths(systemid, rom_path, folder)
+	return "" if paths.is_empty() else MediaArtCache.key_of("media:" + folder, [paths[0]])
 
 
 ## The same image as load_media_texture, before it becomes a texture, or null.
@@ -653,6 +688,10 @@ static func media_file_path(systemid: String, rom_path: String, folder: String, 
 ##   disc_finish    Dictionary  as DISC_FINISHES rows
 ##   slot_load      bool     front slot rather than a hinged tray
 ##   front_tray     bool     tray slides from the front face
+##   extensions     Dictionary  file extension -> MediaForm kind ("tap": "tape"),
+##                  for a system whose games came on several media. Kept by
+##                  MediaForm, not here: a row of ONLY extensions replaces none
+##                  of the system's own answers.
 static var _mod_media: Dictionary = {}
 ## systemid -> the mod that contributed it, so it can be taken back again.
 static var _mod_owners: Dictionary = {}
@@ -675,6 +714,15 @@ static func register_mod_media(systemid: String, dims: Dictionary,
 			return "case must be {family: \"jewel\" or \"keep\", variant, color}"
 		if GameCaseModel.variant_contract(str(c["family"]), str((c as Dictionary).get("variant", ""))).is_empty():
 			return "case variant '%s' is not a %s case" % [(c as Dictionary).get("variant", ""), c["family"]]
+	if dims.has("extensions"):
+		var err := MediaForm.register_mod_rows(systemid, dims["extensions"], owner_id)
+		if not err.is_empty():
+			return err
+		dims = dims.duplicate(true)
+		dims.erase("extensions")
+		# Only the extensions: the system's own sizes and loader stay the game's.
+		if dims.is_empty():
+			return ""
 	_mod_media[systemid] = dims.duplicate(true)
 	_mod_owners[systemid] = owner_id
 	return ""
@@ -685,6 +733,7 @@ static func register_mod_media(systemid: String, dims: Dictionary,
 ## a shipped default per key, rather than resolving a whole row, so there is no
 ## merged table for the overlay to serve. What was missing was only the owner.
 static func drop_mod(owner_id: String) -> void:
+	MediaForm.drop_mod(owner_id)
 	for systemid: String in _mod_owners.keys():
 		if _mod_owners[systemid] != owner_id:
 			continue

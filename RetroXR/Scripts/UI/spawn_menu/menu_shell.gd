@@ -121,6 +121,13 @@ static func tint_page_icon(icon: Control, tint: Color) -> void:
 		icon.modulate = tint
 
 
+## What the Activity page's button says of the record (ActivityLog.summary()):
+## how much is running, how far, and failures nobody has looked at. A shell with
+## nowhere to say it says nothing.
+func set_activity(_summary: Dictionary) -> void:
+	pass
+
+
 # ── Rail ──────────────────────────────────────────────────────────────────────
 
 ## An icon rail down the left edge: one button a page, its glyph over its name,
@@ -178,10 +185,12 @@ class Rail extends MenuShell:
 		fit.call_deferred()
 
 		var last_group := ""
+		var footed := false
 		for page: Dictionary in ctx["pages"]:
 			var group := str(page.get("group", ""))
-			if str(page["id"]) == "about":
-				# About stands apart at the foot of the rail.
+			if bool(page.get("foot", str(page["id"]) == "about")) and not footed:
+				# Activity and About stand apart at the foot of the rail.
+				footed = true
 				var push := Control.new()
 				push.size_flags_vertical = Control.SIZE_EXPAND_FILL
 				column.add_child(push)
@@ -191,6 +200,23 @@ class Rail extends MenuShell:
 				column.add_child(gap)
 			last_group = group
 			column.add_child(_page_button(page, ctx["on_page"]))
+
+		if ctx.get("web_server") != null:
+			var files := _face_button(MenuIcons.FILE_SERVER, "File server", "file_server")
+			files.toggle_mode = true
+			column.add_child(files)
+			var running_style := files.get_theme_stylebox("pressed").duplicate() as StyleBoxFlat
+			running_style.bg_color = Color("#5EEAD4")
+			files.add_theme_stylebox_override("pressed", running_style)
+			files.add_theme_stylebox_override("hover_pressed", running_style)
+			var setup: Callable = ctx["setup_server_button"]
+			setup.call(files)
+			var paint_server := func(on: bool) -> void:
+				var tint := Color("#102A28") if on else MenuTheme.color(&"text_soft")
+				for face: Control in _faces[files]:
+					MenuShell.tint_page_icon(face, tint)
+			(ctx["web_server"] as WebFileServer).running_changed.connect(paint_server)
+			paint_server.call(files.button_pressed)
 
 		var close := _face_button(MenuIcons.CLOSE, "Close")
 		close.tooltip_text = "Close the menu"
@@ -212,6 +238,8 @@ class Rail extends MenuShell:
 		content.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		body.add_child(content)
 		body.add_child(ctx["footer"])
+		if ctx.get("status") != null:
+			body.add_child(ctx["status"])
 
 	## Make the buttons fit `height`. The panel can be dragged down to 550 px
 	## tall and ten full buttons want 780: first the gaps between groups close,
@@ -250,7 +278,97 @@ class Rail extends MenuShell:
 		# would land back off. `toggled` is ignored; the page says which is on.
 		btn.pressed.connect(func() -> void: on_page.call(id))
 		_buttons[id] = btn
+		if id == "activity":
+			_wear_activity(btn)
 		return btn
+
+	## The Activity button's ring (round its glyph) and its count (at its corner).
+	var _ring: ProgressRing = null
+	var _badge: Label = null
+
+	func _wear_activity(btn: Button) -> void:
+		var icon := (_faces[btn] as Array)[0] as Control
+		_ring = ProgressRing.new()
+		_ring.name = "Ring"
+		# The BUTTON's child, laid over the glyph: the glyph's label clips what
+		# it draws, and a ring hung on it was cut off along its top and bottom.
+		# It is as tall as the glyph's row, and the glyph is drawn smaller inside
+		# it while it shows (set_activity): a ring round the full-size glyph
+		# reached past the button's edge and over its name.
+		_ring.grow = 0.0
+		_ring.thickness = RING_THICK
+		btn.add_child(_ring)
+		_tint_ring(false)
+		# The row keeps the full-size glyph's height while the glyph is small:
+		# the ring is as big as the row, and the name under it does not move.
+		icon.custom_minimum_size.y = ceilf(MenuIcons.symbols().get_height(GLYPH_PT)) if icon is Label else float(GLYPH_PT)
+		icon.item_rect_changed.connect(_fit_ring.bind(icon))
+		_badge = Label.new()
+		_badge.name = "Badge"
+		_badge.add_theme_font_size_override("font_size", 13)
+		# Dark figures on a bright plate: read on the button lit and unlit.
+		_badge.add_theme_color_override("font_color", Color(MenuTheme.color(&"bg"), 1.0))
+		_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_badge.anchor_left = 1.0
+		_badge.anchor_right = 1.0
+		_badge.offset_left = -23
+		_badge.offset_right = -1
+		_badge.offset_top = 1
+		_badge.offset_bottom = 19
+		_badge.visible = false
+		btn.add_child(_badge)
+
+	## The ring on the button lit (its page open) is the glyph's own color: the
+	## theme's progress color is the accent's kin, and was an arc of blue on blue.
+	func _tint_ring(lit: bool) -> void:
+		if _ring == null or not is_instance_valid(_ring):
+			return
+		var ink := MenuTheme.color(&"accent_text")
+		_ring.fill = ink if lit else MenuTheme.color(&"progress_fill")
+		_ring.track = Color(ink, 0.28) if lit else MenuTheme.color(&"progress_track")
+		_ring.queue_redraw()
+
+	## The ring's thickness, and how much smaller the glyph is drawn inside it.
+	const RING_THICK := 2.5
+	const GLYPH_IN_RING := 0.6
+
+	## The ring over the glyph's row: a square on its middle, as tall as the row
+	## less the stroke, so nothing of it is outside the row.
+	func _fit_ring(icon: Control) -> void:
+		if _ring == null or not is_instance_valid(_ring) or not is_instance_valid(icon):
+			return
+		var btn := _ring.get_parent() as Control
+		var middle := btn.get_global_transform().affine_inverse() * icon.get_global_transform() * (icon.size * 0.5)
+		var side := minf(icon.size.y, GLYPH_PT + 8.0) - RING_THICK
+		_ring.position = middle - Vector2(side, side) * 0.5
+		_ring.size = Vector2(side, side)
+
+	func set_activity(summary: Dictionary) -> void:
+		if _ring == null or not is_instance_valid(_ring):
+			return
+		var live := int(summary.get("live", 0))
+		var unseen := int(summary.get("unseen", 0))
+		_ring.show_progress(float(summary.get("progress", -1.0)), live > 0)
+		var btn := _buttons.get("activity") as Button
+		# The glyph steps inside the ring while there is one.
+		var icon := (_faces[btn] as Array)[0] as Control if btn != null else null
+		if icon is Label:
+			icon.add_theme_font_size_override("font_size", int(GLYPH_PT * (GLYPH_IN_RING if live > 0 else 1.0)))
+		elif icon != null:
+			icon.pivot_offset = icon.size * 0.5
+			icon.scale = Vector2.ONE * (GLYPH_IN_RING if live > 0 else 1.0)
+		_badge.visible = live > 0 or unseen > 0
+		# A failure nobody has looked at is what the count says first, in red.
+		# Never the accent: the button it sits on is the accent while its page
+		# is open, and the count was a figure on nothing.
+		_badge.text = str(unseen if unseen > 0 else live)
+		var plate := MenuStyle.rounded(MenuTheme.color(&"bad") if unseen > 0 else MenuTheme.color(&"busy"), 9)
+		_badge.add_theme_stylebox_override("normal", plate)
+		if btn != null:
+			btn.tooltip_text = "%d failed. " % unseen if unseen > 0 else ""
+			btn.tooltip_text += "%d running in the background" % live if live > 0 \
+				else "Downloads, syncs and scraping: what is running, what finished and what failed"
 
 	## A rail button: a glyph over a short name. The two are Labels of the
 	## button's own, so each can be sized apart; neither takes the pointer.
@@ -292,6 +410,7 @@ class Rail extends MenuShell:
 				continue
 			btn.set_pressed_no_signal(id == page_id)
 			_paint(btn, id == page_id)
+		_tint_ring(page_id == "activity")
 
 
 # ── Top ───────────────────────────────────────────────────────────────────────
@@ -344,6 +463,18 @@ class Top extends MenuShell:
 		content.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		root_vbox.add_child(content)
 		root_vbox.add_child(ctx["footer"])
+		if ctx.get("status") != null:
+			root_vbox.add_child(ctx["status"])
+
+	## The tab says the count beside its name: "ACTIVITY (3)", or "(! 1)" for a
+	## failure nobody has looked at.
+	func set_activity(summary: Dictionary) -> void:
+		var btn := _buttons.get("activity") as Button
+		if btn == null:
+			return
+		var live := int(summary.get("live", 0))
+		var unseen := int(summary.get("unseen", 0))
+		btn.text = "ACTIVITY" + (" (! %d)" % unseen if unseen > 0 else (" (%d)" % live if live > 0 else ""))
 
 	func set_active(page_id: String) -> void:
 		for id: String in _buttons:

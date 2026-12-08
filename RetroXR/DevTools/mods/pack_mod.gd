@@ -32,7 +32,25 @@
 ## so one pack runs everywhere. thumbnail.png alone goes in as the plain PNG,
 ## since the Mods page reads it without mounting the pack.
 ##
-## --check=<pack> puts a pack made some other way through the same verification.
+## --check=<pack> puts a pack made some other way through the same verification; --check=<folder>
+## checks every .zip in it in this one run and fails if any fails. A check that passes ends with
+## "[pack] READY"; a run that prints no verdict line has not checked anything (a script that does
+## not compile under --script is not run at all, and Godot still exits 0).
+##
+## A PACK IS NOT READY TO SHIP UNTIL ITS MENU PREVIEWS ARE BAKED INTO IT, and --check
+## REFUSES one that is not (ModPreviewCheck.pack_problem: no menu_copies/manifest.json, previews
+## of another format, or a pack whose files have changed since its previews were baked: they
+## carry a fingerprint of the files, and the mod's version is not looked at). Without them every
+## thing the pack adds or changes is built on the player's machine the first time its tile
+## shows, a long frame each. Building a pack (--id) cannot bake it, the bake works on the
+## finished zip, so --id ends by saying the pack is not ready; the order is
+##
+##   pack_mod.gd --id=<id>                      # build
+##   python Tools/bake_mod_previews.py ...      # bake the previews into the zip
+##   pack_mod.gd --check=<the baked zip>        # the gate: run this before uploading
+##
+## --check=<pack> --no-previews passes a pack with none, for one that is not for players
+## (a test fixture, a pack about to be baked).
 ##
 ## Either way, the result is read back through ModPackReader before this exits. A pack whose manifest the loader cannot find is a mod that silently
 ## fails to appear in the list, and finding that out at pack time is much cheaper
@@ -63,9 +81,13 @@ func _init() -> void:
 			out = a.substr(6)
 		elif a.begins_with("--check="):
 			check = a.substr(8)
+		elif a == "--no-previews":
+			_previews_wanted = false
 	if not check.is_empty():
 		quit(0 if _check(check) else 1)
 		return
+	# A pack just built has no previews yet: the bake works on the finished zip.
+	_previews_wanted = false
 	if mod_id.is_empty():
 		print("usage: --id=<mod id> [--out=<path>]   or   --check=<pack>")
 		quit(1)
@@ -103,7 +125,10 @@ func _init() -> void:
 		return
 
 	if out.is_empty():
-		out = "%s/%s.zip" % [RomLibrary.default_mods_root(), mod_id]
+		# DataPaths, never RomLibrary.default_mods_root(): RomLibrary names half the game, which
+		# does not compile under --script (no autoloads yet), and Godot then runs NOTHING and
+		# exits 0 -- so a --check said nothing and passed every pack (2026-12-05).
+		out = "%s/%s.zip" % [DataPaths.media_root("mods"), mod_id]
 	DirAccess.make_dir_recursive_absolute(out.get_base_dir())
 
 	var members := PackedStringArray()
@@ -227,20 +252,57 @@ func _collect(dir_path: String, into: PackedStringArray) -> void:
 	dir.list_dir_end()
 
 
+## --check refuses a pack whose menu previews are not baked into it (the header says why).
+var _previews_wanted := true
+
+
 ## Verify a pack made some other way -- an --export-pack one -- with the same
 ## checks, reading its manifest out of the pack itself.
 func _check(path: String) -> bool:
+	if DirAccess.dir_exists_absolute(path):
+		var names := Array(DirAccess.get_files_at(path)).filter(func(n: String) -> bool: return n.ends_with(".zip"))
+		names.sort()
+		var refused: Array[String] = []
+		for n: String in names:
+			print("[pack] -- %s" % n)
+			if not _check_one(path.path_join(n)):
+				refused.append(n)
+		print("[pack] checked %d packs in %s: %d ready, %d refused%s" % [names.size(), path,
+			names.size() - refused.size(), refused.size(), (": " + ", ".join(refused)) if refused else ""])
+		if refused.is_empty() and not names.is_empty():
+			print("[pack] READY")
+		return refused.is_empty() and not names.is_empty()
+	var ok := _check_one(path)
+	if ok:
+		print("[pack] READY")
+	return ok
+
+
+func _check_one(path: String) -> bool:
 	var r := ModPackReader.open(path)
 	if not r.error.is_empty():
 		print("[pack] FAILED verification: %s" % r.error)
 		return false
-	var manifest: ModManifest = null
+	# The manifest the loader takes (ModManager._manifest_from, which cannot be named here: it
+	# does not compile under --script): a PACK's, the one listing `members`, holding the others;
+	# else the first. Taking the first always judged a platform pack as one of its members and
+	# refused the pack's own files as "another mod's namespace".
+	var found: Array[ModManifest] = []
 	for member: String in r.files():
 		if member.begins_with(ModManifest.NAMESPACE_ROOT) and member.ends_with("/mod.json") \
 				and member.count("/") == 4:
-			manifest = ModManifest.parse(r.read_json(member))
-			break
+			found.append(ModManifest.parse(r.read_json(member)))
 	r.close()
+	var manifest: ModManifest = found[0] if not found.is_empty() else null
+	var others: Array[ModManifest] = []
+	for m: ModManifest in found:
+		if m.is_pack():
+			manifest = m
+	for m: ModManifest in found:
+		if m != manifest:
+			others.append(m)
+	if manifest != null and manifest.is_pack() and manifest.error.is_empty():
+		manifest.adopt_members(others)
 	if manifest == null:
 		print("[pack] FAILED verification: no mod.json under res://mods/<id>/")
 		return false
@@ -261,6 +323,26 @@ func _verify(path: String, manifest: ModManifest, expected: Array = []) -> bool:
 	var files := r.files()
 	var found := ModManifest.parse(r.read_json(manifest.own_root() + "mod.json"))
 	var thumb := r.read(manifest.own_root() + ModManifest.THUMBNAIL_NAME)
+	# Each mod in the container carries its own previews, baked from its own files: the pack's
+	# own id, then (a platform pack) every member. [id, root, previews, what it holds now].
+	var baked: Array = []
+	for id: String in [manifest.id] + Array(manifest.members):
+		var root := "%s%s/" % [ModManifest.NAMESPACE_ROOT, id]
+		var previews_file := root + ModPreviewCheck.DIR + "/manifest.json"
+		var previews: Dictionary = r.read_json(previews_file) if files.has(previews_file) else {}
+		var held: Array = []
+		for member: String in files:
+			if ModPreviewCheck.counted(member, id):
+				var bytes := r.read(member)
+				var md5 := HashingContext.new()
+				md5.start(HashingContext.HASH_MD5)
+				if not bytes.is_empty():
+					md5.update(bytes)
+				held.append([member, bytes.size(), md5.finish().hex_encode()])
+		# A pack that is only a manifest over its members (xenu.arcade) has nothing of its own to show.
+		if previews.is_empty() and held.is_empty() and manifest.is_pack() and id == manifest.id:
+			continue
+		baked.append([id, root, previews, held])
 	r.close()
 	if not found.error.is_empty():
 		print("[pack] FAILED verification: manifest unreadable: %s" % found.error)
@@ -277,7 +359,9 @@ func _verify(path: String, manifest: ModManifest, expected: Array = []) -> bool:
 	if not thumb_err.is_empty():
 		print("[pack] FAILED verification: %s" % thumb_err)
 		return false
-	if not ResourceLoader.exists(manifest.entry) and not files.has(manifest.entry):
+	# A pack's manifest may have no entry of its own (its members have theirs).
+	if not (manifest.entry.is_empty() and manifest.is_pack()) \
+			and not ResourceLoader.exists(manifest.entry) and not files.has(manifest.entry):
 		print("[pack] FAILED verification: entry script %s is not in the pack"
 			% manifest.entry)
 		return false
@@ -285,6 +369,19 @@ func _verify(path: String, manifest: ModManifest, expected: Array = []) -> bool:
 		if not files.has(member):
 			print("[pack] FAILED verification: %s is missing from the pack" % member)
 			return false
+	var unbaked := ""
+	for b: Array in baked:
+		var problem := ModPreviewCheck.pack_problem(b[2], files, b[1], ModPreviewCheck.fingerprint(b[3]))
+		if not problem.is_empty():
+			unbaked = ("" if b[0] == manifest.id else "member %s: " % b[0]) + problem
+			break
+	if not unbaked.is_empty() and _previews_wanted:
+		print("[pack] FAILED verification: NOT READY TO SHIP: %s" % unbaked)
+		return false
 	print("[pack] verified: the loader can read %s %s"
 		% [manifest.id, manifest.version])
+	if unbaked.is_empty():
+		print("[pack] its menu previews are baked from these files: ready to ship")
+	else:
+		print("[pack] NOT READY TO SHIP YET: %s; then --check the baked zip" % unbaked)
 	return true

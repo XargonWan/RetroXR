@@ -23,6 +23,8 @@ signal spawn_requested(type: String)
 signal spawn_cartridge_requested(rom_path: String, game_label: String, systemid: String,
 		options: Dictionary)
 signal spawn_manual_requested(pdf_path: String)
+## A book from Kavita, and whether its library reads right to left (Manga).
+signal spawn_kavita_book_requested(pdf_path: String, right_to_left: bool)
 ## A NAOMI GD-ROM game's key chip, for the game at `rom_path` (its row's chip button: the game itself spawns as its
 ## disc, and a hand holds one thing at a time).
 signal spawn_key_requested(rom_path: String)
@@ -197,6 +199,10 @@ var _controllers_vbox: VBoxContainer = null
 var _power_vbox: VBoxContainer
 var _objects_vbox: VBoxContainer
 var _books_vbox: VBoxContainer = null
+## What stays above the Books tab's scrolling list: the two sides' chips and
+## Kavita's header, as the games' toolbar stays above the games.
+var _books_head: VBoxContainer = null
+var _kavita_browser: KavitaBrowser = null
 ## The TVs tab's rows. Kept so a mod applied mid-session can add its cabinets.
 var _tvs_vbox: VBoxContainer = null
 var _videos_vbox: VBoxContainer = null
@@ -273,7 +279,11 @@ static func create(menu: Node) -> SpawnMenuSpawnView:
 	return v
 
 
-## The RomM services are the menu's, but every one of these handlers ends by
+func _on_index_stats_ready(_sid: String) -> void:
+	_owe(false, true, false)
+
+
+## The RomM services are the Library autoload's, but every one of these handlers ends by
 ## rebuilding a row, a list or an index in this view — so the wiring lives here,
 ## and the handlers in RommSpawnSync and SpawnScrapeUi, which answer to it.
 func _connect_romm() -> void:
@@ -281,9 +291,8 @@ func _connect_romm() -> void:
 	# The warm thread works out a platform's shown count after the grid is
 	# already up, so the tile it belongs to has to be redrawn. Once however many
 	# platforms it finishes in a frame.
-	romm_catalog.index_stats_ready.connect(func(_sid: String) -> void:
-		_owe(false, true, false)
-	)
+	# A method, not a lambda: the catalog outlives this view (LibraryServices).
+	romm_catalog.index_stats_ready.connect(_on_index_stats_ready)
 	romm_art.art_ready.connect(_on_romm_art_ready)
 	if scraped_art != null:
 		scraped_art.art_ready.connect(_on_scraped_art_ready)
@@ -330,31 +339,6 @@ func romm_unmapped() -> Array:
 func refresh_active_scroll() -> void:
 	_update_spawn_active_scroll(_spawn_tabs.current_tab if _spawn_tabs else 0)
 
-
-func notify(key: String, icon: String, msg: String,
-			progress: float = -1.0, seconds: float = 0.0) -> void:
-	if _menu:
-		_menu.notify(key, icon, msg, progress, seconds)
-
-
-func notify_clear(key: String) -> void:
-	if _menu:
-		_menu.notify_clear(key)
-
-
-func show_notice(msg: String, seconds := 2.5) -> void:
-	if _menu:
-		_menu.show_notice(msg, seconds)
-
-
-func _show_scrape_status(msg: String) -> void:
-	if _menu:
-		_menu.show_scrape_status(msg)
-
-
-func _hide_scrape_status() -> void:
-	if _menu:
-		_menu.hide_scrape_status()
 
 ## Systems and Cartridges are SystemGridBrowsers that own their own scroll, and
 ## their slot in _spawn_tab_scrolls is null; every other tab is a plain
@@ -450,6 +434,11 @@ func _build() -> void:
 	)
 	_cartridges_browser.active_scroll_changed.connect(func(_s: ScrollContainer):
 		_update_cartridges_inner_scroll()
+		# Back at the systems: the kept tiles hold no game's art while no page shows them.
+		if _game_tiles != null and _cartridges_browser.current_systemid().is_empty():
+			_game_tiles.page_left()
+			_release_covers("back at the systems")
+			_covers_held_for = ""
 	)
 	tabs.add_child(_cartridges_browser)
 	_build_global_search_bar()
@@ -462,9 +451,18 @@ func _build() -> void:
 	Mods.mods_applied.connect(_on_mods_applied)
 
 	# Books tab — lists PDFs from the books root directory
+	var books_tab := VBoxContainer.new()
+	books_tab.name = "Books"
+	books_tab.add_theme_constant_override("separation", int(MenuTheme.metric(&"gap")))
+	tabs.add_child(books_tab)
+	_books_head = VBoxContainer.new()
+	_books_head.name = "Head"
+	_books_head.add_theme_constant_override("separation", int(MenuTheme.metric(&"gap")))
+	books_tab.add_child(_books_head)
 	var books_scroll := ScrollContainer.new()
-	books_scroll.name = "Books"
-	tabs.add_child(books_scroll)
+	books_scroll.name = "List"
+	books_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	books_tab.add_child(books_scroll)
 	_spawn_tab_scrolls.append(books_scroll)
 	MenuStyle.fat_vscroll_bar(books_scroll)
 	_books_vbox = VBoxContainer.new()
@@ -1204,28 +1202,42 @@ func _lay_variant_strip(btn: Button, turned := 0) -> void:
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	line.add_theme_constant_override("separation", 5)
 	pill.add_child(line)
-	var row := HBoxContainer.new()
+	# The dots ride in a WINDOW that is not a container, so the row in it is ours
+	# to slide (a container puts its children back where it wants them), and the
+	# window clips: one more dot than shows stands past each edge, so a turn
+	# brings the next color IN through the edge and takes the last one out.
+	var step := float(VARIANT_SLOT + VARIANT_GAP)
+	var shown := side + right + 1
+	var window := Control.new()
+	window.name = "Window"
+	window.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	window.clip_contents = true
+	window.custom_minimum_size = Vector2(shown * step - VARIANT_GAP, VARIANT_SLOT)
+	window.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	line.add_child(window)
+	var row := Control.new()
+	row.name = "Dots"
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", VARIANT_GAP)
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	line.add_child(row)
-	var middle: TextureRect = null
-	for offset in range(-side, right + 1):
+	# At rest the one extra dot on the left is just out of the window.
+	row.position = Vector2(-step, 0.0)
+	window.add_child(row)
+	var dots: Array[TextureRect] = []
+	for offset in range(-side - 1, right + 2):
 		var variant: Dictionary = variants[posmod(at + offset, variants.size())]
 		var dot := TextureRect.new()
 		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		dot.texture = _hold_icon(SystemModelRegistry.variant_color(variant))
 		dot.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		dot.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		dot.size = Vector2(VARIANT_SLOT, VARIANT_SLOT)
+		dot.position = Vector2((offset + side + 1) * step, 0.0)
+		dot.pivot_offset = dot.size * 0.5
 		# The one a press gives is the larger; the farther out, the fainter.
-		var px := 16 if offset == 0 else 12
-		dot.custom_minimum_size = Vector2(px, px)
-		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		dot.modulate.a = 1.0 if offset == 0 else (0.85 if absi(offset) == 1 else 0.55)
-		dot.pivot_offset = Vector2(px, px) * 0.5
+		dot.scale = Vector2.ONE * _variant_dot_scale(offset)
+		dot.modulate.a = _variant_dot_alpha(offset)
+		dot.set_meta(&"offset", offset)
 		row.add_child(dot)
-		if offset == 0:
-			middle = dot
+		dots.append(dot)
 	if variants.size() > side + right + 1:
 		var where := Label.new()
 		where.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1240,49 +1252,84 @@ func _lay_variant_strip(btn: Button, turned := 0) -> void:
 	pill.offset_top = 6
 	btn.add_child(pill)
 	if turned != 0:
-		_slide_variant_strip.call_deferred(row, middle, turned)
+		_slide_variant_strip(row, dots, turned)
 
 
-## Each dot and the gap after it, as the strip lays them out.
+## Each dot's slot and the gap after it, how many show either side of the middle
+## one, and how long a turn takes (as the thing in the box takes, TURN_TIME).
 const VARIANT_SIDE := 2
+const VARIANT_SLOT := 16
 const VARIANT_GAP := 3
-const VARIANT_SLIDE_SEC := 0.18
+const VARIANT_SLIDE_SEC := 0.24
 
 
-## The strip just turned `turned` (+1 right, -1 left): it slides one dot the other
-## way into place and the new middle swells, as the thing in the box turns.
-func _slide_variant_strip(row: Control, middle: Control, turned: int) -> void:
-	if not is_instance_valid(row) or not row.is_inside_tree():
-		return
+## How large and how solid a dot is drawn `offset` places from the middle one.
+static func _variant_dot_scale(offset: int) -> float:
+	return 1.0 if offset == 0 else 0.75
+
+
+static func _variant_dot_alpha(offset: int) -> float:
+	return 1.0 if offset == 0 else (0.85 if absi(offset) == 1 else 0.55)
+
+
+## The strip just turned `turned` (+1 to the next color, -1 to the one before):
+## it starts as it stood (one slot the other way, the old middle still the large
+## one) and slides into place, each dot growing or fading to what it now is.
+func _slide_variant_strip(row: Control, dots: Array[TextureRect], turned: int) -> void:
+	var step := float(VARIANT_SLOT + VARIANT_GAP)
 	var rest_x := row.position.x
-	row.position.x = rest_x + float(turned) * (12 + VARIANT_GAP)
-	var tween := row.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	row.position.x = rest_x + float(turned) * step
+	var tween := row.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_parallel(true)
 	tween.tween_property(row, "position:x", rest_x, VARIANT_SLIDE_SEC)
-	if is_instance_valid(middle):
-		middle.scale = Vector2(0.6, 0.6)
-		var pop := middle.create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		pop.tween_property(middle, "scale", Vector2.ONE, VARIANT_SLIDE_SEC + 0.06)
+	for dot: TextureRect in dots:
+		var offset := int(dot.get_meta(&"offset", 0))
+		# Where this dot stood before the turn.
+		var was := offset + turned
+		dot.scale = Vector2.ONE * _variant_dot_scale(was)
+		dot.modulate.a = _variant_dot_alpha(was)
+		tween.tween_property(dot, "scale", Vector2.ONE * _variant_dot_scale(offset), VARIANT_SLIDE_SEC)
+		tween.tween_property(dot, "modulate:a", _variant_dot_alpha(offset), VARIANT_SLIDE_SEC)
 
 
 ## Swatches drawn so far, by color: a page of rows asks for the same few.
 static var _hold_icons: Dictionary = {}
 
 
+## What every swatch has whatever its color, drawn once: the light ring with its
+## eased edge and the clear corners round it, and where those lie (alpha 1 there,
+## 0 over the disc the color fills).
+static var _swatch_ring: Image = null
+static var _swatch_ring_mask: Image = null
+const SWATCH_SIZE := 34
+const SWATCH_RING := Color(0.92, 0.94, 1.0)
+const SWATCH_RING_WIDTH := 4.0
+
+
 ## A round swatch of `color` in a light ring, 34 px across, its edge eased.
+##
+## The color is a fill and the ring is laid over it, both by the engine: drawn a
+## pixel at a time here (1,156 set_pixel calls a color) a swatch was about a
+## millisecond, and a tile with a strip of colors shows seven, so the first tile
+## with a strip took a whole frame by itself as a system's page filled (8-9 ms of
+## its 14, DevTools/room/game_menu_probe --fill-time, 2026-12-05). The pixels are
+## the same ones (menu_layout_tests swatch/).
 static func _hold_icon(color: Color) -> Texture2D:
 	var key := color.to_html()
 	if _hold_icons.has(key):
 		return _hold_icons[key]
-	const SIZE := 34
-	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
-	var mid := (SIZE - 1) * 0.5
-	var ring := Color(0.92, 0.94, 1.0)
-	for y in SIZE:
-		for x in SIZE:
-			var d := Vector2(x - mid, y - mid).length()
-			var fill := ring if d > mid - 4.0 else Color(color, 1.0)
-			fill.a = clampf(mid + 0.5 - d, 0.0, 1.0)
-			img.set_pixel(x, y, fill)
+	if _swatch_ring == null:
+		_swatch_ring = Image.create(SWATCH_SIZE, SWATCH_SIZE, false, Image.FORMAT_RGBA8)
+		_swatch_ring_mask = Image.create(SWATCH_SIZE, SWATCH_SIZE, false, Image.FORMAT_RGBA8)
+		var mid := (SWATCH_SIZE - 1) * 0.5
+		for y in SWATCH_SIZE:
+			for x in SWATCH_SIZE:
+				var d := Vector2(x - mid, y - mid).length()
+				if d > mid - SWATCH_RING_WIDTH:
+					_swatch_ring.set_pixel(x, y, Color(SWATCH_RING, clampf(mid + 0.5 - d, 0.0, 1.0)))
+					_swatch_ring_mask.set_pixel(x, y, Color.WHITE)
+	var img := Image.create(SWATCH_SIZE, SWATCH_SIZE, false, Image.FORMAT_RGBA8)
+	img.fill(Color(color, 1.0))
+	img.blit_rect_mask(_swatch_ring, _swatch_ring_mask, Rect2i(0, 0, SWATCH_SIZE, SWATCH_SIZE), Vector2i.ZERO)
 	var tex := ImageTexture.create_from_image(img)
 	_hold_icons[key] = tex
 	return tex
@@ -1328,7 +1375,8 @@ func _on_system_memcard_pressed(systemid: String, family: String,
 		_restore_system_detail.call_deferred(systemid, vbox))
 	b.closed.connect(func() -> void:
 		_restore_system_detail.call_deferred(systemid, vbox))
-	b.notice.connect(show_notice)
+	b.notice.connect(func(msg: String, seconds := 2.5) -> void:
+		Activity.note(msg, ActivityLog.Tone.INFO, seconds))
 	# One Back button for the whole trail: the shelf's pages announce themselves
 	# to the console page's header rather than stacking a second one under it.
 	b.page_changed.connect(func(title: String, on_back: Callable) -> void:
@@ -1544,9 +1592,8 @@ func romm_fetch_platforms() -> void:
 		for p: Dictionary in _romm_unmapped:
 			signature += str(p.get("slug", "")) + ","
 		if not _romm_unmapped.is_empty() and signature != _romm_unmapped_announced:
-			notify("romm:map", "⚠", "%d RomM platform%s not shown — see OPTIONS"
-				% [_romm_unmapped.size(), "" if _romm_unmapped.size() == 1 else "s"],
-				-1.0, 4.0)
+			Activity.note("%d RomM platform%s not shown — see OPTIONS"
+				% [_romm_unmapped.size(), "" if _romm_unmapped.size() == 1 else "s"], ActivityLog.Tone.WARN, 4.0, "romm:map")
 		_romm_unmapped_announced = signature
 
 		# Rebuilding the tab means re-deriving every tile. The platform set
@@ -1691,17 +1738,18 @@ func _populate_cartridges_detail(systemid: String, vbox: VBoxContainer) -> void:
 	if as_tiles and MediaDimensions.is_disc_system(systemid) and not ArcadeDiscs.applies(systemid):
 		var case_btn := Button.new()
 		case_btn.toggle_mode = true
-		case_btn.set_pressed_no_signal(AppPrefs.tile_spawns_case)
+		case_btn.set_pressed_no_signal(AppPrefs.tile_spawns_disc)
 		case_btn.text = String.chr(MenuIcons.CASE)
 		case_btn.add_theme_font_override("font", MenuIcons.symbols())
 		case_btn.add_theme_font_size_override("font_size", 24)
 		case_btn.custom_minimum_size = Vector2(64, 52)
 		case_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-		case_btn.tooltip_text = "On: pressing a game spawns it in its case, and the small button the bare disc"
+		case_btn.tooltip_text = "On: pressing a game spawns the bare disc, and the small button its case.
+Off: the game in its case, and the small button the disc."
 		case_btn.toggled.connect(func(on: bool) -> void:
-			AppPrefs.tile_spawns_case = on
+			AppPrefs.tile_spawns_disc = on
 			AppPrefs.save_prefs()
-			print("[Menu] a game tile spawns %s first" % ("the case" if on else "the disc"))
+			print("[Menu] a game tile spawns %s first" % ("the disc" if on else "the case"))
 			if is_instance_valid(_romm_list):
 				_romm_list.rebind_visible())
 		toolbar.add_child(case_btn)
@@ -1740,18 +1788,25 @@ func _populate_cartridges_detail(systemid: String, vbox: VBoxContainer) -> void:
 	_romm_empty_label.visible = false
 	vbox.add_child(_romm_empty_label)
 
-	_romm_list = VirtualRowList.new()
-	_romm_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if _game_tiles == null:
 		_game_tiles = SpawnGameTiles.new(self)
+	# The tiles' art from the page before goes whichever page this is.
+	_game_tiles.page_left()
+	# And the covers held for it, when this is another system's page (a refresh of the same
+	# page keeps them: its tiles are about to ask for the same ones).
+	if systemid != _covers_held_for:
+		_release_covers("the %s page opened" % systemid)
+	_covers_held_for = systemid
 	if as_tiles:
-		_game_tiles.attach(_romm_list)
+		_romm_list = _tile_list_for(vbox)
 	else:
+		_romm_list = VirtualRowList.new()
+		_romm_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_romm_list.row_height = 100
 		_romm_list.set_row_builder(_build_blank_rom_row)
 		_romm_list.set_row_binder(_bind_rom_row)
-	_romm_list.window_moved.connect(_schedule_cover_prune)
-	vbox.add_child(_romm_list)
+		_romm_list.window_moved.connect(_schedule_cover_prune)
+		vbox.add_child(_romm_list)
 
 	# Start before the first rebuild, or the empty list reads "add ROMs here"
 	# while a sync is in fact already running.
@@ -1759,7 +1814,14 @@ func _populate_cartridges_detail(systemid: String, vbox: VBoxContainer) -> void:
 		var pid := int((_romm_platforms[systemid] as Dictionary).get("id", 0))
 		print("[RommSync] %s opened with no index at %s (platform id %d)"
 			% [systemid, RommCatalog.index_path(systemid), pid])
-		if pid > 0:
+		# Through the queue, never straight to the catalog: it syncs one platform at a time and
+		# IGNORES a call made while it is busy, so a page opened during another platform's sync
+		# was never synced at all (it sat empty under "Syncing from RomM...", which was the other
+		# platform's, until it was opened again). Queued, it starts now when nothing is syncing
+		# and otherwise waits its turn as a QUEUED job on the Activity record.
+		if pid > 0 and _menu != null:
+			_menu.queue_romm_sync([systemid], true)
+		elif pid > 0:
 			romm_catalog.sync_platform(systemid, pid, true)
 
 	# Grouping the dotcode cards opens every strip file to learn its length —
@@ -1800,6 +1862,51 @@ func _build_global_search_bar() -> void:
 	go.custom_minimum_size = Vector2(120, 52)
 	go.pressed.connect(func() -> void: _open_global_search(_gs_home_edit.text))
 	bar.add_child(go)
+
+
+## The system whose games page the RomM cover cache was last filled for.
+var _covers_held_for := ""
+
+
+## The covers a games page gathered are let go when the page is left: the cache keeps the last
+## 200 it showed, and kept them with nothing on screen to show them (back at the systems, on
+## another system's page), 65 MiB of texture memory before they were compressed.
+func _release_covers(why: String) -> void:
+	if romm_art == null:
+		return
+	var held := romm_art.release()
+	if held > 0:
+		print("[Menu] %d RomM covers let go (%s)" % [held, why])
+
+
+## The games pages' tile list: ONE, kept from page to page, so its tiles are built and put in
+## the tree once. A page used to make its own, and with it 30 tiles of 18 nodes, each 1-1.5 ms
+## to build and 2.5-4.3 ms to put in the tree: 180-300 ms in the frame after every click on a
+## system, and again at every refresh of the page (a scrape or a sync landing). Kept, a page
+## binds the tiles that are there (0.85 ms each). A control moved to another parent leaves the
+## tree and enters it again, at the same cost, so the list stays where it is, in the browser's
+## detail page (SystemGridBrowser.META_KEPT), and is hidden while a page that is not tiles is up.
+## It holds no art between pages (SpawnGameTiles.page_left). performance.md, 2026-12-05.
+var _tile_list: VirtualRowList = null
+
+
+func _tile_list_for(vbox: VBoxContainer) -> VirtualRowList:
+	if is_instance_valid(_tile_list) and _tile_list.get_parent() == vbox:
+		# After what this page has put above it (its empty-page line).
+		vbox.move_child(_tile_list, -1)
+		# Nothing shown until this page's rows are counted: a row bound now would be the last page's.
+		_tile_list.set_row_count(0)
+		_tile_list.visible = true
+		return _tile_list
+	_tile_list = VirtualRowList.new()
+	_tile_list.name = "GameTiles"
+	_tile_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tile_list.set_meta(SystemGridBrowser.META_KEPT, true)
+	_game_tiles.attach(_tile_list)
+	_tile_list.window_moved.connect(_schedule_cover_prune)
+	vbox.add_child(_tile_list)
+	print("[Menu] games pages' tile list made: kept from page to page from here on")
+	return _tile_list
 
 
 func _open_global_search(query: String) -> void:
@@ -2014,7 +2121,7 @@ func _make_global_row(hit: Dictionary) -> Control:
 			int((hit["entry"] as Dictionary).get("fs_size_bytes", 0)))
 		main.pressed.connect(func() -> void:
 			romm_downloader.enqueue(hit["entry"], sid)
-			show_notice("Downloading %s" % label))
+			Activity.note("Downloading %s" % label))
 	else:
 		main.disabled = true
 		main.tooltip_text = "RomM is unreachable — this title is on the server only"
@@ -2057,6 +2164,12 @@ func _on_ereader_cards_warm(systemid: String) -> void:
 ## case. Hashing 361 GiB to build a list is not an option, so MD5 is only
 ## consulted when a local hash happens to be cached already.
 func _rebuild_romm_rows() -> void:
+	var cost := MenuFrameCosts.begin()
+	_rebuild_romm_rows_now()
+	MenuFrameCosts.end("games page rows", cost)
+
+
+func _rebuild_romm_rows_now() -> void:
 	var systemid := _romm_detail_systemid
 	if systemid.is_empty():
 		return
@@ -2215,8 +2328,11 @@ func _romm_update_empty_label() -> void:
 		# Ahead of the sync check: a sync that is still "running" against a dead
 		# server is not news the player can use.
 		_romm_empty_label.text = "RomM is unreachable — only local files are listed."
-	elif romm_catalog.is_syncing():
+	elif romm_catalog.is_syncing() and romm_catalog.syncing_systemid() == _romm_detail_systemid:
 		_romm_empty_label.text = "Syncing from RomM…"
+	elif int(Activity.job("romm:sync:" + _romm_detail_systemid).get("state", -1)) == ActivityLog.State.QUEUED:
+		# Its turn has not come: RomM is asked for one platform at a time.
+		_romm_empty_label.text = "Waiting to sync from RomM: %s is syncing first." 			% _system_label(romm_catalog.syncing_systemid())
 	else:
 		_romm_empty_label.text = "Add ROMs to %s/ to see them here." \
 			% RomLibrary.rom_dir_for_system(_romm_detail_systemid)
@@ -2793,6 +2909,17 @@ func _bind_rom_row(row: Control, index: int) -> void:
 		pct.add_theme_color_override("font_color", MenuIcons.TINT_BUSY)
 		pct.text = "%d%%" % _romm_sync.progress_pct(current_dl)
 		state.pressed.connect(func() -> void: romm_downloader.cancel_current())
+	elif _romm_sync.is_waiting(rom_id) or _romm_sync.is_waiting(disc_id):
+		# Asked for and behind another download: its own mark, and a press takes
+		# it out of the queue.
+		state.text = String.chr(MenuIcons.PAUSED)
+		state.add_theme_color_override("font_color", MenuTheme.color(&"pending"))
+		state.tooltip_text = "Waiting to download. Press to take it out of the queue."
+		pct.visible = true
+		pct.add_theme_color_override("font_color", MenuTheme.color(&"pending"))
+		pct.text = "waiting"
+		var waiting_id := rom_id if _romm_sync.is_waiting(rom_id) else disc_id
+		state.pressed.connect(func() -> void: romm_downloader.cancel(waiting_id))
 	elif source == "server":
 		# The cloud glyph is visually lighter than the trash glyphs at the same
 		# size — a small bump evens the weight out.
@@ -2953,7 +3080,7 @@ func _on_rom_delete_pressed(index: int, state: Button) -> void:
 		if state != null:
 			state.text = String.chr(MenuIcons.ERROR)
 		var forever := str(model["source"]) == "local"
-		show_notice("Tap again to %s" % ("delete permanently" if forever else "delete local copy"), 3.0)
+		Activity.note("Tap again to %s" % ("delete permanently" if forever else "delete local copy"), ActivityLog.Tone.INFO, 3.0)
 		get_tree().create_timer(3.0).timeout.connect(func() -> void:
 			if _romm_delete_armed == index:
 				_romm_delete_armed = -1
@@ -2997,10 +3124,10 @@ func _on_rom_delete_pressed(index: int, state: Button) -> void:
 	if gamelist_manager != null:
 		gamelist_manager.invalidate(systemid)
 
-	show_notice("Deleted %s%s%s" % [fname, " and its disc" if had_disc else "",
+	Activity.note("Deleted %s%s%s" % [fname, " and its disc" if had_disc else "",
 		"" if metadata.is_empty() else " and %d metadata file%s (%s)" % [
 			metadata.size(), "" if metadata.size() == 1 else "s",
-			ByteSize.human(freed)]], 2.5)
+			ByteSize.human(freed)]], ActivityLog.Tone.INFO, 2.5)
 	_romm_meta_cache.clear()
 	_invalidate_local_scan(systemid)
 	_rebuild_romm_rows()
@@ -3068,23 +3195,82 @@ static func _disconnect_all(sig: Signal) -> void:
 func _populate_books_tab() -> void:
 	if not _books_vbox:
 		return
+	# Kept across rebuilds, so a Kavita download carries on while the tab repopulates.
+	if is_instance_valid(_kavita_browser) and _kavita_browser.get_parent() == _books_vbox:
+		_books_vbox.remove_child(_kavita_browser)
+	# Out now, not at the frame's end: the new row is found by this name.
+	# Above the list where the tab has a head (a suite's bare list has none).
+	var head: Control = _books_head if is_instance_valid(_books_head) else _books_vbox
+	var old_chips := head.get_node_or_null("BookSources")
+	if old_chips != null:
+		head.remove_child(old_chips)
+		old_chips.queue_free()
 	_clear_vbox(_books_vbox)
-	var books := RomLibrary.scan_books()
-	if books.is_empty():
+	# With Kavita set up the tab has two sides, picked on a row of chips under
+	# the media's own: the books folder, and the server. Each has the page to
+	# itself (Kavita was under every book of the folder, a long scroll away).
+	var kavita := KavitaConfig.new()
+	kavita.load_config()
+	var two_sides := kavita.is_configured()
+	var on_kavita := two_sides and AppPrefs.books_source == AppPrefs.BOOKS_KAVITA
+	if two_sides:
+		var chips := HBoxContainer.new()
+		chips.name = "BookSources"
+		chips.add_theme_constant_override("separation", int(MenuTheme.metric(&"gap")))
+		for side: Array in [[AppPrefs.BOOKS_LOCAL, "On this device", null],
+				[AppPrefs.BOOKS_KAVITA, "Kavita", MenuIcons.kavita_mark()]]:
+			var chip := ChipBar.plain_chip(str(side[1]), side[2] as Texture2D, true)
+			chip.name = str(side[0])
+			chip.set_pressed_no_signal((side[0] == AppPrefs.BOOKS_KAVITA) == on_kavita)
+			chip.pressed.connect(func() -> void:
+				# Pressed again on the side showing: it stays on, nothing is built again.
+				if AppPrefs.books_source == str(side[0]):
+					chip.set_pressed_no_signal(true)
+					return
+				AppPrefs.set_books_source(str(side[0]))
+				_populate_books_tab.call_deferred())
+			chips.add_child(chip)
+		head.add_child(chips)
+		head.move_child(chips, 0)
+	var books: Array[Dictionary] = []
+	if not on_kavita:
+		books = RomLibrary.scan_books()
+	if on_kavita:
+		pass
+	elif books.is_empty():
 		var hint := Label.new()
-		hint.text = "No PDFs found in books folder."
+		hint.text = "No books found in the books folder."
 		hint.add_theme_color_override("font_color", MenuStyle.COLOR_DESC)
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_books_vbox.add_child(hint)
-		return
-	for book: Dictionary in books:
-		var btn := Button.new()
-		btn.text = "  📖  " + book["label"]
-		btn.custom_minimum_size = Vector2(0, 72)
-		btn.add_theme_font_size_override("font_size", 24)
-		btn.pressed.connect(spawn_manual_requested.emit.bind(book["path"]))
-		_books_vbox.add_child(btn)
-	_books_vbox.add_child(MenuStyle.spacer(8))
+	elif _media_as_tiles():
+		_add_media_tiles(_books_vbox, books, MediaTokens.BOOK, "")
+	else:
+		for book: Dictionary in books:
+			var btn := Button.new()
+			btn.text = "  📖  " + book["label"]
+			btn.custom_minimum_size = Vector2(0, 72)
+			btn.add_theme_font_size_override("font_size", 24)
+			btn.pressed.connect(spawn_manual_requested.emit.bind(book["path"]))
+			_books_vbox.add_child(btn)
+	# Kavita's side. The browser is in the tree on either side (hidden on the
+	# folder's), so a download and its covers carry on; hidden too while Kavita
+	# is not set up.
+	if not is_instance_valid(_kavita_browser):
+		_kavita_browser = KavitaBrowser.new()
+		# A book downloaded from Kavita stands in its tile as a book of this tab does.
+		_kavita_browser.tile_host = self
+		_kavita_browser.book_selected.connect(spawn_kavita_book_requested.emit)
+		_kavita_browser.shown = on_kavita
+		_books_vbox.add_child(_kavita_browser)
+	else:
+		_kavita_browser.shown = on_kavita
+		_books_vbox.add_child(_kavita_browser)
+		_kavita_browser.refresh()
+	if is_instance_valid(_books_head):
+		_kavita_browser.pin_head(_books_head)
+	print("[SpawnView] Books: %s" % ("Kavita's side" if on_kavita else
+		("the books folder, Kavita on the other chip" if two_sides else "the books folder")))
 
 
 func _populate_videos_tab() -> void:
@@ -3099,7 +3285,8 @@ func _populate_videos_tab() -> void:
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_videos_vbox.add_child(hint)
 		return
-	_add_media_list(_videos_vbox, videos, "📼", spawn_video_requested, RomLibrary.default_videos_root())
+	_add_media_list(_videos_vbox, videos, "📼", spawn_video_requested, RomLibrary.default_videos_root(), "",
+		MediaTokens.VIDEO)
 	_videos_vbox.add_child(MenuStyle.spacer(8))
 
 
@@ -3115,25 +3302,26 @@ func _populate_dvds_tab() -> void:
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_dvds_vbox.add_child(hint)
 		return
-	_add_media_list(_dvds_vbox, dvds, "💿", spawn_dvd_requested, RomLibrary.default_dvd_root(), "dvd")
+	_add_media_list(_dvds_vbox, dvds, "💿", spawn_dvd_requested, RomLibrary.default_dvd_root(), "dvd",
+		MediaTokens.DVD)
 	_dvds_vbox.add_child(MenuStyle.spacer(8))
 
 
 func _populate_cds_tab() -> void:
-	_populate_music_vbox(_cds_vbox, "💿", spawn_cd_requested, "cd")
+	_populate_music_vbox(_cds_vbox, "💿", spawn_cd_requested, "cd", MediaTokens.CD)
 
 
 func _populate_tapes_tab() -> void:
-	_populate_music_vbox(_tapes_vbox, "🎵", spawn_cassette_requested)
+	_populate_music_vbox(_tapes_vbox, "🎵", spawn_cassette_requested, "", MediaTokens.CASSETTE)
 
 
 func _populate_records_tab() -> void:
-	_populate_music_vbox(_records_vbox, "🎶", spawn_record_requested)
+	_populate_music_vbox(_records_vbox, "🎶", spawn_record_requested, "", MediaTokens.RECORD)
 
 
 ## Shared list builder for the CDs / Tapes / Records tabs — all three list the same
 ## music albums, differing only in the icon and which spawn signal a row fires.
-func _populate_music_vbox(vbox: VBoxContainer, icon: String, sig: Signal, case_kind := "") -> void:
+func _populate_music_vbox(vbox: VBoxContainer, icon: String, sig: Signal, case_kind := "", medium := "") -> void:
 	if not vbox:
 		return
 	_clear_vbox(vbox)
@@ -3145,7 +3333,7 @@ func _populate_music_vbox(vbox: VBoxContainer, icon: String, sig: Signal, case_k
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		vbox.add_child(hint)
 		return
-	_add_media_list(vbox, albums, icon, sig, RomLibrary.default_music_root(), case_kind)
+	_add_media_list(vbox, albums, icon, sig, RomLibrary.default_music_root(), case_kind, medium)
 	vbox.add_child(MenuStyle.spacer(8))
 
 
@@ -3158,7 +3346,10 @@ const MEDIA_ROW_HEIGHT := 86
 ## now cost the same. Each row reads its item from meta when pressed, as a pooled row is re-bound to another file.
 ## `case_kind` ("cd", "dvd") gives each row a case button: the thing in the case it comes in (MediaCaseArt).
 func _add_media_list(vbox: VBoxContainer, items: Array, icon: String, sig: Signal, root: String,
-		case_kind := "") -> void:
+		case_kind := "", medium := "") -> void:
+	if not medium.is_empty() and _media_as_tiles():
+		_add_media_tiles(vbox, items, medium, root)
+		return
 	print("[SpawnView] %s: %d item(s), pooled" % [root.get_file(), items.size()])
 	var list := VirtualRowList.new()
 	list.row_height = MEDIA_ROW_HEIGHT
@@ -3168,6 +3359,219 @@ func _add_media_list(vbox: VBoxContainer, items: Array, icon: String, sig: Signa
 		_bind_media_row(row, items[i] as Dictionary, icon))
 	vbox.add_child(list)
 	list.set_row_count(items.size())
+
+
+# ── Media as tiles ────────────────────────────────────────────────────────────
+#
+# In a theme with `spawn_tiles` a book, a tape, a disc, a record and a poster are
+# tiles as a game is: its picture until the thing itself stands in the tile's
+# box, and pressed, the thing flies out to the room. Each tile stands for a
+# MediaTokens token, so everything a spawn tile does (its baked picture, the
+# thing in its box, the copy kept of it, the flight) is the same code. The grid
+# is pooled, as the rows were: a few dozen tiles bound to what is on screen.
+
+const MEDIA_TILE_GAP := 10
+const META_MEDIA_PATH := &"path"
+
+
+func _media_as_tiles() -> bool:
+	return MenuTheme.flag(&"spawn_tiles") and _thumbs != null
+
+
+## The kind of thing a medium's tile shows and a press on it gives. A CD or a
+## DVD is in its case, unless the player's games give the bare disc
+## (AppPrefs.tile_spawns_disc, the games toolbar's button): one rule for both.
+static func media_tile_kind(medium: String) -> String:
+	var cased := MediaTokens.case_of(medium)
+	return medium if cased.is_empty() or AppPrefs.tile_spawns_disc else cased
+
+
+## The other form of the same medium, on the tile's corner button, or "".
+static func media_other_kind(medium: String) -> String:
+	var cased := MediaTokens.case_of(medium)
+	if cased.is_empty():
+		return ""
+	return cased if AppPrefs.tile_spawns_disc else medium
+
+
+func _add_media_tiles(vbox: VBoxContainer, items: Array, medium: String, root: String) -> void:
+	print("[SpawnView] %s: %d item(s), as tiles" % [medium, items.size()])
+	var list := VirtualRowList.new()
+	list.gap = Vector2(MEDIA_TILE_GAP, MEDIA_TILE_GAP)
+	list.row_height = int(SPAWN_TILE.y) + MEDIA_TILE_GAP
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.set_row_builder(func() -> Control: return _build_media_tile(medium, root))
+	list.set_row_binder(func(tile: Control, i: int) -> void:
+		_bind_media_tile(tile as Button, items[i] as Dictionary, medium))
+	var fit := func() -> void:
+		if is_instance_valid(list) and list.size.x > 0.0:
+			list.columns = maxi(1, int(floor((list.size.x + MEDIA_TILE_GAP) / (SPAWN_TILE.x + MEDIA_TILE_GAP))))
+	list.resized.connect(fit)
+	# Only what is on screen is asked for: a folder of a thousand tapes scrolled
+	# through must not leave a thousand pictures waiting to be made.
+	list.window_moved.connect(func() -> void:
+		if not is_instance_valid(list) or _thumbs == null:
+			return
+		var wanted: Array = []
+		for i: int in list.visible_indices():
+			if i >= 0 and i < items.size():
+				var path := str((items[i] as Dictionary).get("path", ""))
+				wanted.append("token:" + MediaTokens.make(media_tile_kind(medium), path))
+		_thumbs.keep_only(wanted))
+	vbox.add_child(list)
+	fit.call()
+	list.set_row_count(items.size())
+
+
+## One blank tile of a media grid: what it shows is bound later, and bound again
+## as the list scrolls (_bind_media_tile).
+func _build_media_tile(medium: String, root: String) -> Control:
+	var btn := Button.new()
+	btn.pressed.connect(func() -> void:
+		var token := str(btn.get_meta(META_SPAWN_TOKEN, ""))
+		if not token.is_empty():
+			spawn_requested.emit(token))
+	if not root.is_empty():
+		var del := Button.new()
+		del.name = "Delete"
+		del.theme_type_variation = &"QuietButton"
+		del.focus_mode = Control.FOCUS_NONE
+		del.custom_minimum_size = Vector2(38, 38)
+		del.add_theme_font_override("font", MenuIcons.symbols())
+		del.add_theme_font_size_override("font_size", 24)
+		del.add_theme_color_override("font_color", MenuIcons.TINT_DELETE)
+		del.text = String.chr(MenuIcons.DELETE_FOREVER)
+		del.tooltip_text = "Delete permanently"
+		del.pressed.connect(func() -> void:
+			_on_media_delete_pressed(str(btn.get_meta(META_MEDIA_PATH, "")), root, del))
+		btn.set_meta(&"media_delete", del)
+	if not media_other_kind(medium).is_empty():
+		var other := Button.new()
+		other.name = "Other"
+		other.theme_type_variation = &"QuietButton"
+		other.focus_mode = Control.FOCUS_NONE
+		other.custom_minimum_size = Vector2(38, 38)
+		var bare := media_other_kind(medium) == medium
+		if bare:
+			other.add_theme_font_override("font", MenuIcons.symbols())
+			other.add_theme_font_size_override("font_size", 24)
+			other.text = String.chr(MenuIcons.CASE)
+			other.tooltip_text = "The disc by itself"
+		else:
+			other.icon = MenuIcons.case_icon("tall" if medium == MediaTokens.DVD else "square")
+			other.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			other.add_theme_constant_override("icon_max_width", 24)
+			other.tooltip_text = "In its case"
+		# What flies out of this tile is then a copy of the other form, and the
+		# tile keeps what stands in it (MenuTileStage.note_press, same = false).
+		other.button_down.connect(func() -> void:
+			var stage := _spawn_stage_for(btn)
+			if stage != null:
+				stage.note_press(btn, false))
+		other.pressed.connect(func() -> void:
+			var path := str(btn.get_meta(META_MEDIA_PATH, ""))
+			if not path.is_empty():
+				spawn_requested.emit(MediaTokens.make(media_other_kind(medium), path)))
+		btn.set_meta(&"media_other", other)
+	return btn
+
+
+## Show `item` on a pooled tile: the first time, the tile is made a spawn tile
+## for its token; after that only what it stands for changes.
+func _bind_media_tile(btn: Button, item: Dictionary, medium: String) -> void:
+	var path := str(item.get("path", ""))
+	var label := str(item.get("label", path.get_file()))
+	var token := MediaTokens.make(media_tile_kind(medium), path)
+	var old := str(btn.get_meta(META_SPAWN_TOKEN, ""))
+	btn.set_meta(META_MEDIA_PATH, path)
+	btn.set_meta(META_SPAWN_TOKEN, token)
+	MenuThumbBaker.name_token(token, label)
+	if not btn.has_node("TileName"):
+		btn.set_meta(META_TILE_TITLE, label)
+		btn.tooltip_text = label
+		_as_spawn_tile(btn)
+		_place_media_corner(btn, (btn.get_meta(&"media_delete") as Button if btn.has_meta(&"media_delete") else null), Control.PRESET_BOTTOM_LEFT)
+		_place_media_corner(btn, (btn.get_meta(&"media_other") as Button if btn.has_meta(&"media_other") else null), Control.PRESET_BOTTOM_RIGHT)
+	else:
+		(btn.get_node("TileName") as Label).text = label
+		btn.tooltip_text = label
+		var art := btn.get_node("Art") as TextureRect
+		if old != token:
+			if _spawn_tile_art.has(old):
+				(_spawn_tile_art[old] as Array).erase(art)
+			if not _spawn_tile_art.has(token):
+				_spawn_tile_art[token] = []
+			(_spawn_tile_art[token] as Array).append(art)
+		art.texture = _thumbs.get_or_request_token(token, false)
+		var blank := btn.get_node_or_null("Blank") as Control
+		if blank != null:
+			blank.visible = art.visible and art.texture == null
+		var stage := _spawn_stage_for(btn)
+		if stage != null:
+			stage.assign_token(btn, btn.get_node("Hole") as Control, art, token)
+	# A pooled tile scrolled onto another file must not keep (or lose) the armed
+	# warning glyph of the one it showed.
+	var del := (btn.get_meta(&"media_delete") as Button if btn.has_meta(&"media_delete") else null)
+	if del != null:
+		if _media_delete_armed == path and not path.is_empty():
+			del.text = String.chr(MenuIcons.ERROR)
+			_media_delete_armed_btn = del
+		else:
+			del.text = String.chr(MenuIcons.DELETE_FOREVER)
+			if _media_delete_armed_btn == del:
+				_media_delete_armed_btn = null
+
+
+## A tile of another list on this view's pages (Kavita's books) that stands one
+## of the player's media while `token` names one, and shows only its flat picture
+## while it is "": the thing stands in the tile's box as on a media tile, and its
+## baked picture lands on `art` when it is made (_fill_spawn_tiles). The picture
+## there is now is returned, null until one is made. The tile is pooled: called
+## at every bind, with whatever the tile stands for now.
+func stand_on_tile(tile: Control, hole: Control, art: TextureRect, token: String) -> Texture2D:
+	var old := str(tile.get_meta(META_SPAWN_TOKEN, ""))
+	tile.set_meta(META_SPAWN_TOKEN, token)
+	if old != token:
+		if _spawn_tile_art.has(old):
+			(_spawn_tile_art[old] as Array).erase(art)
+		if not token.is_empty():
+			if not _spawn_tile_art.has(token):
+				_spawn_tile_art[token] = []
+			(_spawn_tile_art[token] as Array).append(art)
+	if not art.has_meta(&"_stands_watched"):
+		art.set_meta(&"_stands_watched", true)
+		art.tree_exiting.connect(func() -> void:
+			var mine := str(tile.get_meta(META_SPAWN_TOKEN, ""))
+			if _spawn_tile_art.has(mine):
+				(_spawn_tile_art[mine] as Array).erase(art))
+	# A tile that stood nothing and stands nothing asks for no stage.
+	if not (old.is_empty() and token.is_empty()):
+		var stage := _spawn_stage_for(tile)
+		if stage != null:
+			stage.assign_token(tile, hole, art, token)
+		else:
+			art.visible = true
+			hole.visible = false
+	if token.is_empty() or _thumbs == null:
+		return null
+	return _thumbs.get_or_request_token(token, false)
+
+
+## The stage standing things in the tiles of the list `tile` scrolls in, for a
+## tile of another list on this view's pages; null in a flat scene or with live
+## 3D off.
+func tile_stage(tile: Control) -> MenuTileStage:
+	return _spawn_stage_for(tile)
+
+
+## A tile's small button in a corner of its picture, over the box.
+func _place_media_corner(btn: Button, corner_btn: Button, preset: int) -> void:
+	if corner_btn == null or corner_btn.get_parent() != null:
+		return
+	btn.add_child(corner_btn)
+	corner_btn.set_anchors_and_offsets_preset(preset as Control.LayoutPreset, Control.PRESET_MODE_MINSIZE, 6)
+	corner_btn.offset_top -= SPAWN_TILE_NAME
+	corner_btn.offset_bottom -= SPAWN_TILE_NAME
 
 
 func _build_blank_media_row(sig: Signal, root: String, case_kind := "") -> Control:
@@ -3277,7 +3681,7 @@ func _on_media_delete_pressed(path: String, root: String, del: Button) -> void:
 		_media_delete_serial += 1
 		var serial := _media_delete_serial
 		del.text = String.chr(MenuIcons.ERROR)
-		show_notice("Tap again to delete permanently", 3.0)
+		Activity.note("Tap again to delete permanently", ActivityLog.Tone.INFO, 3.0)
 		# The serial, not the path: A armed, B armed, A armed again must not have
 		# A's FIRST timer cut its second arm short.
 		get_tree().create_timer(3.0).timeout.connect(func() -> void:
@@ -3291,10 +3695,10 @@ func _on_media_delete_pressed(path: String, root: String, del: Button) -> void:
 	_media_delete_serial += 1
 	var fname := path.get_file()
 	if RomLibrary.delete_library_entry(path, root):
-		show_notice("Deleted %s" % fname, 2.5)
+		Activity.note("Deleted %s" % fname, ActivityLog.Tone.INFO, 2.5)
 	else:
 		# A file the player has open elsewhere, or a read-only folder on the card.
-		show_notice("Could not delete %s" % fname, 3.0)
+		Activity.note("Could not delete %s" % fname, ActivityLog.Tone.INFO, 3.0)
 
 	if _poster_thumb_cache.erase(path):
 		_poster_thumb_order.erase(path)
@@ -3407,14 +3811,22 @@ func _prepare_menu() -> void:
 	# running mod changes are built in its look behind this curtain, not left as
 	# the shipped primitive until a tile asks and the NEXT launch builds them.
 	var headset := MenuThumbBaker.headset_rules()
-	# Held through the mods' walk and the builds: the room's own curtain lifts as soon as
-	# the room is in (a second, on a desk), and prebuild builds only behind one.
+	# Held through the builds: the room's own curtain lifts as soon as the room is in
+	# (a second, on a desk), and prebuild builds only behind one.
 	var held := headset and LoadingOverlay.is_active()
 	if held:
 		LoadingOverlay.begin(MENU_PREP_OWNER, "Building menu preview", 0.5)
 	if headset:
 		_thumbs.want_changed_things()
-		await _want_mods_things()
+		# What a pack with no previews ADDS (a console's model, a GunCon) is on no
+		# list: its tile asks for it the first time it is shown, and it is built
+		# behind the next curtain. The pages are not walked for it at boot any more
+		# (2026-11-29): that walk built a whole menu's worth behind the curtain once
+		# per mod list, for one legacy pack's tile, and ran a Quest out of memory.
+		var unbaked := ModPreviews.unbaked()
+		if not unbaked.is_empty():
+			print("[SpawnView] %d running mod(s) ship no previews (%s): their things are built when a tile first asks"
+				% [unbaked.size(), ", ".join(unbaked)])
 	await _thumbs.prebuild()
 	if held:
 		LoadingOverlay.end(MENU_PREP_OWNER)
@@ -3423,50 +3835,10 @@ func _prepare_menu() -> void:
 const MENU_PREP_OWNER := &"menu_prep"
 
 
-## The things the running mods ADD (a console's model, a GunCon) are on no shipped
-## list: when the mods change (and only then), the pages are walked hidden behind
-## the curtain for them, and each with no copy yet is built there too. A few
-## seconds, once per mod list; before, each waited for its tile to be seen and was
-## built the launch after.
-const MODS_WALK_FILE := "user://menu_thumbs/mods_walk.txt"
-
-
-func _want_mods_things() -> void:
-	# Only for mods packed with no previews (ModPreviews): one that has them says
-	# what it adds, and want_changed_things has already asked for what does not fit.
-	var unbaked := ModPreviews.unbaked()
-	var stamp := "\n".join(PackedStringArray([str(MenuThumbBaker.VERSION), ",".join(unbaked),
-		",".join(Mods.fingerprint())])).md5_text()
-	if unbaked.is_empty():
-		print("[SpawnView] every running mod ships its previews: no walk through the pages")
-		return
-	if not LoadingOverlay.is_active() \
-			or FileAccess.get_file_as_string(MODS_WALK_FILE).strip_edges() == stamp:
-		return
-	LoadingOverlay.set_phase(MENU_PREP_OWNER, "Looking through the menu for the mods' things", 0.1)
-	_thumbs.hold_builds = true
-	var tokens := await collect_page_tokens()
-	# What the pages' tiles asked for is wanted, not built: wait for the last of
-	# their asks to be taken, then let prebuild build the lot with a count.
-	var until := Time.get_ticks_msec() + 60000
-	while not _thumbs.queue_idle() and Time.get_ticks_msec() < until:
-		LoadingOverlay.set_phase(MENU_PREP_OWNER, "Listing the mods' things (%d left)" % _thumbs.queue_size(), 0.2)
-		await get_tree().process_frame
-	if not _thumbs.queue_idle():
-		print("[SpawnView] the mods' walk let go of the builds with %d asks still queued" % _thumbs.queue_size())
-	_thumbs.hold_builds = false
-	var added := _thumbs.want_own(tokens)
-	print("[SpawnView] the mods' pages stand for %d things: %d to be built behind this curtain" % [tokens.size(), added])
-	var out := FileAccess.open(MODS_WALK_FILE, FileAccess.WRITE)
-	if out != null:
-		out.store_string(stamp)
-		out.close()
-
-
 ## Every token the menu's pages stand for, with every color a tile turns to:
 ## walks the spawn tabs and each system's page as a player would open them.
-## For the ship step (menu_look_probe --copies), and behind the curtain for the
-## things the running mods add (_want_mods_things).
+## For the ship step (menu_look_probe --copies) and the preview bake
+## (DevTools/mods/bake_previews --tokens=walk); never at a player's boot.
 
 
 ## Rows only a headset's menu has: shipped too, though a desk never shows them.
@@ -3513,7 +3885,8 @@ func _collect_tile_tokens(into: Dictionary) -> void:
 		if btn.is_queued_for_deletion():
 			continue
 		var token := str(btn.get_meta(META_SPAWN_TOKEN, ""))
-		if token.is_empty():
+		# A medium's token names a file of the player's own: never shipped.
+		if token.is_empty() or MediaTokens.is_token(token):
 			continue
 		into[token] = true
 		# A power row shows the player's region's model: every region's is shipped.
@@ -3567,11 +3940,13 @@ func _tile_rows(vbox: VBoxContainer) -> void:
 		return
 	var began := Time.get_ticks_usec()
 	var tiled := 0
-	# A page's rows become tiles a few a frame: a tile is about 0.6 ms on a desk
-	# and three or four times that on a Quest, where a frame has only a
-	# millisecond or two to spare, and an 11-tile page was a 70 ms frame. Rows
-	# still waiting are hidden, so the list never shows them as rows.
-	var budget_us := 2000 if MenuThumbBaker._on_quest() and not LoadingOverlay.is_active() else 8000
+	# A page's rows become tiles a few a frame: an 11-tile page was a 70 ms frame
+	# on a Quest, where a frame has only a millisecond or two to spare. Rows still
+	# waiting are hidden, so the list never shows them as rows. A tile measured
+	# 3-3.5 ms on a desk (2026-12-05, an editor build, 295 mods running: its
+	# picture's lookup 1, its three controls 0.8, the move into the flow 0.7, a
+	# color strip 1-2.5; performance.md), not the 0.6 this once said.
+	var budget_us := _tile_budget_us()
 	var flow: HFlowContainer = null
 	for child: Node in vbox.get_children():
 		# A tab that was just cleared still holds what it is about to lose:
@@ -3609,6 +3984,24 @@ func _tile_rows(vbox: VBoxContainer) -> void:
 			btn.remove_meta(META_TILE_WAITING)
 			btn.visible = true
 		tiled += 1
+	MenuFrameCosts.end("tile rows (%d)" % tiled, began if MenuFrameCosts.on else 0)
+
+
+## How long one frame may spend making rows into tiles: a quarter of the display's own frame,
+## so the frame still fits with everything else it draws (the things arriving on their tiles,
+## the room). It was a flat 8 ms on a desk, which is more than a WHOLE frame at 144 Hz and most
+## of one at 72: every frame of a page's fill was late (8 to 12 frames of 18-35 ms on each open
+## of a system's page, measured 2026-12-05), whatever else was fixed. Behind a loading curtain
+## nobody is looking, and it takes what it needs.
+func _tile_budget_us() -> int:
+	if LoadingOverlay.is_active():
+		return 8000
+	if MenuThumbBaker._on_quest():
+		return 2000
+	var hz := DisplayServer.screen_get_refresh_rate()
+	if hz <= 1.0:
+		hz = 60.0
+	return clampi(int(250000.0 / hz), 1500, 4000)
 
 
 ## Rows of `vbox` not made tiles yet: hidden until they are, on the next frame.
@@ -3647,18 +4040,21 @@ const META_TILE_NOTE := &"tile_note"
 var _spawn_stages: Dictionary = {}
 
 
-## Is something drawn over the tiles: the options page for a thing being
-## spawned (a cable's length and color), a dropdown's list, a game's menu? The
-## things standing in their boxes are in the room, behind the menu, and a page
-## laid over their tiles does not hide them by itself: they showed through it
-## as the outlines of their boxes.
+## Is something drawn over the tiles IN the panel: the options page for a thing
+## being spawned (a cable's length and color), a dropdown's list where it has no
+## quad of its own? The things standing in their boxes are in the room, behind
+## the menu, and a page laid over their tiles does not hide them by itself: they
+## showed through it as the outlines of their boxes. A list or card on its own
+## quad in front of the panel (DropdownPanel) hides what is behind it by standing
+## there, and is not counted.
 func _tiles_covered() -> bool:
 	# The page over the menu covers every tile; the card is a quad of its own
 	# in front of them and covers what is behind it by standing there.
 	if is_instance_valid(_spawn_options_panel) and _spawn_options_panel.is_visible_in_tree() \
 			and not _on_options_card():
 		return true
-	if VRDropdown._open_dropdown != null and is_instance_valid(VRDropdown._open_dropdown):
+	# A dropdown's list drawn in the panel; not one on a quad of its own in front of it.
+	if VRDropdown.open_in_panel():
 		return true
 	return _game_tiles != null and _game_tiles._covered()
 
@@ -3688,6 +4084,35 @@ func _spawn_stage_for(btn: Control) -> MenuTileStage:
 	stage.covered = _tiles_covered
 	_spawn_stages[scroll.get_instance_id()] = stage
 	return stage
+
+
+## A tile that is HELD for more but has no colors to show in a strip (a speaker
+## cable's length and plugs, a cord's or an adapter's region, an extension
+## cable's length) wears the palette a game's tile wears for the same, in the
+## picture's corner. Without it nothing said the tile could be held.
+func _mark_hold(btn: Button) -> void:
+	var hold := btn.get_node_or_null("HoldPress") as HoldPress
+	if hold == null or not hold.hold_enabled or btn.has_node("HoldMark"):
+		return
+	var mark := Label.new()
+	mark.name = "HoldMark"
+	mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mark.text = String.chr(MenuIcons.PALETTE)
+	mark.add_theme_font_override("font", MenuIcons.symbols())
+	mark.add_theme_font_size_override("font_size", 22)
+	mark.add_theme_color_override("font_color", MenuTheme.color(&"text_soft"))
+	mark.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	mark.add_theme_constant_override("outline_size", 5)
+	mark.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	mark.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	mark.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	mark.offset_left = -40
+	mark.offset_top = -SPAWN_TILE_NAME - 34
+	mark.offset_right = -8
+	mark.offset_bottom = -SPAWN_TILE_NAME - 4
+	btn.add_child(mark)
+	if not btn.tooltip_text.contains("Hold") and not btn.tooltip_text.contains("hold"):
+		btn.tooltip_text = (btn.tooltip_text + ". " if not btn.tooltip_text.is_empty() else "") + "Hold for more choices."
 
 
 func _as_spawn_tile(btn: Button) -> void:
@@ -3754,6 +4179,8 @@ func _as_spawn_tile(btn: Button) -> void:
 	if btn.has_meta(META_HOLD_VARIANTS):
 		btn.icon = null
 		_lay_variant_strip(btn)
+	else:
+		_mark_hold(btn)
 	# The outlet region a cord or adapter comes in: along the tile's top edge,
 	# not across its picture.
 	var region := btn.get_node_or_null("RegionMark") as Label
@@ -3838,6 +4265,18 @@ func _as_spawn_tile(btn: Button) -> void:
 		var stage := _spawn_stage_for(btn)
 		if stage != null:
 			stage.hover(btn, true))
+	# Pressed down on: if it is let go of over the tile, what stands in it is
+	# what the spawn flies out. Said on button_down because a button says
+	# `pressed` BEFORE `button_up` (BaseButton::on_action_event): said on the way
+	# up, it was heard after the spawn and the NEXT thing spawned flew out of this
+	# tile. Let go of elsewhere there is no spawn, and the tile is forgotten.
+	btn.button_down.connect(func() -> void:
+		var stage := _spawn_stage_for(btn)
+		if stage != null:
+			stage.note_press(btn))
+	btn.button_up.connect(func() -> void:
+		if not btn.is_hovered():
+			MenuTileStage.forget_press(btn))
 	btn.mouse_exited.connect(func() -> void:
 		if _pointed_tile == btn:
 			_pointed_tile = null
@@ -3907,7 +4346,11 @@ func _power_items() -> Array:
 	# BatteryCell's labels, picked by holding its row.
 	return all + [["AA Battery", "battery_aa", BatteryCell.variants_for("AA")],
 		["AAA Battery", "battery_aaa", BatteryCell.variants_for("AAA")],
-		["C Battery", "battery_c", BatteryCell.variants_for("C")]]
+		["C Battery", "battery_c", BatteryCell.variants_for("C")],
+		["D Battery", "battery_d", BatteryCell.variants_for("D")],
+		["9V Battery", "battery_9v", BatteryCell.variants_for("9V")],
+		["CR2032 Coin Cell", "battery_cr2032", BatteryCell.variants_for("CR2032")],
+		["CR2025 Coin Cell", "battery_cr2025", BatteryCell.variants_for("CR2025")]]
 
 
 ## What a press of a region row spawns: the row's MAKE DEFAULT pick while it lists
@@ -3983,7 +4426,9 @@ func _show_region_spawn_options(row: Dictionary) -> void:
 	var chosen := {"v": _power_row_default(row)}
 	vbox.add_child(MenuStyle.header("Outlet Region"))
 	var group := ButtonGroup.new()
-	var list := MenuStyle.vbox(8)
+	# On the card each model is a picture of it; on the page over the menu, a row.
+	var pictures := _card_pictures()
+	var list: Container = _picture_flow("Variants") if pictures else MenuStyle.vbox(8)
 	list.name = "Variants"
 	vbox.add_child(list)
 	var make_default := MenuStyle.row_button("  MAKE DEFAULT", 22, 0, 64, false)
@@ -3994,17 +4439,26 @@ func _show_region_spawn_options(row: Dictionary) -> void:
 		make_default.disabled = is_default
 		make_default.text = "  DEFAULT FOR THIS ROW" if is_default else "  MAKE DEFAULT"
 	for v: Dictionary in row.get("variants", []):
-		var tile := Button.new()
+		var tile: Button = null
 		var kind := MainsRegions.plug_type(str(v.get("plug", "")))
-		tile.text = "  %s    %s%s" % [PowerSpawnRows.mark_of(v), str(v["label"]),
-			"  (%s)" % kind if not kind.is_empty() else ""]
-		tile.custom_minimum_size = Vector2(0, 64)
-		tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		tile.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		tile.add_theme_font_override("font", MenuIcons.symbols())
-		tile.add_theme_font_size_override("font_size", 22)
-		tile.toggle_mode = true
-		tile.button_group = group
+		if pictures:
+			# The region's outlet glyph leads the name, as it does on the row.
+			var shown := _picture_choice("%s %s%s" % [PowerSpawnRows.mark_of(v), str(v["label"]),
+				" (%s)" % kind if not kind.is_empty() else ""], str(v.get("token", "")),
+				Color(0, 0, 0, 0), group, "%s (%s)" % [str(row.get("label", "")), str(v["label"])])
+			(shown.get_node("Caption") as Label).add_theme_font_override("font", MenuIcons.symbols())
+			tile = shown
+		else:
+			tile = Button.new()
+			tile.text = "  %s    %s%s" % [PowerSpawnRows.mark_of(v), str(v["label"]),
+				"  (%s)" % kind if not kind.is_empty() else ""]
+			tile.custom_minimum_size = Vector2(0, 64)
+			tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			tile.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			tile.add_theme_font_override("font", MenuIcons.symbols())
+			tile.add_theme_font_size_override("font_size", 22)
+			tile.toggle_mode = true
+			tile.button_group = group
 		tile.button_pressed = str(v["id"]) == str((chosen["v"] as Dictionary).get("id", ""))
 		tile.pressed.connect(func() -> void:
 			chosen["v"] = v
@@ -4441,7 +4895,9 @@ func _flush_landed_art() -> void:
 			var cat_index := int(model.get("index", -1))
 			hit = cat_index >= 0 and ids.has(romm_catalog.rom_id_at(cat_index))
 		if hit:
-			_romm_list.rebind_index(i)
+			# Tiles take the art alone; a row of the classic list is bound whole.
+			if _game_tiles == null or not _game_tiles.refresh_art(i):
+				_romm_list.rebind_index(i)
 
 
 func _system_label(systemid: String) -> String:
@@ -4549,6 +5005,9 @@ func _close_game_detail_panel() -> void:
 
 ## Whether this platform's ROM rows open a sub-menu when held.
 static func _has_spawn_options(systemid: String) -> bool:
+	# A system with added bodies always has a body to pick.
+	if ModCartShells.has_added(systemid):
+		return true
 	# A mod's shells: only when there is something to choose between.
 	if ModCartShells.has(systemid):
 		return ModCartShells.bodies(systemid).size() > 1 or ModCartShells.tintable(systemid)
@@ -4564,6 +5023,15 @@ const OPTIONS_CARD := preload("res://Scenes/UI/spawn_options_card.tscn")
 ## is on a 3D panel; and the tile it was opened from, in the panel's pixels.
 var _options_popout: DropdownPanel = null
 var _options_anchor := Rect2()
+## With live 3D on, a held card's picture choices stand their things in boxes
+## behind holes in the card (MenuTileStage), so the card stands this far off the
+## menu and its boxes go at most this deep: a box behind the card ran into the
+## menu at the usual 3.5 cm, and a console's needs about 6 (a choice's picture
+## is 9 cm across). The menu tile's own thing, lifted toward the eye as it is
+## pointed at, also stops short of the card there instead of poking through it.
+const CARD_3D_Z := 0.09
+const CARD_3D_DEPTH := 0.075
+var _card_stage: MenuTileStage = null
 
 
 ## Where a held tile's question goes: a card in front of the tile, on a 3D
@@ -4580,6 +5048,14 @@ func _open_spawn_options_panel(title: String) -> VBoxContainer:
 			host.add_child(_options_popout)
 		var card := _options_popout.card_ui() as SpawnOptionsCard
 		if card != null:
+			var live := MenuTileStage.enabled() and _thumbs != null
+			_options_popout.z_offset = CARD_3D_Z if live else DropdownPanel.Z_OFFSET
+			_options_popout.set_see_through(live)
+			# The held tile was pointed at, so its thing is lifted out of the panel,
+			# where the card's boxes now stand: back into its own box with it.
+			for node: Node in host.get_children():
+				if node is MenuTileStage:
+					(node as MenuTileStage).clear_hover()
 			if not card.close_requested.is_connected(_close_spawn_options_panel):
 				card.close_requested.connect(_close_spawn_options_panel)
 				card.content_resized.connect(func() -> void: _fit_options_card.call_deferred())
@@ -4615,6 +5091,9 @@ func _open_spawn_options_panel(title: String) -> VBoxContainer:
 
 
 func _close_spawn_options_panel() -> void:
+	if is_instance_valid(_card_stage):
+		_card_stage.put_away()
+	_card_stage = null
 	# The card's panel is the card's own: it is emptied and put away, not freed.
 	if _on_options_card():
 		_options_popout.hide_panel()
@@ -4641,11 +5120,16 @@ func _fit_options_card() -> void:
 		return
 	var card := _options_popout.card_ui() as SpawnOptionsCard
 	_dress_options_card(card.content())
+	# What stands at the card's foot (SPAWN) is dressed as what is on it.
+	var foot := card.panel().find_child("Foot", true, false) as Control
+	if foot != null and foot.visible:
+		_dress_options_card(foot)
 	_options_popout.show_card_for(host, _options_anchor, card.wanted_px(host.viewport_size.y - 80.0))
 
 
-## The color wheel's width on the card.
+## The color wheel's width on the card, and the room a slider's value is given.
 const CARD_WHEEL := 190.0
+const CARD_VALUE := 42.0
 
 
 ## The same rows on a card a third the menu's width. Every question was built
@@ -4680,14 +5164,30 @@ func _dress_options_card(content: Control) -> void:
 			for part: Node in mixer.get_children():
 				if part != wheel and part is Control:
 					(part as Control).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					# The sliders' names, which share one width (_add_custom_shell): the
+					# width of the longest at the card's smaller text, so the sliders
+					# beside them get what that gives back.
+					var named: Array[Label] = []
+					var name_width := 0.0
 					for label: Node in part.find_children("*", "Label", true, false):
-						(label as Label).add_theme_font_size_override("font_size", 15)
-						if (label as Label).custom_minimum_size.x > 90.0:
-							(label as Label).custom_minimum_size.x = 90.0
+						var shown := label as Label
+						shown.add_theme_font_size_override("font_size", 15)
+						if shown.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT and shown.custom_minimum_size.x > CARD_VALUE:
+							# A slider's value ("212°", "100%"): the room that takes at this size.
+							shown.custom_minimum_size.x = CARD_VALUE
+						elif shown.custom_minimum_size.x > 90.0:
+							named.append(shown)
+							name_width = maxf(name_width, shown.get_theme_font("font").get_string_size(
+								shown.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 6.0)
+					for shown: Label in named:
+						shown.custom_minimum_size.x = minf(name_width, 90.0)
 					for slider: Node in part.find_children("*", "HSlider", true, false):
 						(slider as Control).custom_minimum_size.x = 90.0
 	for node: Node in content.find_children("*", "Button", true, false):
 		var btn := node as Button
+		# Drawn by themselves at a size of their own: not a row to be made a card's height.
+		if btn is CartBodyTile or btn is ShellSwatch:
+			continue
 		if btn.name == &"SpawnVariant":
 			for state: String in ["normal", "hover", "pressed"]:
 				btn.remove_theme_stylebox_override(state)
@@ -4723,6 +5223,96 @@ func _held_tile_rect() -> Rect2:
 	return Rect2(middle.get_center(), Vector2.ZERO)
 
 
+## Are a held card's choices pictures of what each gives? On the pop-out card,
+## where a tile was held to ask; the page laid over the menu (Classic, a flat
+## scene) keeps its painted bars.
+func _card_pictures() -> bool:
+	return _thumbs != null and _on_options_card()
+
+
+## One choice on a held tile's card, as a picture of what it gives: the spawn
+## token's own picture, the one its menu tile wears (shipped, a mod's, or baked
+## here), landing through _fill_spawn_tiles like any tile's. Until there is one,
+## and for a thing none is made of, a square of `color`. `said` is what the
+## loading screen calls the thing if it has to be built.
+func _picture_choice(label: String, token: String, color: Color, group: ButtonGroup, said := "") -> CartBodyTile:
+	var tile := CartBodyTile.create(label, group)
+	tile.plain(color)
+	if token.is_empty():
+		return tile
+	if not said.is_empty() and MenuThumbBaker.token_name(token) != said:
+		MenuThumbBaker.name_token(token, said)
+	var art := tile.picture()
+	if not _spawn_tile_art.has(token):
+		_spawn_tile_art[token] = []
+	(_spawn_tile_art[token] as Array).append(art)
+	art.tree_exiting.connect(func() -> void:
+		if _spawn_tile_art.has(token):
+			(_spawn_tile_art[token] as Array).erase(art))
+	var tex := _thumbs.get_or_request_token(token, _bake_shipped)
+	tile.show_texture(tex)
+	if tex == null:
+		print("[Menu] options card: %s (%s) has no picture yet, asked for" % [label, token])
+	_stand_on_choice(tile, art, token)
+	return tile
+
+
+## The stage standing the card's picture choices' things, made with its first
+## choice; null off the card, in a flat scene or with live 3D off.
+func _card_stage_for() -> MenuTileStage:
+	if is_instance_valid(_card_stage):
+		return _card_stage
+	if not _card_pictures() or not MenuTileStage.enabled():
+		return null
+	var screen := _options_popout.screen()
+	var card := _options_popout.card_ui() as SpawnOptionsCard
+	if screen == null or card == null:
+		return null
+	_card_stage = MenuTileStage.new()
+	_card_stage.name = "CardTileStage"
+	_card_stage.depth_cap = CARD_3D_DEPTH
+	screen.add_child(_card_stage)
+	_card_stage.setup(screen, card.content(), _thumbs)
+	print("[Menu] options card: its choices stand in 3D (boxes up to %.3f m deep, card %.3f m off the menu)"
+		% [CARD_3D_DEPTH, _options_popout.z_offset])
+	return _card_stage
+
+
+## A picture choice on the card is a tile of its own: its thing stands in a box
+## behind a hole where its picture is, and comes forward when pointed at, as a
+## menu tile's does. The picture stays until the thing has been made.
+func _stand_on_choice(tile: CartBodyTile, art: TextureRect, token: String) -> void:
+	var stage := _card_stage_for()
+	if stage == null:
+		return
+	var hole := ColorRect.new()
+	hole.name = "Hole"
+	hole.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hole.material = SpawnGameTiles._hole_material()
+	hole.position = art.position
+	hole.size = art.size
+	hole.visible = false
+	tile.add_child(hole)
+	tile.move_child(hole, art.get_index() + 1)
+	stage.assign_token(tile, hole, art, token)
+	tile.mouse_entered.connect(func() -> void:
+		if is_instance_valid(_card_stage):
+			_card_stage.hover(tile, true))
+	tile.mouse_exited.connect(func() -> void:
+		if is_instance_valid(_card_stage):
+			_card_stage.hover(tile, false))
+
+
+## The box a card's picture choices wrap in.
+static func _picture_flow(p_name: String) -> HFlowContainer:
+	var flow := HFlowContainer.new()
+	flow.name = p_name
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.add_theme_constant_override("h_separation", 8)
+	flow.add_theme_constant_override("v_separation", 8)
+	return flow
+
+
 ## A button painted in the colour it stands for. `group` makes it one of a set
 ## of which the chosen one wears a bright border.
 static func _swatch_button(text: String, color: Color, group: ButtonGroup = null) -> Button:
@@ -4755,75 +5345,155 @@ static func _paint_swatch(btn: Button, color: Color) -> void:
 		btn.add_theme_stylebox_override(state, chosen)
 
 
+## What the Shell heading reads while nothing else is chosen or pointed at.
+const AUTO_SHELL_NAME := "Auto (from the ROM)"
+## Between a palette's standard, released and never-used shells, beside the
+## swatches' own spacing.
+const SHELL_GROUP_GAP := 6.0
+## The box the shell's heading, swatches and mixer are in.
+const SHELL_SECTION := &"ShellSection"
+
+
 ## Shell, and for an N64, Super NES or Game Boy the body, of a cartridge (an NES
 ## cartridge has one body, so only its shell: grey, or the Zelda gold). Picked
 ## and then SPAWN is pressed; `spawn` takes the options dictionary. The swatches are
 ## the colors of what `rom_path` will spawn as (_shell_palettes) -- the system's own
 ## CartridgeColor palette, a Game Boy or Game Boy Color cartridge both shells', the
-## Game Boy Camera only its own -- then a colour the player mixes.
+## Game Boy Camera only its own -- and a color the player mixes.
+##
+## Bodies are chips in a row that wraps, so a system may have any number of them.
+## Shells are squares of their plastic (ShellSwatch), the name of the one chosen
+## or pointed at read beside the heading; Custom's wheel and sliders open under
+## its swatch only while it is the choice. SPAWN is at the card's foot, under the
+## scroll: it was the last row of fourteen, below the fold.
 func _show_cart_spawn_options(systemid: String, label: String, spawn: Callable, rom_path := "") -> void:
 	var vbox := _open_spawn_options_panel(label)
 	var chosen := {"shell_preset": "", "shell_color": "", "shell_flake": false, "body_region": ""}
-	var auto_color := Color(0.18, 0.18, 0.35)
 
-	# A mod's shells are only offered colours when it said what they go on. Made
+	# A mod's shells are only offered colors when it said what they go on. Made
 	# before the Body row, whose choice can turn a cartridge into a camera and so
 	# refill the swatches.
 	var shell_group := ButtonGroup.new()
-	var auto_shell: Button = null
+	var auto_shell: ShellSwatch = null
 	var swatches: VBoxContainer = null
-	if not ModCartShells.has(systemid) or ModCartShells.tintable(systemid):
-		auto_shell = _swatch_button("Auto (from the ROM)", auto_color, shell_group)
+	var shell_name: Label = null
+	if not ModCartShells.has(systemid) or ModCartShells.tintable(systemid) 			or ModCartShells.added_tintable(systemid):
+		auto_shell = ShellSwatch.create(AUTO_SHELL_NAME, Color.BLACK, shell_group, ShellSwatch.Kind.AUTO)
+		auto_shell.name = "ShellAuto"
 		auto_shell.button_pressed = true
 		auto_shell.pressed.connect(_pick_shell.bind(chosen, "", "", false))
-		swatches = MenuStyle.vbox(10)
+		swatches = MenuStyle.vbox(6)
+		swatches.name = "ShellSwatches"
+		shell_name = MenuStyle.label(AUTO_SHELL_NAME, MenuTheme.metric(&"hint_font"), MenuTheme.color(&"text_soft"))
+		shell_name.name = "ShellName"
+		shell_name.set_meta(ShellSwatch.CHOSEN_NAME, AUTO_SHELL_NAME)
+		shell_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		shell_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		shell_name.clip_text = true
+		auto_shell.name_on(shell_name)
+
+	# With Live 3D tiles on, every body is a picture of the cartridge in it and
+	# in the shell chosen so far; a system with one body gets that one picture.
+	var pictures: CartBodyPictures = null
+	if CartBodyPictures.wanted(_thumbs) and ExpansionCatalog.adapter_for_rom(rom_path).is_empty():
+		pictures = CartBodyPictures.new()
+		pictures.setup(_thumbs, systemid, rom_path, label)
+		add_child(pictures)
+		chosen["on_shell"] = func() -> void:
+			if is_instance_valid(pictures):
+				pictures.set_shell(str(chosen["shell_preset"]), str(chosen["shell_color"]), bool(chosen["shell_flake"]))
+	print("[Menu] cart hold card: %s %s, bodies as %s" % [systemid, rom_path.get_file(),
+		"pictures" if pictures != null else "chips"])
 
 	# The first body is the default, and leaves body_region empty.
 	var body_options: Array = []
 	if ModCartShells.has(systemid):
 		var mod_bodies := ModCartShells.bodies(systemid)
 		if mod_bodies.size() > 1:
-			body_options = [["Auto (from the ROM)", ""]]
+			body_options = [["Auto", ""]]
 			for mod_body: Dictionary in mod_bodies:
 				body_options.append([str(mod_body["label"]), str(mod_body["id"])])
 	elif systemid == "n64":
-		body_options = [["Auto (from the ROM)", ""],
+		body_options = [["Auto", ""],
 				["USA / PAL", N64CartShell.REGION_USA], ["Japan", N64CartShell.REGION_JPN]]
 	elif systemid == SnesCartShell.SYSTEMID:
-		body_options = [["Auto (from the ROM)", ""],
+		body_options = [["Auto", ""],
 				["Type A (groove)", SnesCartShell.TYPE_A], ["Type B (recess)", SnesCartShell.TYPE_B],
 				["Super Famicom / PAL", SnesCartShell.SFC]]
 	elif GbCartShell.is_shell(systemid):
-		body_options = [["Auto (from the ROM)", ""], ["Game Boy", GbcCartShell.BODY_GB],
+		body_options = [["Auto", ""], ["Game Boy", GbcCartShell.BODY_GB],
 				["Game Boy Color (clear)", GbcCartShell.BODY_GBC],
 				["Game Boy Camera", GbCameraShell.BODY_CAMERA]]
+	# Added bodies are listed after the defaults. A system with a single default body
+	# gets a Standard button, so the player can still choose that body for a ROM that
+	# a mod claims.
+	var added_bodies := ModCartShells.added_bodies(systemid)
+	if not added_bodies.is_empty():
+		if body_options.is_empty():
+			body_options = [["Auto", ""], ["Standard", ModCartShells.STANDARD_BODY]]
+		for added: Dictionary in added_bodies:
+			body_options.append([str(added["label"]), str(added["id"])])
 	if not body_options.is_empty():
 		vbox.add_child(MenuStyle.header("Body"))
-		var bodies := GridContainer.new()
+		var bodies := HFlowContainer.new()
 		bodies.name = "Bodies"
-		bodies.columns = 4
 		bodies.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		bodies.add_theme_constant_override("h_separation", 10)
-		bodies.add_theme_constant_override("v_separation", 10)
+		bodies.add_theme_constant_override("h_separation", 8)
+		bodies.add_theme_constant_override("v_separation", 8)
 		vbox.add_child(bodies)
 		var body_group := ButtonGroup.new()
 		for body: Array in body_options:
-			var body_btn := _swatch_button(body[0], auto_color, body_group)
+			var body_btn: Button = null
+			if pictures != null:
+				var tile := CartBodyTile.create(body[0], body_group)
+				pictures.add(tile, body[1])
+				body_btn = tile
+			else:
+				body_btn = Button.new()
+				body_btn.text = body[0]
+				body_btn.theme_type_variation = &"Chip"
+				body_btn.custom_minimum_size.y = MenuTheme.metric(&"chip_height")
+				body_btn.toggle_mode = true
+				body_btn.button_group = body_group
 			body_btn.button_pressed = body[1] == ""
+			if body[1] == "":
+				body_btn.tooltip_text = "The body this ROM's cartridge came in"
 			body_btn.pressed.connect(func() -> void:
 				chosen["body_region"] = body[1]
 				if swatches != null:
-					_fill_shell_swatches(swatches, systemid, rom_path, chosen, auto_shell))
+					_fill_shell_swatches(swatches, systemid, rom_path, chosen, auto_shell, shell_name))
 			bodies.add_child(body_btn)
+	elif pictures != null:
+		# One body: no choice to make, and still the picture the colors are tried on.
+		var only := CartBodyTile.create("")
+		only.name = "ShellPreview"
+		only.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		vbox.add_child(only)
+		pictures.add(only, "")
 
 	if swatches != null:
-		vbox.add_child(MenuStyle.header("Shell"))
-		vbox.add_child(auto_shell)
-		vbox.add_child(swatches)
-		_fill_shell_swatches(swatches, systemid, rom_path, chosen, auto_shell)
-		_add_custom_shell(vbox, shell_group, chosen)
+		# Everything about the shell in one box, shown while the chosen body takes
+		# a color (_fill_shell_swatches).
+		var section := MenuStyle.vbox(10)
+		section.name = SHELL_SECTION
+		vbox.add_child(section)
+		var shell_head := MenuStyle.hbox(12)
+		shell_head.add_child(MenuStyle.header("Shell"))
+		shell_head.add_child(shell_name)
+		section.add_child(shell_head)
+		var own := HFlowContainer.new()
+		own.name = "ShellOwn"
+		own.add_theme_constant_override("h_separation", 6)
+		own.add_theme_constant_override("v_separation", 6)
+		section.add_child(own)
+		own.add_child(auto_shell)
+		_add_custom_shell(section, own, shell_group, chosen, shell_name)
+		section.add_child(swatches)
+		_fill_shell_swatches(swatches, systemid, rom_path, chosen, auto_shell, shell_name)
 
-	vbox.add_child(MenuStyle.spacer(6))
+	var foot := _spawn_options_foot(vbox)
+	if foot == vbox:
+		vbox.add_child(MenuStyle.spacer(6))
 	var go := MenuStyle.row_button("  +  SPAWN", 26, 0, 80, false)
 	go.name = "SpawnVariant"
 	go.add_theme_stylebox_override("normal", MenuStyle.rounded(MenuStyle.COLOR_BTN_DL, 8))
@@ -4835,20 +5505,33 @@ func _show_cart_spawn_options(systemid: String, label: String, spawn: Callable, 
 				options[key] = value
 		_close_spawn_options_panel()
 		spawn.call(options))
-	vbox.add_child(go)
+	foot.add_child(go)
+
+
+## Where an options panel's SPAWN goes: the card's foot, which does not scroll
+## with the choices, or the end of the rows on the page that covers the menu
+## (the Classic theme, and a menu with no panel to hang a card on).
+func _spawn_options_foot(rows: VBoxContainer) -> Container:
+	if _on_options_card():
+		return (_options_popout.card_ui() as SpawnOptionsCard).foot()
+	return rows
 
 
 ## The palettes a hold menu offers, [title, palette] each: the Game Boy Camera's
 ## own colors on a camera, and on a cartridge the system's, which for the game's
 ## Game Boy shells are both shells' (a swatch brings its shell's body). Never the
 ## camera's on a cartridge or a cartridge's on the camera.
-static func _shell_palettes(systemid: String, camera: bool) -> Array:
+static func _shell_palettes(systemid: String, camera: bool, model := "") -> Array:
 	if camera:
 		return [["Game Boy Camera", CartridgeColor.get_palette(GbCameraShell.PALETTE)]]
+	# An added body offers only its row's colours.
+	if ModCartShells.is_added_body(systemid, model):
+		var added := CartridgeColor.get_palette(ModCartShells.palette_key(systemid, model))
+		return [["", added]] if added != null else []
 	if GbCartShell.is_shell(systemid) and not ModCartShells.has(systemid):
 		return [["Game Boy", CartridgeColor.get_palette(GbCartShell.SYSTEMID)],
 				["Game Boy Color", CartridgeColor.get_palette(GbcCartShell.PALETTE)]]
-	# Null for a mod's shells that came with no colours of their own.
+	# Null for a mod's shells that came with no colors of their own.
 	var own := CartridgeColor.get_palette(systemid)
 	return [["", own]] if own != null else []
 
@@ -4863,72 +5546,132 @@ static func _spawns_camera(systemid: String, rom_path: String, body_region: Stri
 
 
 ## A hold menu's shell swatches, into `box`, for what `chosen` spawns. Asked again
-## on every Body pick, and refilled only when it turns a cartridge into the camera
-## or back; a swatch that goes with the old ones gives the choice back to Auto.
+## on every Body pick, and refilled only when the palette changes: a cartridge
+## turns into the camera or back, or the pick moves to or from a body that a mod
+## added. A swatch that goes with the old ones gives the choice back to Auto.
+## `readout` is the label beside the Shell heading, which each swatch names itself on.
 static func _fill_shell_swatches(box: VBoxContainer, systemid: String, rom_path: String,
-		chosen: Dictionary, auto_shell: Button) -> void:
+		chosen: Dictionary, auto_shell: Button, readout: Label = null) -> void:
+	# The colors go with the body: one that would not be painted is offered none,
+	# and a color picked for the body before it is dropped.
+	var section := box.get_parent() as Control
+	if section != null and section.name == SHELL_SECTION:
+		var takes := _body_takes_color(systemid, rom_path, str(chosen["body_region"]))
+		if section.visible != takes:
+			print("[Menu] cart hold card: %s body '%s' %s" % [systemid, str(chosen["body_region"]),
+				"takes a color" if takes else "takes no color, the shell choices are put away"])
+		section.visible = takes
+		if not takes and not (str(chosen["shell_preset"]).is_empty() and str(chosen["shell_color"]).is_empty()):
+			auto_shell.button_pressed = true
+			_pick_shell(chosen, "", "", false)
+		# And the player's own color with it: a body whose mod said its palette is
+		# all it comes in has no Custom swatch, and a color mixed before is dropped.
+		var custom := section.find_child("ShellCustom", true, false) as Button
+		if custom != null:
+			var mixes := _body_mixes(systemid, rom_path, str(chosen["body_region"]))
+			if custom.visible != mixes:
+				print("[Menu] cart hold card: %s body '%s' %s" % [systemid, str(chosen["body_region"]),
+					"takes a mixed color" if mixes else "comes in its palette only, the mixer is put away"])
+			custom.visible = mixes
+			if not mixes and not str(chosen["shell_color"]).is_empty():
+				auto_shell.button_pressed = true
+				_pick_shell(chosen, "", "", false)
 	var camera := _spawns_camera(systemid, rom_path, str(chosen["body_region"]))
-	if box.has_meta(&"camera") and bool(box.get_meta(&"camera")) == camera:
+	# The swatches change when the pick moves to a body with a different palette.
+	var model := RetroCartridge.body_model_for(systemid, rom_path, str(chosen["body_region"]), &"")
+	var key := "camera" if camera else ModCartShells.palette_key(systemid, model)
+	if box.has_meta(&"palette") and str(box.get_meta(&"palette")) == key:
 		return
-	box.set_meta(&"camera", camera)
+	box.set_meta(&"palette", key)
 	if not str(chosen["shell_preset"]).is_empty():
 		auto_shell.button_pressed = true
 		_pick_shell(chosen, "", "", false)
 	for child in box.get_children():
 		box.remove_child(child)
 		child.queue_free()
-	for entry: Array in _shell_palettes(systemid, camera):
+	for entry: Array in _shell_palettes(systemid, camera, model):
 		var palette: CartridgeShellPalette = entry[1]
-		for section: Array in [
-				["Standard", CartridgeShellPreset.Availability.STANDARD],
-				["Released", CartridgeShellPreset.Availability.RELEASED],
-				# Offered by Nintendo and never used: listed after the released ones,
-				# untitled.
-				["", CartridgeShellPreset.Availability.OFFERED_ONLY]]:
-			var presets := palette.with_availability(section[1])
+		# Titled only where there are several to tell apart (a Game Boy's two shells).
+		if not str(entry[0]).is_empty():
+			box.add_child(MenuStyle.hint(entry[0]))
+		# One wrapping run of a palette's shells: the standard plastic, the ones a
+		# release used, then those offered by Nintendo and never used, a gap between
+		# each. A line and a caption for each was three rows to hold one grey square.
+		var row := HFlowContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("h_separation", 6)
+		row.add_theme_constant_override("v_separation", 6)
+		box.add_child(row)
+		for availability: CartridgeShellPreset.Availability in [
+				CartridgeShellPreset.Availability.STANDARD,
+				CartridgeShellPreset.Availability.RELEASED,
+				CartridgeShellPreset.Availability.OFFERED_ONLY]:
+			var presets := palette.with_availability(availability)
 			if presets.is_empty():
 				continue
-			var title: String = section[0]
-			if not entry[0].is_empty() and not title.is_empty():
-				title = "%s, %s" % [entry[0], title.to_lower()]
-			if not title.is_empty():
-				box.add_child(MenuStyle.hint(title))
-			var grid := GridContainer.new()
-			grid.columns = 4
-			grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			grid.add_theme_constant_override("h_separation", 10)
-			grid.add_theme_constant_override("v_separation", 10)
-			box.add_child(grid)
+			if row.get_child_count() > 0:
+				var gap := Control.new()
+				gap.custom_minimum_size = Vector2(SHELL_GROUP_GAP, ShellSwatch.SIDE)
+				gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				row.add_child(gap)
 			for preset: CartridgeShellPreset in presets:
-				# A two-tone shell is shown by its front half, the one facing the player.
-				var shown := palette.find(preset.front) if preset.is_two_tone() else preset
-				var swatch := _swatch_button(preset.display_name,
-					(shown if shown != null else preset).color, auto_shell.button_group)
+				var swatch := ShellSwatch.of_preset(preset, palette, auto_shell.button_group)
 				swatch.pressed.connect(_pick_shell.bind(chosen, String(preset.id), "", false))
-				grid.add_child(swatch)
+				swatch.name_on(readout)
+				row.add_child(swatch)
+
+
+## Whether the body `body_region` gives this ROM is painted in a shell color at
+## all, asked the way the cartridge itself decides (RetroCartridge._paint_model):
+## the camera wears its own colors, and any other body the finish
+## ModCartShells.shell_finish names for its model, which is none for a mod's
+## body that said nothing of its plastic.
+static func _body_takes_color(systemid: String, rom_path: String, body_region: String) -> bool:
+	if _spawns_camera(systemid, rom_path, body_region):
+		return true
+	var model := RetroCartridge.body_model_for(systemid, rom_path, body_region, &"")
+	return not ModCartShells.shell_finish(systemid, rom_path, model, "").is_empty()
+
+
+## Whether the body `body_region` gives this ROM is offered a color of the
+## player's own mixing beside its palette (ModCartShells.mixes). The camera is the
+## game's whoever holds the system, and always is.
+static func _body_mixes(systemid: String, rom_path: String, body_region: String) -> bool:
+	if _spawns_camera(systemid, rom_path, body_region):
+		return true
+	return ModCartShells.mixes(systemid, RetroCartridge.body_model_for(systemid, rom_path, body_region, &""))
 
 
 ## One shell choice replaces the last: a preset id, or a mixed "#rrggbb" and
-## whether it is metal flake. Empty preset and colour is Auto.
+## whether it is metal flake. Empty preset and color is Auto. `chosen`'s
+## "on_shell", where the card has pictures of its bodies, is told.
 static func _pick_shell(chosen: Dictionary, preset: String, color: String, flake: bool) -> void:
 	chosen["shell_preset"] = preset
 	chosen["shell_color"] = color
 	chosen["shell_flake"] = flake
+	if chosen.has("on_shell"):
+		(chosen["on_shell"] as Callable).call()
 
 
-## A colour of the player's own: a swatch in the shell group wearing it, and
-## below it a colour wheel with the hue, saturation and brightness sliders and a
-## Metal flakes switch beside it. The wheel shows hue and saturation at a glance
-## and picks both in one drag; the sliders set each exactly, and the two follow
-## each other. Not Godot's ColorPicker, whose wheel and fields are sized for a
-## mouse, whose hex field wants a keyboard, and whose eyedropper cannot see out of
-## a headset. Touching any of them picks the swatch; so does pressing it.
-func _add_custom_shell(vbox: VBoxContainer, shell_group: ButtonGroup, chosen: Dictionary) -> void:
-	vbox.add_child(MenuStyle.hint("Custom"))
-	var swatch := _swatch_button("", CUSTOM_SHELL_START, shell_group)
+## A color of the player's own: a swatch in the shell group, beside Auto in
+## `own`, wearing the color inside a ring of hues, and under that row a color
+## wheel with the hue, saturation and brightness sliders and a Metal flakes
+## switch beside it. The mixer is there only while Custom is the choice: open on
+## every card it was most of the card's height, for the one player in ten who
+## mixes. The wheel shows hue and saturation at a glance and picks both in one
+## drag; the sliders set each exactly, and the two follow each other. Not Godot's
+## ColorPicker, whose wheel and fields are sized for a mouse, whose hex field
+## wants a keyboard, and whose eyedropper cannot see out of a headset. Touching
+## any of them picks the swatch; so does pressing it.
+func _add_custom_shell(vbox: VBoxContainer, own: Container, shell_group: ButtonGroup,
+		chosen: Dictionary, readout: Label) -> void:
+	var swatch := ShellSwatch.create("", CUSTOM_SHELL_START, shell_group, ShellSwatch.Kind.CUSTOM)
 	swatch.name = "ShellCustom"
-	vbox.add_child(swatch)
+	own.add_child(swatch)
+	swatch.name_on(readout)
 	var mixer := MenuStyle.hbox(28)
+	mixer.name = "ShellMixer"
+	mixer.visible = false
 	vbox.add_child(mixer)
 	var wheel := HsvWheel.create(CUSTOM_SHELL_WHEEL)
 	wheel.name = "ShellWheel"
@@ -4937,6 +5680,7 @@ func _add_custom_shell(vbox: VBoxContainer, shell_group: ButtonGroup, chosen: Di
 	mixer.add_child(controls)
 	var sliders: Array[HSlider] = []
 	var readouts: Array[Label] = []
+	var names: Array[Label] = []
 	for row: Array in [["Hue", "ShellHue", 359.0, CUSTOM_SHELL_START.h * 360.0],
 			["Saturation", "ShellSaturation", 100.0, CUSTOM_SHELL_START.s * 100.0],
 			["Brightness", "ShellBrightness", 100.0, CUSTOM_SHELL_START.v * 100.0]]:
@@ -4946,6 +5690,22 @@ func _add_custom_shell(vbox: VBoxContainer, shell_group: ButtonGroup, chosen: Di
 		slider.value = row[3]
 		sliders.append(slider)
 		readouts.append(parts[1])
+		if parts.size() > 2:
+			names.append(parts[2])
+	# Where a row is name, slider, value on one line, the SLIDER takes the room
+	# the row has and the names are one width, so the three sliders line up: the
+	# name took it before and left a short slider beside a gap.
+	var name_width := 0.0
+	for shown: Label in names:
+		# By its text: a label that may wrap says its least width is no width.
+		name_width = maxf(name_width, shown.get_theme_font("font").get_string_size(shown.text,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, shown.get_theme_font_size("font_size")).x + 4.0)
+	for shown: Label in names:
+		shown.size_flags_horizontal = Control.SIZE_FILL
+		shown.custom_minimum_size.x = name_width
+	if not names.is_empty():
+		for slider in sliders:
+			slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var flake := MenuStyle.switch_row(controls, "Metal flakes", false, 22, 56)
 	flake.name = "ShellFlake"
 
@@ -4953,8 +5713,9 @@ func _add_custom_shell(vbox: VBoxContainer, shell_group: ButtonGroup, chosen: Di
 		var c := Color.from_hsv(sliders[0].value / 360.0, sliders[1].value / 100.0,
 			sliders[2].value / 100.0)
 		var hex := "#" + c.to_html(false)
-		_paint_swatch(swatch, c)
-		swatch.text = "Custom  %s%s" % [hex, "  metal flakes" if flake.button_pressed else ""]
+		swatch.color = c
+		swatch.flakes = flake.button_pressed
+		swatch.say("Custom  %s%s" % [hex, "  metal flakes" if flake.button_pressed else ""])
 		wheel.set_hsv(sliders[0].value / 360.0, sliders[1].value / 100.0, sliders[2].value / 100.0)
 		readouts[0].text = "%d°" % int(sliders[0].value)
 		readouts[1].text = "%d%%" % int(sliders[1].value)
@@ -4965,6 +5726,7 @@ func _add_custom_shell(vbox: VBoxContainer, shell_group: ButtonGroup, chosen: Di
 			swatch.button_pressed = true
 			_pick_shell(chosen, "", hex, flake.button_pressed)
 	refresh.call(false)
+	swatch.toggled.connect(func(on: bool) -> void: mixer.visible = on)
 	for slider in sliders:
 		slider.value_changed.connect(func(_v: float) -> void: refresh.call(true))
 	flake.toggled.connect(func(_on: bool) -> void: refresh.call(true))
@@ -4991,7 +5753,7 @@ func _enqueue_game(entry: Dictionary, disc_entry: Dictionary, systemid: String) 
 		# Said, not skipped in silence: the game will run without its disc and the player should know why.
 		var said := "%s: RomM lists a disc folder for it but holds no files in it. Rescan the platform in RomM." % str(entry.get("name", "This game"))
 		push_warning("[RomM] %s (board rom %d, disc folder rom %d)" % [said, int(entry.get("id", 0)), int(disc_entry.get("id", 0))])
-		notify("romm:disc:%d" % int(entry.get("id", 0)), "⚠", said, -1.0, MenuToasts.DWELL_FAIL)
+		Activity.note(said, ActivityLog.Tone.WARN, ActivityLog.NOTE_FAIL_SECONDS, "romm:disc:%d" % int(entry.get("id", 0)))
 
 
 ## An arcade game that has a disc: spawn the board or the disc. They are two objects, and the
@@ -5032,19 +5794,36 @@ func _show_model_spawn_options(systemid: String, item: Dictionary, base: String 
 
 	vbox.add_child(MenuStyle.header("Color"))
 	var group := ButtonGroup.new()
-	var grid := GridContainer.new()
-	grid.name = "Variants"
-	grid.columns = 4
-	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
+	# On the card each color is a picture of the thing in it; on the page over
+	# the menu, a bar painted that color.
+	var pictures := _card_pictures()
+	var grid: Container = null
+	if pictures:
+		grid = _picture_flow("Variants")
+	else:
+		var bars := GridContainer.new()
+		bars.name = "Variants"
+		bars.columns = 4
+		bars.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bars.add_theme_constant_override("h_separation", 10)
+		bars.add_theme_constant_override("v_separation", 10)
+		grid = bars
 	vbox.add_child(grid)
+	print("[Menu] color card: %s, %d colors as %s" % [row_token, variants.size(),
+		"pictures" if pictures else "bars"])
 	for i in variants.size():
 		var variant: Dictionary = variants[i]
 		var id := str(variant.get("id", ""))
-		var swatch := _swatch_button(str(variant.get("label", id)),
-			SystemModelRegistry.variant_color(variant), group)
 		var asked := "" if i == 0 else id
+		var named := str(variant.get("label", id))
+		var swatch: Button = null
+		if pictures:
+			swatch = _picture_choice(named, _in_color(base, asked) if not base.is_empty()
+				else SpawnCatalog.spawn_token(systemid, item, asked),
+				SystemModelRegistry.variant_color(variant), group,
+				"%s (%s)" % [str(item.get("label", "")), named])
+		else:
+			swatch = _swatch_button(named, SystemModelRegistry.variant_color(variant), group)
 		swatch.button_pressed = asked == chosen["variant"]
 		grid.add_child(swatch)
 
@@ -5485,6 +6264,10 @@ func _populate_posters_tab() -> void:
 		hint.add_theme_color_override("font_color", MenuStyle.COLOR_DESC)
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_posters_vbox.add_child(hint)
+		return
+	if _media_as_tiles():
+		_add_media_tiles(_posters_vbox, posters, MediaTokens.POSTER, RomLibrary.default_posters_root())
+		_posters_vbox.add_child(MenuStyle.spacer(8))
 		return
 	for poster: Dictionary in posters:
 		var btn := Button.new()

@@ -433,6 +433,19 @@ What it was, and what changed:
   largest single cost). Overlays are now built with no mesh and traced the first time they SHOW (cached per mesh
   as before); `WidgetOutline.set_source` likewise traces on the first `sync(true)`. The first hover of a model not
   outlined before pays its trace then (a few ms; a big console's many meshes, more).
+- **That first hover was a 126 ms hitch, and ShadowMerge's re-merges 35 ms, in play (2026-12-05, the profiler:
+  `PickableHighlight._build_smoothed_mesh` x39, `ShadowMerge._build_mesh`).** Both were GDScript loops over every
+  vertex or index, measured on 216k vertices / 810k indices: the index rebase of a merge 247 ms, the outline's
+  normal smoothing 417-532 ms (the editor build; `SurfaceTool.generate_normals` is no faster, 495). Now: the
+  rebase is native (`MeshArraysCache.triangles` holds the indices as float triples, offset with one
+  `Transform3D` and turned back by `ints_of`: 28 ms for the same 810k, exact below 2^24 vertices); the outline
+  reads through `MeshArraysCache` and not `surface_get_arrays` (no GPU read), and keeps its smoothed normals on
+  disk beside the surfaces (`MeshArraysCache.derived`, tag `outline_normals`), so the smoothing runs once per
+  model ever. A re-merge also REBUILT every group of its object, the unchanged ones too: `_unmerge` freed the
+  proxies and `_proxy_meshes` holds weak references; `_merge` now holds the old meshes through itself
+  (`shadow_merge_tests` `remerge/`). Each re-merge says why and what it cost: `[ShadowMerge] re-merged <obj>
+  (<cause>): N of M shadow meshes built ...`; an outline worked out or slow, `[Highlight] outline of <mesh> traced`.
+  Left: the first hover of a model never outlined on this machine still runs the smoothing loop once.
 - **Every control walked the whole tree for the controllers**: `find_children("*", "XRController3D")` in each
   VRButton/VRKnob/VRSlider/VRHinge/PageGrab/pad `_ready`, 2.5 s for 230 buttons. `XrControllers.all(tree)` answers
   the same list and walks again only when a controller enters or leaves the tree.
@@ -532,8 +545,9 @@ Not measured: a RELEASE export (GDScript is slower in a debug template; the rope
   `binary_cache_builder.py -i perf.data -lib <dir with the unstripped libgodot_android.so>` (NDK `simpleperf/`),
   then the NDK's `simpleperf.exe report --symfs binary_cache --tids <main tid> --children --sort symbol`. `-t` alone
   and kernel events are refused on a retail headset; `--app` on a debuggable build works.
-- The room slot folder on device is `user://scenes/xenu.starlightarcade%3Aarcade/` (the colon escaped, as on
-  desktop); an older `…:arcade/` folder beside it is read by nothing. Copy a desktop slot in through `run-as` and
+- The room slot folder on device was `user://scenes/xenu.starlightarcade%3Aarcade/` (the colon escaped, as on
+  desktop) while the room was a mod; since 2026-12-01 it is the game's `arcade`, `user://scenes/arcade/`, and the
+  first launch moves the old folder's slots there (`RoomMigration`). An older `…:arcade/` folder is read by nothing. Copy a desktop slot in through `run-as` and
   rewrite its absolute `C:/Users/<you>/retroxr/` paths to `/sdcard/Android/data/com.xenu.retroxr/files/`.
 
 ### The cause was not the rope: cabinets pushing on their own doors (same day)
@@ -749,13 +763,16 @@ eye buffer 0.8, the same pose; `Tools/perf/quest_eye_pass.py <trace>...` prints 
   shader, 176 ALU, is worth reading), then fewer bins (MSAA, eye buffer), then draws. MSAA comes back for free
   only once the geometry it multiplies is small.
 
-### Meta's foveation is the default; RetroXR's own map flashed black (2026-11-29)
+### Meta's foveation is the only one; RetroXR's own map flashed black (2026-11-29, removed 2026-12-05)
 
-`QualityManager.foveation_method` (Graphics > Foveation Method, saved as `foveation_method`): **Meta**
-(default) gives the renderer the headset's density map through `VRS_XR`; **Godot** is RetroXR's own
-generated map (`VRS_TEXTURE`, the sections below). The Godot map put fully black frames on a Quest 3's
-screen, about one in three (screen captures 5 of 15 black with it, 0 of 30 with foveation off), and a
-picture fixed in space after an eye buffer change. Not chased into the engine.
+Foveation is the headset's own density map, given to the renderer through `VRS_XR`
+(`QualityManager.apply_foveation`). RetroXR's own generated map (`VRS_TEXTURE`, the "Godot" choice of the old
+Graphics > Foveation Method row, the sections below) put fully black frames on a Quest 3's screen, about one in
+three (screen captures 5 of 15 black with it, 0 of 30 with foveation off), and a picture fixed in space after an
+eye buffer change. Not chased into the engine: on 2026-12-05 the map, its menu row, the saved
+`foveation_method` key (now ignored on load) and the `vrsprobe.cfg` knobs that drove it (`vrs_mode`,
+`vrs_radius`, `vrs_strength`) were deleted. The sections below that measure "our map" are history; the
+`fov_pattern` probe still measures what Meta's map really does.
 
 - Meta's density maps exist only on eye images made while the OpenXR foveation level is ABOVE ZERO.
   The project creates them at 0 (`xr/openxr/foveation_level=0`), which is why the runtime used to log
@@ -1063,6 +1080,22 @@ investigation` in `~/godot-perf`): ArrayMesh keeping the data it was loaded from
 with no read (0.03 ms desktop, 0.12 ms Quest, every stall gone), but it keeps every mesh, ~110-140 MB in this room,
 on a headset already swapping; the cache keeps only what is read.
 
+## The far side of a prop on the headset's prop shader (2026-12-01)
+
+`pbr_prop_unshaded` lights a prop as `irr * mix(1, ndl, dr.a)`: one irradiance and one direction a texel. A surface
+turned away from that direction gets `ndl = 0` at every normal on it, so what was left was one constant: the far
+side of the bedroom's closet door (seen from in the closet, or the leaf opened 105 degrees from its hinge side) was
+as bright as the desktop's (147 against 145 of 255) and a **blank slab**, no panel and no grain (luminance spread
+0.3 against 2.5). The baked volume does cover the closet; it is not the bounds.
+
+The ambient share now varies over the FAR hemisphere only: `far_side = 1 - FAR_SIDE_DIP * dr.a * (1 - nb) *
+smoothstep(0, 0.35, nb)` with `nb = clamp(dot(n, -l), 0, 1)`, and `lit = irr * mix(far_side, ndl, dr.a)`. It is a
+painter's far side: a core shadow past the terminator and the room's light coming back toward the point facing
+straight away, which keeps its level. It is 1 wherever a surface faces the light at all, so nothing lit changes:
+the bedroom's overview, TV corner and desk stills are the same picture before and after. The door's far side reads
+2.6 and 1.7 of spread against the desktop's 2.5 and 2.4. Checked with a rig-less BedroomScene and its own cameras,
+desktop against `--shell-unshaded`; `prop_lighting_tests` `far-side/`. Headset OWED.
+
 ## Metals on the headset's prop shader (2026-11-15)
 
 `PropLighting._translate` carried a prop's albedo, normal and emission onto `pbr_prop_unshaded` and dropped
@@ -1078,3 +1111,654 @@ metal because their contacts are. The start line counts them (`[PropLighting] N 
 The constants (`METAL_ROOM_ALBEDO`, `METAL_FLOOR`/`CEILING`, `METAL_HIGHLIGHT_MAX`) were judged by eye against the
 desktop render: `bedroom_probe --stills=closet_knob --empty-room`, with and without `--shell-unshaded`
 (windowed). `prop_lighting_tests` `metal/`. Headset OWED.
+
+## Plastic's sheen on the headset's prop shader (2026-12-07)
+
+A non-metal on `pbr_prop_unshaded` was albedo times irradiance and nothing else, so a BLACK console lost the one
+thing that shows its shape: the Genesis (GLB albedo ~0.004 linear) drew on a Quest as a featureless black blob,
+while the desktop and the spawn menu's 3D tile (off `PropLighting`, lit by its own OmniLight) showed its moulding by
+its sheen. The shader now mirrors the room off a non-metal too: Schlick from `DIELECTRIC_F0` 0.04 (Godot's default
+`specular`), the grazing rise damped by roughness, with the SAME hemispheric room and capped highlight the metal
+path uses (`dielectric_specular` uniform, 1 by default; 0 skips it). **A roughness MAP is not sampled** either: a
+glTF's scalar beside one is 1.0, which read as fully matte, so `PropLighting` gives a mapped non-metal
+`MAPPED_ROUGHNESS` 0.6 (the Genesis shell's map averages 0.61); a metal keeps its scalar. Judged windowed with
+`DevTools/models/sega_dark_probe` (`--empty-room`, with and without `--shell-unshaded`); the bedroom's other props
+are unchanged to the eye (`bedroom_probe --stills=tv_corner,desk --shell-unshaded`, term on/off).
+**The players' consoles are the MOD models** (`xenu.genesis1`/`xenu.genesis2`/`xenu.segacd`, flat StandardMaterial3D blacks `#0e0e0f`-`#121213` with scalar roughness, no maps, every surface on the prop shader): `sega_dark_probe --pack=<zip> --models=<scene>,<scene>` stands them in the room, and on the headset path they were black slabs with only their print and metal showing until this term; with it their vents, dome and seams read as the desktop's do (upward faces a little greyer, the room's reflection being brightest looking up). `prop_lighting_tests` `sheen/`. Cost is a reflect, two `pow`s and a few multiplies per prop fragment: **Quest frame
+time and a headset look OWED.** The Sega CD stand-in (`SegaCd2Primitive`) is on Godot's lighting (it sets
+`material_override`, which `PropLighting` passes by); its blacks were RGB 18 (0.6% linear) and are now 38.
+
+## Anything painted on a prop AFTER it enters the room finds the prop shader (2026-12-07)
+
+`PropLighting` converts a mesh one deferred frame after `node_added`, as a `ShaderMaterial` SURFACE OVERRIDE, and
+only a surface with no override of its own. So code that dresses a surface later, from a worker's result or a
+signal, meets that override where it expected the authored `BaseMaterial3D`. That shipped in 0.17.0: the room
+cartridge's label moved onto a worker (`MediaLabelLoader`, "box art, labels and menu tiles kept compressed"),
+landed after the conversion, and `CartridgeLabel.apply_texture` (`get_active_material(0) as BaseMaterial3D`)
+refused it, so every UV-labelled cartridge on a Quest showed its title on a blank sticker (NES, 3DS, ...) while
+its menu tile (`META_SKIP`, synchronous label) was right and the desktop (no `ShellLighting`, no conversion) was
+too. The N64 sticker escaped because its material is not one `_supported` takes. **Start from the mesh's own
+`surface_get_material(i)` when the active material is not a `BaseMaterial3D`**, as `apply_texture` now does; the
+painted override (anisotropic filter, no repeat) is then one `PropLighting` leaves alone. A headless suite never
+sees the race, so `nes_cart_tests` `prop/` puts the prop shader on the sticker by hand before the scan lands.
+Found on the headset with a throwaway diagnostic MOD (`on_node_added(&"RetroCartridge", ...)`, logging the
+sticker's material a few seconds later), which needs no APK build: a mod's GDScript runs in a release build.
+
+## Memory census: what a running room holds (desktop, 2026-12-02)
+
+The Chicago High-Rise with an EMPTY slot, booted through `BootScene` on a copy of a player's `user://` (scratch
+`APPDATA`), the player's 40 mods mounted, the saved 2560x1600 window. Windows' counters for the process: 3.0 GB
+private, 1.0 GB dedicated + 0.4 GB shared GPU memory. Godot's own: heap (`MEMORY_STATIC`) 651 MiB, renderer
+texture 1255 MiB + buffers 104 MiB. The engine alone (an empty project, same binary) is 45 MiB of heap.
+
+**What holds it, measured by FREEING each thing and reading what came back** (`mem_release_probe`):
+
+| | texture | buffers | heap |
+|---|---:|---:|---:|
+| `ScenePersistence`'s 246 `const := preload(...)` scenes (every spawnable object, furniture and appliances included), held from boot for the life of the process in EVERY room; measured alone in a process with no autoloads | 178.5 | 26.7 | 184.5 |
+| the desktop window's MSAA 2x at 2560x1600 | 261.6 | | |
+| its screen-space AA (SMAA, on WITH the MSAA) | 77.2 | | |
+| the rest of its buffers (Chicago's environment has SSAO on; glow costs nothing measurable) | 165.4 | 41.3 | |
+| `ModelWarmer._held`: the six shipped bespoke shells (with this player's mods ALL six rows are overridden by `xenu.*`, so the shipped GLBs it holds are never drawn; the mod's GBA is resident beside the shipped one) | 70.1 | 9.0 | 2.0 |
+| the spawn menu's 2200x1800 2D viewport | 16.0 | | |
+| the mods mounted at all (boot heap 486 vs 426 MiB with none, the `res://Tests/` rule) | ~31 | | ~60 |
+| the Chicago room itself, rig and menu included | 126.1 | 4.9 | 85.3 |
+
+**Fixed the same day: the warm leaves a row a mod replaced in place alone** (`SystemModelRegistry._warms_shipped`,
+mods.md). Measured on the same copy, Chicago settled: texture 1255.4 -> 901.3 MiB, buffers 103.8 -> 91.6, heap
+650.9 -> 630.2. Far more than `_held`'s 70 MiB: the rest was the warm DRAWING the six rows, i.e. the mods' own
+consoles, whose scenes stayed cached (`SystemModelRegistry._packed_scenes`) with what they load. Without mods the
+warm is unchanged (`mod_tests` `registry/`).
+
+**The preloads are an A/B now (2026-12-03): Options > Debug > MEMORY > "Load Objects in Background"**
+(`AppPrefs.background_object_load`, default OFF, saved, read ONCE at boot: restart required). The 248 scenes
+(246 one-line preloads and two split over lines) are PATHS behind `ScenePersistence.load_scene()`;
+`start_scene_mode()`, called where `SceneManager._ready` first names the class (where the preloads fired), either
+loads and holds every one (OFF: the old behaviour, +201 MiB heap against the old preloads' +204 in the same
+process) or holds none (ON). ON, a spawn awaits `acquire_type()` and a restore prefetches each entry's own scene
+with its models (`_entry_scene_paths`, `_KIND_SCENES`), both through `ModelWarmer.acquire`, which keeps what was
+spawned; a `load_scene()` nothing loaded ahead logs `loaded on the main thread (N ms)`, and a background one
+`loaded in the background for a spawn: N ms`. About 48 of the scenes are ALSO preloaded by other scripts (36 by
+the spawn menu): those stay in either mode. `scene_tests` `scenes/`. To compare, boot each way into the same
+room on the same `APPDATA` copy and read `Tools/godot_vram.py` or the HUD's Memory section; the cost to weigh
+is the first spawn of a heavy object (the log line) on a Quest. **Desktop, measured** (windowed, scratch
+`APPDATA`, the player's mods): OFF holds 248 of 248 at boot in 3.9 s and a spawn waits 0 ms; ON a first spawn of
+`sofa_overstuffed` / `mission_chest` / `bed_waterbed` waited 123-139 / 31-46 / 31 ms on a loader thread while the
+frames ran at 16.6-17.1 ms (one 24.5 ms), `instantiate()` 0.2 ms either way. **Quest 3, measured 2026-12-03**
+(debug export of `338263445` on engine `6ea121d9f`, the player's own Chicago room with 11 objects and their mods,
+`dumpsys meminfo` at 150 s, settled from 60 s; three boots each way, alternating, a boot counted only once its
+room logged `shell warm starts after the room's restore`): OFF holds 248 of 248 in 2.9-3.1 s at boot; ON the
+native heap is **~80 MiB smaller** (1980-2009 vs 1885-1938 MiB), Graphics the SAME (1083 vs 1082-1084 MiB: the
+scenes' textures cost the Quest nothing measurable, unlike the desktop's 166 MiB), total PSS 3177 vs 3095-3148
+MiB, and the room is ready **~1.4 s sooner** (39.5-41.2 s vs 38.8-39.5 s from the first log line: the 3 s
+preload goes, the restore's own prefetch of its scenes costs back about half). Two OFF boots instead rose
+**+263 MiB of Graphics** between 60 and 120 s and never gave it back, each while `MenuThumbBaker` built tiles
+that had no picture yet (`building 3D tiles`); one ON boot built tiles too and did not rise, so the cause is
+open (the tiles themselves are ~25 MB: 96 kept at 256 px; the transfer workers' staging, below, is the
+suspect). Two traps cost runs: a launch right after a force-stop + `prox_open` is sometimes swallowed (check
+`pidof`, launch again), and a boot that runs unfocused stalls after the prefetch with a half-built room and
+~600 MiB less memory, which reads like a saving. Not yet measured: a first spawn's wait on a Quest (needs a
+hand in the headset; the log says `loaded in the background for a spawn: N ms`) and the frame a new object is
+first DRAWN (texture uploads, pipelines).
+
+`SystemIcons` (173 SVGs imported Lossless, 37 MB in the list) frees nothing when its cache is cleared: the menu's
+tiles hold the textures. **Compressed since 2026-12-04**: the 271 icons import VRAM Compressed, High Quality
+(BPTC on desktop, ASTC 4x4 on a Quest), with mipmaps for the 60 px list rows. Measured loading all 271: texture
+memory +103.6 -> +63.3 MB on the desktop meter, the icons' own data ~61 MB (RGBA8, no mips) -> 19.5 MB with mips.
+Plain DXT5 was tried first and blotched the small red details (a Game Boy's LED, the Genesis's arc); High Quality
+matches the SVG's raster (mean pixel error 0.51 against DXT5's 1.54). `texture_import_tests icons/` holds them. **The private memory outside Godot's heap** (Chicago settled: 3.3 GB private, Godot's heap 0.66) was split
+with Sysinternals VMMap (`~/tools/sysinternals/vmmap64.exe -p <pid> out.csv`; mind that `_console.exe` is a
+wrapper, snapshot its CHILD) and a per-second `VirtualQueryEx` sampler beside markers written by a probe:
+
+| | private MB |
+|---|---:|
+| an EMPTY Godot project on the same binary and GPU (driver, runtime) | 801 |
+| write-combined blocks over that empty project: **Vulkan upload staging left behind by texture uploads** | +1033 |
+| the C heap over the empty project's, beyond Godot's own allocator (`MEMORY_STATIC` +616) | ~+600 |
+| other private data | +256 |
+
+The write-combined memory is the RenderingDevice's TRANSFER WORKERS (`_acquire_transfer_worker`,
+rendering_device.cpp): up to `OS::get_processor_count()` of them (20 on this laptop), each keeping a CPU-memory
+staging buffer of `next_power_of_2(the largest transfer it ever made)`, never shrunk or freed. Proven with the
+autoloads off: one 64 MiB texture uploaded, +256 MB write-combined, unchanged after the texture was freed; more
+uploads grew it to 1.2 GB. The LIVE staging is far smaller than the
+write-combined total: Godot's video total (VMA `allocationBytes`, staging included) less textures and buffers is
+~245 MB before the shell-warm fix and ~92 MB after, against 1.0-1.5 GB write-combined, so most of it is VMA slack
+(blocks partly used or kept empty, see below) or the NVIDIA driver's own. It grows with LOADING, not drawing: 246 scenes loaded but not drawn +464 MB, drawn
++2. A 4096^2 BC7 texture with mips (21.3 MB) leaves a 32 MB buffer in each worker that uploads one. Not settable
+from the project, and the same on upstream `master` (2026-11-26). Why it is several times the textures: the buffer
+is `MEMORY_ALLOCATION_TYPE_CPU` + `HOST_ACCESS_SEQUENTIAL_WRITE` (device-local preference removed), suballocated
+in VMA blocks that grow 32 -> 64 -> 128 -> 256 MB (Godot leaves VMA's 256 MiB `preferredLargeHeapBlockSize`; the
+doubling steps in a boot's timeline), a worker that grows frees its old buffer inside a block and takes a bigger
+one, and VMA keeps one EMPTY block on purpose (`VmaBlockVector::Free`). The patch to make: a worker idle for ~2 s
+of frames (not recording, not submitted) frees its staging buffer and resets `max_transfer_size` and
+`staging_buffer_size_allocated`; staging over a few MB is a DEDICATED VMA allocation so freeing it returns the
+memory. Expected: back to the empty project's ~200-240 MB once loading stops; nothing changes while it runs. It
+matters most on a Quest, where it comes out of the same memory as everything else (not measured there: a Quest
+loads on ONE loader thread, so fewer workers grow than the desktop's 20, and ETC2/ASTC sizes match BC's or
+halve them). The OTHER staging pool, `texture_update`'s (`rendering/rendering_device/staging_buffer/max_size_mb`,
+default 128, RetroXR leaves it), is a project setting and can be lowered per platform.
+
+Of the C heap, drawing those 246 scenes for the first time added ~380 MB that is not Godot's (115 pipelines
+compiled: the driver's compiler and pipeline memory); the rest is not attributed without allocation stacks
+(WPR / UMDH need an elevated shell).
+
+**Godot's per-resource list leaves out the renderer's own textures.** `Tools/godot_vram.py` (the editor's Video RAM
+list) summed 443 MiB of textures against the 1255 MiB the texture meter reads: render-scene buffers, MSAA, SMAA,
+SSAO, atlases are RD textures that `texture_debug_usage` never sees. The tool now prints the monitors beside the
+list (from the `performance:profile_frame` the game pushes to any debugger), so the gap is visible.
+
+Recipe:
+
+```bash
+# the list + monitors of a real boot, on a COPY of user:// (never two instances on the real one)
+APPDATA=<scratch with Godot/app_userdata/RetroXR copied in> python Tools/godot_vram.py --port 6008 --after 100 \
+    --csv out.csv -- "$godot" --path RetroXR --render-thread safe res://Scenes/BootScene.tscn
+# what each suspect frees (windowed; --cached lists the resource cache at boot and after the room)
+APPDATA=<scratch> "$godot" --path RetroXR --render-thread safe --resolution 320x240 --position 20,20 \
+    res://DevTools/perf/mem_release_probe.tscn -- --scene=res://Scenes/ChicagoHighRiseScene.tscn [--cached]
+```
+
+Not measured: the Quest (its eye buffers are the compositor's and the mobile renderer's, so the window rows do not
+carry over; the preloads and the shell warm do, in ETC2/ASTC of about the same size), and a room full of objects.
+
+### The Quest's textures, resource by resource (Chicago room, 2026-12-03)
+
+Measured with `Tools/godot_vram.py --listen-only` against a Quest 3 debug build exported with
+`command_line/extra_args="--remote-debug tcp://127.0.0.1:6007 --render-thread safe"` and
+`adb reverse tcp:6007 tcp:6007` (the list is empty with the separate render thread), 90 s after
+boot into the player's Chicago room, Load Objects in Background OFF (the player's setting).
+Renderer: 641 MB of textures, 59 MB of buffers; the list names 530 MB of it in 2,855 resources.
+
+| What | MB | Note |
+|---|---:|---|
+| Render targets ("Render Target (Internal)") | 130 | see below |
+| Furniture (seating 43.5, living-room 38.8, beds 12.4, mission 5.2) | 100 | NOT in the room: held by the 248 boot-time object scenes; "Load Objects in Background" ON drops them |
+| Run-time textures | 51 | 26 of it is 100 menu-tile pictures at 256 x 256 RGBA8 (uncompressed) |
+| Chicago (lightmaps, sky 4096 x 2608) | 40 | the room's own |
+| `Textures/SystemIcons` | 38 | 161 icons, all held |
+| Appliances | ~40 | the decks' print atlases, 2-4.4 MB each |
+| `Textures/menu_thumbs` | 19 | shipped tile pictures |
+| Mods (n64pad, gbc, gb, 3ds, s32xcart, gbcart) | ~45 | 20 MB of it is **BPTC**, a desktop-only format: an Adreno cannot sample it, so it is decoded to RGBA8 at load and costs ~4x what the list says |
+| Normal maps (ETC2_RG11) | 85 | every 1024 px furniture normal map |
+
+**The render targets:**
+- **2940 x 3080 RGB8, two of them, 54 MB: the root (XR) viewport's own color texture, which nothing
+  draws into.** Under XR, `RendererViewport::draw_viewports` sets the swapchain image as the render
+  target's override every frame and never clears it, and `_update_render_target` skips an overridden
+  target -- but the texture it allocated when the viewport was first sized is never freed
+  (`TextureStorage::render_target_set_override` only stores the override). An engine patch can free it
+  when a color override arrives (and rebuild it if the override is ever cleared).
+- 2200 x 1800 RGBA8 x2, 30 MB: the spawn menu's `Viewport2Din3D`, held while the menu is hidden.
+- 2200 x 1653 RGBA8 x2, 28 MB: another full-width panel, not yet identified.
+- 800 x 620 RGBA8 x6, 11 MB: `core_options_panel.tscn` inside every `system.tscn`: each console in the
+  room carries its own options panel viewport while it is hidden.
+
+**Cartridge labels:** the room's two Game Boy labels are 600 x 528 ETC2_RGB8, 0.21 MB each
+(1.61 MB as RGBA8 before `MediaArtCache` reached cartridges).
+
+**Menu tile pictures, compressed since (2026-12-03):** every tile picture is 256 x 256 with
+transparency. The 412 shipped ones (`Textures/menu_thumbs`) import VRAM Compressed without mipmaps
+(`texture_import_tests thumbs/` holds them there: a new one imports Lossless by default), and the
+ones baked or saved here are compressed on a worker by `MediaArtCache.compress_flat` (a fresh bake
+is saved whole, then its texture is swapped for the compressed one with `set_image`). 256 KB -> 64 KB
+each (DXT5 / ETC2 RGBA8, measured), so the census's 26 MB of run-time tiles and 19 MB of shipped
+ones come to about 11 MB (estimated from the formats; not yet re-measured on the Quest).
+
+### Texture streaming (Godot 4.8) and VMA block size, on a Quest 3 (2026-12-04)
+
+**On since 2026-12-04**: `rendering/textures/streaming/enabled=true`, and 810 model textures under
+`imported-assets/` import with `streamed_texture_2d` (`Tests/texture_import_tests.gd` holds at least
+800 of them to it). Left on the plain importer on purpose: the Chicago and Starlight lightmaps,
+panoramas and other room data (`chicago_tower/`, `starlight_arcade/`) and the six bedroom street skies,
+which the rooms' own shaders draw: streaming learns what a texture needs from a MATERIAL's feedback
+(the mobile scene shader, `TEXTURE_STREAMING`), which those do not give. A NEW model texture arrives on
+the plain importer (a GLB's extracted textures always do): switch its `.import` to the streamed one,
+keeping its uid and its `compress/normal_map`, `compress/high_quality` and `roughness/*` settings.
+A streamed texture's `get_image()` reads its full-size level from disk.
+
+**What decides it is UV, not "a room's own shader"**: the mobile scene shader writes feedback only
+where the shader uses `UV` (`scene_forward_mobile.glsl`, `UV_USED` or `STREAMING_LOD_USED`), so a
+texture sampled at coordinates computed any other way streams to its smallest mip and stays there.
+The bedroom's street (`street_projection.gdshaderinc` projects its panoramas from `VERTEX`) shipped
+that way for a day: its twelve `bg`/`fg` photos, two leaf masks and the TV mask were swept in with
+the model textures, and the window showed a pale blue wash with only the 3D proxies (post, mailbox,
+bike) keeping a shape. They are plain again and `texture_import_tests` refuses a streamed one under
+`bedroom/street/` (`NEVER_STREAMED`); `bedroom_probe --stills=window --empty-room` is the picture.
+Any new shader that samples without `UV` needs its textures added there.
+
+Same Chicago room, the player's data, Load Objects in Background OFF, each boot counted only once it
+logged `loaded 11 objects` (a first 4.8 boot, its shader cache cold, had not finished its room at
+90 s and looked 200 MB lighter: never trust a boot that has not).
+
+**Texture streaming** (engine `retroxr-4.8`, test worktree `godot-4.8`): the 863 VRAM-compressed
+textures under `imported-assets/` re-imported with `streamed_texture_2d`; the control is the SAME
+build with `rendering/textures/streaming/enabled=false`.
+
+| | streaming off | streaming on |
+|---|---:|---:|
+| Godot textures | 641 MB | 434 MB |
+| `imported-assets` textures | 239 MB | 30 MB |
+| Android `Graphics` (meminfo) | 1,107 MB | 1,110 MB |
+
+Most of the 207 MB is the furniture the 248 boot-time object scenes hold and nothing draws: streamed,
+it never leaves its smallest level. But **Android's figure does not move**: Godot's "video memory" is
+VMA's `allocationBytes` (live allocations, `get_total_memory_used`), while the OS is charged for the
+256 MiB blocks VMA keeps, and the space freed stays inside them. Not looked at in a headset (a near
+texture's sharpness after it streams up is unverified).
+
+**VMA block size** (engine `retroxr-4.7.2` + `preferredLargeHeapBlockSize = 64 MiB`, the one-line
+`_initialize_allocator` change; normal build as the control), two boots each:
+
+| | 256 MiB blocks (stock) | 64 MiB blocks |
+|---|---:|---:|
+| Android `Graphics` | 1,374 / 1,374 MB | 1,032 / 1,011 MB |
+| Total PSS | 3,691 / 3,680 MB | 3,246 / 3,134 MB |
+| Godot textures | ~641 MB | 635 / 613 MB |
+
+**About 350 MB of the Quest's GPU memory is VMA block slack**, given back by the block size alone,
+with the textures unchanged. That is also why streaming shows no saving to the OS: the two belong
+together (smaller blocks let freed allocations be returned). Frame time and load time with 64 MiB
+blocks are not measured yet (more, smaller allocations from the driver).
+
+### The three engine changes together, on 4.8 (Quest 3, 2026-12-04)
+
+Engine `retroxr-4.8` with `50b31f4336` (VMA blocks of 64 MiB), `dc19425a37` (an XR viewport's own
+color buffer freed while the swapchain image overrides it) and `57e738fda8` (the ETC2 encoder on
+by default for Android templates). Test APKs: the two 4.8 exports with their `libgodot_android.so`
+swapped, zipaligned (`-P 16`) and re-signed with the same debug key (an install over the app keeps
+its data). The room had 13 objects by then (11 in the 4.7.2 runs above). Two boots each:
+
+| 4.8, 64 MiB blocks | Android `Graphics` | Godot textures | Total PSS |
+|---|---:|---:|---:|
+| streaming off | 1,120 / 1,120 MB | 643 MB | 3,528 MB |
+| + viewport color freed | 983 / 1,048 MB | 574 MB | 3,393 / 3,428 MB |
+| + streaming | 758 / 757 MB | 367 MB | 3,165 / 3,173 MB |
+| + the ETC2 encoder | 757 MB | 364 MB | 3,170 MB |
+
+Against stock 4.7.2 (1,374 MB `Graphics`, ~3,690 MB PSS) that is about **-615 MB of GPU memory
+and -520 MB in all**. With 64 MiB blocks streaming's saving does reach the OS (~-250 MB): at 256
+it did not. The viewport fix shows in totals only: Godot's texture LIST still names the two
+2940 x 3080 targets, since it reads the size the texture handle claims. A headset screen capture
+showed the frame drawn as before; no new errors. 4.8's native heap is ~100-180 MB larger than
+4.7.2's, which eats into the total. Frame time, load time and a look in the headset (streamed
+texture sharpness) are not measured.
+
+### A game's art: one texture, compressed (2026-12-03)
+
+Box art and media labels (`retro_game_case.gd`, `MediaDimensions.load_media_texture`,
+`MediaLabelLoader`, the baker's label) all go through `MediaArtCache` now:
+
+- **Compressed** where the GPU reads it: ETC2 on a Quest (the patched engine's encoder; a stock
+  engine has none and keeps RGBA8), S3TC on desktop, decided once by a 4x4 trial and logged as
+  `[MediaArt] ... mode N`. A PlayStation case's 1,508 x 680 RGBA8 scan with mipmaps is about
+  5.5 MiB; compressed it is about 1/8 of that (arithmetic from the format, not measured in a room).
+  Made on a worker thread, as the decode already was.
+- **Shared**: one texture per picture file (path + modified time + size) and cut, held weakly,
+  so every case of the same game and every disc of a set wearing one label is one texture. A tile's
+  copy keys the small one separately, so it is NOT shared with the room's full one.
+- **Small for the menu**: a thing built `for_picture` keeps its art at 512 px at most. Measured,
+  nine PSX tiles: 22 textures, 26.0 MiB -> 2.0 MiB. (The "11 MiB a game" said earlier came from
+  the hardware page, `--system=psx`, not the games page.)
+- A layout reads the scan's ORIGINAL size from `MediaArtCache.source_size` (a compressed texture is
+  padded to 4 px blocks), and whether a sticker is see-through from `MediaArtCache.has_alpha`
+  (a compressed texture cannot be read pixel by pixel).
+
+Quest numbers (ETC2 encode time on a worker, the room's saving) are OWED.
+
+## Hitches as a game list opens with Live 3D tiles (desktop, 2026-12-04)
+
+Measured with `DevTools/room/game_menu_probe -- --system=psx --fill-time` (spike frames over 50 ms,
+each with its pipeline-compile counts, VRAM delta, nodes added and per-viewport render time) and a
+Tracy build of the engine (`profiler=tracy`, Tracy 0.15; `tracy-capture -f`, `tracy-csvexport -u`).
+Two causes, neither about texture size, so texture streaming does not touch them.
+
+### Betsy's second Vulkan device (fixed in the project)
+
+The frame after a game page opened ran 215-280 ms, every time, with Live 3D on and never with it off.
+In Tracy, the main thread spent ~180-200 ms in a single `vkCreateImage` for a tile texture
+(512 x 512 took as long as 2048 x 2048, and `vkAllocateMemory` itself took 0.3-1.1 ms: neither
+size nor VMA blocks). Meanwhile, on a worker, `MediaArtCache.compression_mode()`'s 4x4 trial
+`Image.compress(COMPRESS_S3TC)` was running for 530 ms: with `compress_with_gpu` on (Godot's
+default), S3TC goes to **Betsy**, whose first picture creates a whole second `RenderingDevice`
+(`create_local_rendering_device`) and compiles its shaders. Creating that device held up the main
+device's texture creation. A desktop RELEASE template could not do it any other way: etcpak (the
+CPU encoder) was compiled only into editors and Android templates.
+
+The fix: `rendering/textures/vram_compression/compress_with_gpu=false` (project.godot), and
+release.yml builds the desktop templates with `etcpak_export_templates=yes` (cache key v3). Menu
+tiles and scraped art now compress to S3TC on the worker that makes them, as the Quest's ETC2
+always did. Probe, the same machine and load, two runs a leg: that frame went 279.8 / 278.7 ms
+(`--gpu-compress`, the control) -> 59.8 / 56.7 ms. A desktop template built WITHOUT the flag has
+no S3TC encoder: `[MediaArt] this build has no encoder` and art stays uncompressed (more VRAM,
+no stall).
+
+### A pipeline cache that is full (a patch exists; NOT recommended as written, see the end)
+
+`user://vulkan/pipelines.forward_plus.<gpu>.cache` on an RTX 5070 laptop GPU stood at 98.8 MiB
+(103,584,784 bytes) and had not changed since it filled. Every launch compiled the same pipelines
+again (StandardMaterial3D ubershaders, `loading_card`, `connector`, mod pad shaders: 10-16 over
+30 ms each, 180-300 ms render-thread waits in the worst frames). Instrumented: after 379 pipeline
+creations, 57 of them cache MISSES (`VK_EXT_pipeline_creation_feedback`), the driver's cache was
+byte-for-byte what was loaded. **NVIDIA's cache, once full, takes nothing more and evicts
+nothing**, and Godot saves the cache only when it GROWS (its own FIXME in
+`pipeline_cache_query_size`). Godot's cache header carries no engine version, so pipelines for
+shaders long since edited away stay in it until it fills: a development machine fills it first,
+a player's in time.
+
+Fix (engine): `docs/patches/godot-4.8/godot-4.8-pso-cache-full.patch`, commit `121f2e8887` on the
+LOCAL branch `retroxr-4.8-pso-full-cache` (on ENGINE_COMMIT, NOT pushed, NOT yet in `series` or
+`ENGINE_COMMIT`: moving the engine is engine-patches.md's recipe). The Vulkan driver chains creation feedback into
+every graphics/compute pipeline and counts misses (`pipeline_cache_misses()`; -1 on drivers that
+cannot say, which keeps the old rule). At exit, a cache that missed pipelines is serialized even
+when it did not grow; written only if its bytes changed; and if it missed pipelines and its bytes
+did NOT change, it is full: the file is removed (`[PSO] The pipeline cache is full ...` in the
+log) and the next launch builds a new one from what it uses. Measured, starting from the full
+cache: run 1 removed it (57 missed), run 2 started cold and saved 10.6 MiB, runs 3 and 4 missed 0
+and compiled nothing over 30 ms (16 before). One cold launch is the price, once.
+
+**The same verdict comes from a cache another BUILD wrote (2026-12-05), and removing it is right
+there too.** A cache the stock editor saved, loaded by the profiling build (the same commit plus
+this patch, so a Vulkan device with one more extension enabled): all 298 pipelines of a menu page
+missed and the cache took none (13.2 MiB, nowhere near full) -> removed; the next launch saved
+13.3 MiB and the one after missed 0. A renamed copy of the same build misses 0, so it is the
+build's device setup and not the exe's name. Stock never heals this: the cache does not grow, so
+it is never saved, and the build misses everything for ever. So the first launch after the patch
+lands removes the old cache once; a launch with no cache was no slower here (worst frame 35 ms
+against 29-45 with one), the driver's own disk cache serving it. The log line names both causes
+(`[PSO] The pipeline cache (N MiB) took none of the M pipelines ...`). A miss is not always a slow
+compile: only the full cache's 57 were (16 over 30 ms).
+
+**And the full cache no longer costs a frame (2026-12-05, the old file put back).** The 98.8 MiB
+file and a fresh 13.3 MiB one, alternated on the same build and route, two rounds: old 92-95
+missed, bytes unchanged, 10-11 late frames, worst 29-32 ms, last thing standing at 563-574 ms;
+fresh 0 missed, 9-10 late, worst 27-30 ms, 493-502 ms. So the old file is ~70 ms of a page's fill
+and no hitch. The hitches of 2026-12-04 needed BOTH the full cache and pipelines made at first
+draw on the render thread (the MSAA mismatch below); with those made at load, on the loaders'
+threads, a miss holds no frame. **The patch should not be applied as it stands:** its rule
+(missed and unchanged -> remove) fires on any cache the driver answers that way, the hit bit does
+not say a creation was slow (Khronos: set when the cache avoided most of the work; clear also
+means the driver's own cache served it), it compares a 32-bit hash where the investigation
+compared bytes, and nothing measured here still needs it. If it is ever wanted, the rule to write
+is one on COST (the feedback's `duration` summed over missed pipelines, across launches, the old
+file kept until a new one is shown to be better), not on the hit bit alone.
+
+### What was left after those two (2026-12-05)
+
+Same probe, `--system=psx --fill-time --spike-ms=14` (a frame over 13.9 ms is late: 72 Hz), eight
+things from copies and 20 tiles, nothing else on the GPU. **`viewport_get_measured_render_time_*`
+waits for the render thread (3-16 ms a call): the probe reads it only with `--render-ms` now**, or
+late frames breed late frames and the count is the probe's own.
+
+**The engine made load-time pipelines for the wrong MSAA level (fixed in the project).**
+`_update_global_pipeline_data_requirements_from_project()` (clustered and mobile) takes the sample
+count from the PROJECT SETTING `rendering/anti_aliasing/quality/msaa_3d`, re-read every frame,
+not from the viewport. project.godot says 2x; every desktop preset draws 4x. So each mesh's
+pipelines were compiled at load, on the loader's thread, for a level nothing draws at, and again at
+first draw on the render thread. `QualityManager.apply_msaa()` now sets the setting (in memory,
+never saved) to what it gives the window. Eight copies alone: 54 draw-time pipelines and a
+68-69 ms frame before, 16 and 18-19 ms after. The menu, three runs a leg: 0 draw-time compiles
+against 23-37 (`--project-msaa` puts the setting back, the control). It holds for every first draw
+in the game, not the menu only. A Quest's default is 2x, so it already matched. OWED: the quality
+governor's step to MSAA off (`quality_governor.gd` sets the viewport directly and does not move
+the setting; unmeasured on a headset).
+
+**Script in the tile builder (fixed).** A color swatch was drawn in GDScript, 1,156 `set_pixel`
+calls a color (8-9 ms in a frame with new colors): `_hold_icon` fills and blits a ring made once
+(`menu_layout_tests swatch/` holds it to the old picture pixel for pixel). And `_token_key` asked
+`Mods.fingerprint()` for every thing a mod makes: 1.8 ms each with 295 mods running, 22 ms of a
+page; it reads what `_refresh_touch` already read.
+
+Where a page stands, three runs each:
+
+| | late frames | worst | draw-time compiles |
+|---|---|---|---|
+| flat tiles (`--flat`) | 1 (the page's own build) | 28-34 ms | 0 |
+| Live 3D, as committed | 9-11 | 29 ms | 0 |
+| Live 3D, MSAA setting as before (`--project-msaa`) | 11-13 | 28-32 ms | 23-37 |
+
+(Before the day's work and with the probe's own reads in, 16-23.) The last copy stands ~500 ms
+after the page opens.
+
+**What the late frames are now, and what must be on the main thread.** A copy is read, made and
+readied on a worker (`_load_copy`; ~1.5 ms a tile on the main thread to hand it over), its meshes,
+textures and shaders created there too. What is left on the main thread is the 2D tile: Controls
+enter the scene tree there and nowhere else. `_tile_rows` spends its 8 ms a frame (2 on a Quest) on
+2-3 tiles. **The tile build alone does not make a frame late** (flat tiles: the same build, one late
+frame, the page's own); with Live 3D the same 8 ms lands on frames that also place the things
+(`MenuTileStage.place`, 1.5-7 ms while they arrive), take them from the baker (~1.3 ms each) and
+draw them, and that is the nine or ten frames of 16-28 ms.
+
+**The 2D tile, measured part by part** (`MenuFrameCosts.totals()`, printed by the probe as
+`menu code over the fill`; the PSX page, 20 tiles, an editor build, 295 mods, page lists not
+drained): `tile rows` 78-79 ms a page, **3.9 ms a tile**:
+
+| part of a tile | ms a tile | what it is |
+|---|---|---|
+| entering the tree in its flow (`add_child`) | 1.27 | 18-21 nodes a tile; 0.3 of it the seven `node_added` listeners a probe has (the room has more) |
+| its picture (`get_or_request_token`) | 1.15 | first time a token is asked: which mods touch it 0.47 (with its log line), `file_exists` twice 0.3, the key, the shipped picture's request |
+| name, blank mark and picture controls | 0.53 | three controls and their theme overrides |
+| shown (`visible = true`) | 0.30 | it waited hidden as a row |
+| color strip or hold mark | 0.25-0.35 | a panel, a box and up to five swatches |
+| hole, signals, badges, leaving the row list | 0.2 | |
+
+and before any of that the page builds every row as a Button and adds it to the list
+(`_populate_systems_detail`, 14-19 ms in the one frame, 4 of it the listeners). Building a tile's
+contents BEFORE it enters the tree was tried and is no faster: the same cost moves into
+`add_child` (controls and strip 18 -> 11 ms a page, `add_child` 15-19 -> 25-27).
+
+**Fixed: which pictures are saved is read off one listing.** `FileAccess.file_exists` was
+0.13-0.17 ms a call (4,700 files in `user://menu_thumbs`, an antivirus behind each lookup) and a
+tile asks three times as it is built and shown. `MenuThumbBaker` lists the folder once on a worker
+(`_list_saved`; the disk is asked until that lands), and keeps the list as it writes and removes
+(`_note_saved`). Four rounds alternating with the disk asked: `tile rows` 71.6 / 84.7 / 75.7 /
+86.8 ms a page -> 61.7 / 61.1 / 76.7 / 67.9 (median 80 -> 65). `menu_layout_tests thumbs/saved`.
+
+**Not done, in the order they would pay** (each a change to how the page is built, not a tweak):
+a tile built ONCE, in its flow, instead of as a row that enters the list, is hidden, leaves it and
+enters again (the first entry, the hide and the show: ~1 ms a tile and most of the page's own late
+frame); the color strip as one drawn control instead of eight nodes (~0.5 ms a tile that has
+one); the `node_added` listeners, 2.5 us a call each, every node, every listener (a tile is ~20
+nodes and enters twice). And two costs of the STAGE that are not the tile's: every page's stage
+runs `_process` every frame and `place()` four times a second whether or not its list is in view
+(ten stages: 0.4 ms a frame and ~76 of a fill's 130 placings, hidden ones), and `place()` walks
+every tile in GDScript (~20 us a tile a call). Unmeasured on a Quest, where each is 3-4 times as
+much of a frame. A release build's GDScript is unmeasured here.
+
+**A material made in script has its shader set up on the main thread.** `shader_create_from_code`
+runs on the calling thread, and a material created outside a resource load reaches it through the
+idle `flush_changes`: one such, 26.5 ms on the main thread in a capture (`_load_from_cache` twice,
+12.5 ms each). Which material it was is not traced.
+
+**The 75-120 ms frame: fresh memory for upload staging, four times what the textures need (engine
+bug, patch pending).** In four runs in a row one frame 160-260 ms after the page opened ran
+75-120 ms, then not once in the next 19. What set it up is a state of the MACHINE: **Windows' free
+and zeroed page lists empty** (Task Manager still says 13-16 GiB "available", all of it standby
+file cache), the usual state after a build, a big copy or an update (the four stalled runs fell
+inside a Windows Update / Store run with VSS snapshots). Made to happen on demand, stock editor,
+alternating: lists drained (read files until `\Memory\Free & Zero Page List Bytes` is ~0) ->
+two frames of 92-118 and 114-125 ms in EVERY run; refilled (allocate, touch and free 10 GiB) ->
+none, worst 30-32 ms, three rounds. A memory hog leaving 1 GiB stalls too; 20 spinning threads and
+six writers of fake DLLs (CPU, disk and antivirus load) do not.
+
+What needs the memory: `RenderingDevice::_texture_initialize` sizes each level's staging as
+`pitch * height`, where `pitch` is the bytes in one ROW OF BLOCKS and `height` is in pixels. A
+level holds `height / block_h` such rows, so every 4x4 block format (BC2-BC7, ETC2 RGBA8, ASTC 4x4)
+reserves FOUR times its data, BC1 / ETC2 RGB twice (upstream master has the same line, 2026-12-05).
+Only the real bytes are written. A page's three 2048 x 2048 mod textures (5.6 MiB each with
+mipmaps: the PlayStation's and PS one's decal sheets, BC7, and the GunCon's normal map, BC5) load
+on three workers at once, each reserves 22.4 MiB, and each transfer worker creates and KEEPS a
+32 MiB staging buffer (`next_power_of_2`) where 8 MiB holds it: 96 MiB of host-visible memory, so
+VMA takes one or two fresh 64 MiB blocks from Windows mid-fill, and every thread touching new
+memory then (the staging copies, three workers' `ShaderRD::_load_from_cache`, 30-38 ms each
+against 12.5) waits on the kernel finding pages. The frame is the render thread in
+`vertex_buffer_create` -> `_acquire_transfer_worker` -> `_wait_for_transfer_worker`, a blocking
+`vkWaitForFences` on a worker's submitted upload.
+
+Fix (engine): `docs/patches/godot-4.8/godot-4.8-staging-block-rows.patch`, commit `157c2dc245`, the
+head of `retroxr-4.8` and `ENGINE_COMMIT` since 2026-12-05 (in `series`; the next release ships it):
+`to_allocate = pitch * (height / block_h)`. Profiling build, lists drained, three rounds
+alternating (`XENU_STAGING_LOOSE=1` there puts the old size back, the control): old 113 / 85 /
+97 + 91 ms with one or two 64 MiB host-visible blocks taken; fixed 45 / 66 / 43 ms, the page's own
+first frame the worst, one 32 MiB block. Pictures of the page through both paths are identical
+(`--live`, pixel for pixel). `texture_update` and `texture_get_data` reserve `region_pitch *
+region_h` the same way, in the per-frame staging blocks, which are reused: not changed. Tried
+first and NOT the cause: copies read two at a time instead of six, and a large staging buffer
+given memory of its own instead of a slice of the 64 MiB block (it still stalls: the cost is the
+fresh memory, wherever it is carved from). What is left under the drained lists is one fresh
+64 MiB DEVICE-local block (the textures themselves) and no late frame from it. **Reproducing a
+"came and went" hitch: look at the page lists before the run** (`typeperf "\Memory\Free & Zero
+Page List Bytes" -sc 1`); a run's own exit refills them, which is why a second run is clean.
+
+**Things with no copy yet** (`XENU_NO_TWINS=1` builds every one): 3.0-3.1 s to fill a page, worst
+frames 135-298 ms, 27-31 late. A real build needs the main thread as written (`_ready` runs only
+in the tree) and happens once a thing, after which its copy exists. In it: cable and plug meshes
+built and freed again (68 ms a page), hover-highlight overlays (~55 ms, 380 nodes), mods' dress
+hooks (77 ms). Shipping copies for mod things, as the 410 shipped ones do, removes it.
+
+
+## A big library's page: the freeze as it opens, the hitch as it scrolls (desktop, 2026-12-05)
+
+Measured with `DevTools/room/game_menu_probe -- --games=nes --romm --live --scroll-time` (the
+synced NES index, 2,740 rows; an editor build, 295 mods, other sessions running, so runs differ
+by a third and only ranges are given). The probe times the `open_system` call and the frames
+after it, then drags the list 40 px a frame at five depths.
+
+**Opening it froze for 0.5-0.9 s** (the call 162-254 ms, then one frame of 346-643 ms):
+
+- **The list laid itself out four times in that frame**: as one column with no width (6 rows),
+  291 px wide (9), five columns (45), at its real height (50). Each pass built more rows and,
+  because a slot is `index % pool size` and the pool had grown, bound every row again: 110-161
+  binds for the 50 it ended with. `VirtualRowList` now tells DATA from GEOMETRY: a forced pass
+  (count, binder, `rebind_visible`) binds every row at once as before, and waits for a width;
+  a geometry pass (resize, columns, gap) is gathered and run once at the end of the frame and
+  binds only a row whose slot holds another item (`_relayout(force, placed)`).
+- **Three lines of overscan each way is 30 tiles on a five-column grid**, for 15 on screen.
+  The tile grid keeps one line (`SpawnGameTiles.attach`): 30 pooled tiles, not 50.
+- **Every dropdown built its in-panel list's buttons when its options were set**, though on a
+  3D panel the list is the popout's own: the region filter's 40 options were 33 ms of the
+  open. They are built when that list is first opened (`VRDropdown._build_inline`).
+
+After: the call 58-121 ms, the frame 248-387 ms. **What is left is the tile itself**: a game
+tile is 18 nodes and costs 1.0-1.5 ms to build, **2.5-4.3 ms to put in the tree** (1.8 of it the
+probe's seven `node_added` listeners, at ~14 us a listener a node; the room has more) and
+0.85 ms to bind, so 30 of them are 180-300 ms in one frame. Before that, `_rebuild_romm_rows`
+walks all 2,740 index rows in GDScript (50-80 ms). Neither is fixed: why a Control costs
+140 us to enter this tree with no listener at all is the next thing to find (the Tracy build).
+
+**Scrolling hitched at every depth** (9-19 of 90 dragged frames over 13.9 ms, worst ~30 ms),
+not more the further down: a new line is five binds inside one relayout (6.5-9.5 ms on a
+6 ms frame), **and each tile was bound twice**, once as it came into view and again, whole,
+when its cover landed (169 binds for 85 tiles). A cover landing now sets the art alone
+(`SpawnGameTiles.refresh_art`, from the facts kept at the bind); a bind is 0.85 ms (the row
+read from the index 0.29, the picture 0.21, nodes and signals 0.15). After, two runs: 9 / 3 /
+3 / 1 / 1 late frames of 90 at the five depths, and 16 / 17 / 17 / 0 / 15 with the machine
+busier; a quiet comparison is OWED, and so is a page where the games are on the disk and
+their 3D things arrive while it scrolls (the probe's NES games are all on the server).
+`menu_layout_tests list/`.
+
+**The tiles are kept from page to page (2026-12-05, later).** A games page made its own
+`VirtualRowList`, and so its own 30 tiles, on every open AND on every refresh of the open page
+(a scrape or a sync landing). There is one list now (`SpawnMenuSpawnView._tile_list_for`),
+marked `SystemGridBrowser.META_KEPT` so `open_system` hides it instead of freeing it, and a page
+binds the tiles that are there. **It must stay where it is**: a control moved to another parent
+leaves the tree and enters it again at the same cost (5.7 ms a tile measured for a re-add), so
+the saving is in never leaving the tree, not in keeping the objects. `SpawnGameTiles.page_left`
+(a page populated, or back at the systems) frees the stage and its things as before, clears
+every kept tile's cover and logo, and sets the list's count to 0 (hidden behind another page it
+still hears the scroll bar). Same probe with `--then=psx`, two runs:
+
+| | the click itself | the frame after |
+|---|---|---|
+| NES, first open of the session (tiles built) | 60-66 ms | 177-189 ms |
+| PlayStation after it (10,705 rows) | 287-312 ms | 19-24 ms |
+| NES again (2,740 rows) | 87-100 ms | 10-12 ms |
+
+The frame after the click is gone (248-387 ms before). **What is left is all in the click, and
+it is the rows**: `_rebuild_romm_rows` walks every index row in GDScript (about 25 us a row:
+60 ms for 2,740, ~260 ms for 10,705) and then binds the 30 tiles (25 ms). That walk is plain
+data and is the thing to take off the main thread next. Texture memory read the same on the
+page and back at the systems (426 and 434 MiB): the kept tiles pin nothing, and the covers are
+the art caches' to keep or drop, as before. Dragging, the same two runs: 0-6 late frames of 90
+at each depth. `menu_layout_tests list/` (a kept child never leaves the tree).
+
+**What a games page holds in texture memory (2026-12-05).** The "426 MiB on the page" above is
+the whole process's (the room, every model, the menu, 295 mods): 415 MiB before any games page
+is opened. A page's own share was its RomM covers, and it was large for what it is: a cover
+went to the GPU as it came off the disk, RGBA at its file's size (0.33 MiB each), the cache
+keeps the last 200 shown (`RommArtCache.MAX_TEXTURES`), and it kept them with nothing on screen
+to show them. Scrolled through, the NES page stood at 480-482 MiB and stayed there back at the
+systems. Now a cover is shaped on its worker (`RommArtCache.shape`: no larger than a tile's
+picture, whole 4x4 blocks, `MediaArtCache.compress_flat`) and the cache is emptied when the page
+is left for the systems or for another system's page (`_release_covers`; a refresh of the same
+page keeps them). Same route: 439-440 MiB with all 200 held, 431 back at the systems with none.
+The covers drawn on tiles read the same in a side-by-side crop. NOT done: `ScrapedArtCache`
+(box art and logos of games on the disk, 120 kept, uncompressed, with mipmaps where asked) has
+the same shape and was not measured, this page's games all being on the server.
+
+**Opening a system's page with 3D tiles: what still blocks, and why (2026-12-05, later still).**
+`game_menu_probe -- --system=3ds|n64|psx --fill-time --spike-ms=14`, 297 mods running. A thing
+with a saved copy stands from it (read and made on a worker); **a thing with none is BUILT FOR
+REAL, on the main thread, in front of the player** on a desk: a console is 150+ nodes (a
+Libretro node, 14 areas, 10 audio players, 18 shapes), `model:3ds:placeholder` was one frame of
+216 ms and two of 44 and 55, and Godot enters a scene into the tree on the main thread only.
+Three things made that common:
+
+- **None of the 297 mods ships copies** (`[ModPreviews] 0 of 297 running mods ship previews`),
+  so every mod-made thing is built on the player's machine the first time it is shown.
+- **A thing the game has no record of was keyed by EVERY running mod**, so one mod installed or
+  updated threw the copy of every such thing away. It is keyed now by the mods that could
+  change it (`MenuThumbBaker.could_touch`: the mods its token names, and those that hook a class
+  or replace a shipped file, 104 of the 297 here). The change orphaned the old copies ONCE: the
+  PlayStation page, all mod consoles, took 5.1 s to fill with 54 late frames (worst 252 ms)
+  on its next open, which is also what any mod update used to cost.
+- **Seven of the game's own things had no shipped copy** (`rf_game_cable`, `eye_toy`, the Vita
+  and Pico and DS stand-ins, the PC Engine's AV cable and booster): shipped now (`--stale`).
+
+From copies, a page still has about eight frames of 15-29 ms while its things arrive (the
+Nintendo 64 page, two runs each way). The tile slice is a quarter of the display's own frame
+now (`_tile_budget_us`; it was a flat 8 ms, more than a whole frame at 144 Hz), which did not
+move that count here: the late frames are the things being handed over and first drawn. One
+first-ever open of the N64 page on a new engine build held a frame 2.6 s with 15 pipelines
+compiling and the machine paging (45 GiB committed on 31): not reproduced, the second open's
+worst was 106 ms. **Not decided:** a desk builds in front of the player and a headset never
+does (`headset_rules`; the tile keeps its picture until a loading curtain). Making a desk
+follow the headset's rule is the only thing here that ends the real-build frames outright.
+
+**What a real build of a console is made of, and what a tile never needed (2026-12-05, last).**
+`XENU_NO_TWINS=1 game_menu_probe -- --system=n64 --fill-time --build-profile` charges each
+node's cost to what made it. The N64's console entered the tree in 364 ms and its pad in 149:
+196 ms of the page was TWELVE collision shapes given to the physics server, and 70 ms 410 hover
+outline overlays, for things that are frozen, taken out of their groups and stripped of their
+layers the moment they stand (`MenuTileStage._strip`). A thing built for a picture is marked
+before it enters the tree (`MenuThumbBaker._as_picture_subject`: `PickableHighlight.META_PICTURE`
+on its root, every `CollisionShape3D` in it disabled), and `PickableHighlight` makes no overlays
+under that mark. Same run: the page's builds 564 -> 346 ms, the console's entry 364 -> 210 ms,
+the worst frame 503 -> 306 ms; the things look the same on their tiles. **Still a long frame.**
+What is left in it, by the profile: twelve shapes ADDED by script after the entry (68 ms, not
+reached by the pre-entry pass), the model and its finish each made TWICE for a color variant
+(`n64_model.gd` x2 and `n64_finish.gd` x2, ~95 ms), fourteen nodes of the expansions built with
+the console (41 ms), and the body itself (20 ms).
+
+## Why a launch takes 44 s: compiling the game's scripts (desktop, 2026-12-05)
+
+Timed line by line (one preview-bake launch, `--verbose`, each line stamped as it arrived): the
+engine and Vulkan are up at 1.2 s and the game's first line (`[Boot]`) comes at 25.4 s. All of
+that is ONE load: `res://Scripts/Mods/mod_manager.gd`, the first game autoload, starts loading
+at 2.9 s and completes at 24.4 s; everything else in the window loads inside it. Godot keeps no
+compiled copy of a script between runs, and compiling a script compiles every class it NAMES and
+loads every scene it `preload`s, all the way down; `mod_manager.gd` names ~200 classes. A probe
+reading `ResourceLoader.has_cached` when the first scene's `_ready` ran: **849 of the game's 1019
+scripts (287,000 of 320,000 lines, 90%) and 328 of its 523 scenes** are loaded before any game
+code runs. Every launch pays it (each test suite too), the player's behind the loading screen
+(an export stores scripts pre-tokenized, which skips only the first step; not measured).
+Compiling on first use instead would move it into play as main-thread hitches, so it is left.
+
+The rest of that launch: **2.9 s mounting ONE mod of 22 files**, which is not the mod -- the
+first pack mounted while running from the project folder makes `ProjectSettings` add the whole
+`res://` tree as a `PackedSourceDirectory`, file by file (89,805 files in 3,180 folders, 23,200
+of them in `.godot`); an export runs from a pack already and skips it. 3.5 s of
+`ScenePersistence` holding 251 object scenes (the background scene-loading option off, the
+default). ~5 s building the menu and settling. A second launch with the shader caches kept
+measured the same (42.0 vs 44.3 s): it is not shaders. What this cost the preview bake, and
+what was done about it: mods.md, "A pack is not ready to ship without its menu previews".

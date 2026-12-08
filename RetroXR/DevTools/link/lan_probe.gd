@@ -1,5 +1,6 @@
 ## Consoles on one Ethernet hub, with the real cores: GameCubes with Broadband
-## Adapters, or PlayStation 2s with Network Adapters.
+## Adapters, PlayStation 2s with Network Adapters, Dreamcasts with Broadband
+## Adapters, or Xboxes (their port is the console's own).
 ##
 ##   "$godot" --path RetroXR --resolution 320x240 --position 20,20 \
 ##       res://DevTools/link/lan_probe.tscn -- --core=pcsx2 --count=2 \
@@ -20,6 +21,22 @@
 ## -- `pcsx2_dev9_eth = "link"`, `dolphin_gc_sp1 = "15"` -- because both cores
 ## read it once, at load, which is exactly when the room pins it.
 ##
+## xemu (--core=xemu) needs no adapter option: its port is always there. What it
+## does need is a CONSOLE NUMBER per machine, because the core keeps one machine
+## per number whatever folder it is started from (XboxStorage does this in the
+## room); the probe pins `xemu_console` = i + 1 into each root's .opt itself.
+## Console 1 then uses <root>/save/xemu/xemu/, console N <...>/console<N>/, each
+## with a disk copied from <root>/system/xemu/ and an EEPROM (MAC) of its own.
+##
+## flycast (--core=flycast) is pinned by the probe too: `reicast_emulate_bba` and
+## `reicast_bba_link` "enabled" in each root's .opt (the room pins both when the
+## Broadband Adapter is seated). Each Dreamcast makes its own MAC per run.
+## --bba=on (adapter, not cabled: flycast's own network) and --bba=off (no
+## adapter) are the control legs.
+##
+## --hw=<retro_hw_context_type> picks the hardware API the frontend offers every
+## core (Libretro.SetPreferredHwRender: 3 OpenGL core, 6 Vulkan, 7 D3D11).
+##
 ## The hub is what EthernetHub does when a lead is seated: one LinkConnectGroup
 ## over every console's Ethernet port. Nothing here is a shortcut past it.
 ##
@@ -36,6 +53,8 @@
 ##   reset [console|all]                     press the reset button
 ##   device <console|all> <port> <id>        what is in a controller socket
 ##   status                                  frames, fps and bus traffic
+##   save <console> <file>                   the console's savestate to a file
+##   load <console|all> <file>               a savestate file into the console(s)
 ##   quit
 ##
 ## A line starting with ! skips the queue and runs at once (!cable off, !quit).
@@ -56,8 +75,9 @@ const BUTTONS := {
 	"r3": 15,
 }
 ## Matches the cores: the PS2's i.LINK cable has port 0 and its Ethernet 1; a
-## GameCube's controller sockets are 0-3 and its Broadband Adapter 4.
-const ETHERNET_PORT := {"pcsx2": 1, "dolphin": 4}
+## GameCube's controller sockets are 0-3 and its Broadband Adapter 4, and so are
+## a Dreamcast's.
+const ETHERNET_PORT := {"pcsx2": 1, "dolphin": 4, "xemu": 0, "flycast": 4}
 
 var core := "pcsx2"
 var rom := ""
@@ -69,6 +89,9 @@ var cabled_at_start := true
 var status_every := 600
 ## Seconds between one console's start and the next; 0 starts them all at once.
 var stagger := 0.0
+## flycast's adapter: link (cabled to the bus), on (flycast's own network) or off.
+var bba := "link"
+var hw := -1
 
 var _consoles: Array[Node] = []
 var _masks: Array[int] = []
@@ -106,6 +129,10 @@ func _ready() -> void:
 			cabled_at_start = false
 		elif arg.begins_with("--status-every="):
 			status_every = maxi(60, int(arg.trim_prefix("--status-every=")))
+		elif arg.begins_with("--hw="):
+			hw = int(arg.trim_prefix("--hw="))
+		elif arg.begins_with("--bba="):
+			bba = arg.trim_prefix("--bba=")
 		elif arg.begins_with("--stagger="):
 			stagger = maxf(0.0, float(arg.trim_prefix("--stagger=")))
 	_want_cable = cabled_at_start
@@ -116,11 +143,21 @@ func _ready() -> void:
 	if not out_dir.is_empty():
 		DirAccess.make_dir_recursive_absolute(out_dir)
 
+	if hw >= 0:
+		ClassDB.class_call_static("Libretro", "SetPreferredHwRender", hw)
+		print("[lan] preferred hardware API %d" % hw)
 	for i in range(count):
 		# Six PS2s bringing up six Vulkan devices in one frame has taken the
 		# process down with nothing logged; one at a time, it starts.
 		if stagger > 0.0 and i > 0:
 			await get_tree().create_timer(stagger).timeout
+		if core == "xemu":
+			CoreOptionsStore.merge_values("%s/c%d" % [roots, i], core,
+				{XboxStorage.CONSOLE_OPTION: str(i + 1)})
+		elif core == "flycast":
+			CoreOptionsStore.merge_values("%s/c%d" % [roots, i], core,
+				{"reicast_emulate_bba": "disabled" if bba == "off" else "enabled",
+				"reicast_bba_link": "enabled" if bba == "link" else "disabled"})
 		var obj: Object = ClassDB.instantiate("Libretro")
 		var lib: Node = obj as Node
 		add_child(lib)
@@ -273,11 +310,39 @@ func _run(line: String) -> void:
 			_want_cable = w.size() >= 2 and w[1] == "on"
 		"status":
 			_status()
+		"save":
+			if w.size() >= 3:
+				for i in _targets(w[1]):
+					_save_state(i, w[2])
+		"load":
+			if w.size() >= 3:
+				var data := FileAccess.get_file_as_bytes(w[2])
+				if data.is_empty():
+					print("[lan] load: nothing in %s" % w[2])
+				else:
+					for i in _targets(w[1]):
+						var lib: Node = _consoles[i]
+						lib.savestate_loaded.connect(func(ok: bool) -> void:
+							print("[lan] c%d loaded %s: %s" % [i, w[2].get_file(), ok]), CONNECT_ONE_SHOT)
+						lib.RequestLoadState(data, int(lib.GetFrameCount()))
 		"quit":
 			_status()
 			get_tree().quit(0)
 		_:
 			print("[lan] ? %s" % line)
+
+
+func _save_state(i: int, path: String) -> void:
+	var lib: Node = _consoles[i]
+	lib.savestate_ready.connect(func(data: PackedByteArray, _frame: int) -> void:
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f == null:
+			print("[lan] save: cannot write %s" % path)
+			return
+		f.store_buffer(data)
+		f.close()
+		print("[lan] c%d saved %d bytes to %s" % [i, data.size(), path]), CONNECT_ONE_SHOT)
+	lib.RequestSaveState()
 
 
 func _status() -> void:

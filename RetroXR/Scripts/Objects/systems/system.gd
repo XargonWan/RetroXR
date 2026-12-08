@@ -78,6 +78,10 @@ static func stale_libretro_methods() -> PackedStringArray:
 ## under (SystemModelRegistry `variants`); empty for the model as it comes. Set
 ## before the console enters the tree, as model_id is, and saved with it.
 @export var model_variant: String = ""
+## The model a cabinet was before a game turned it into this one (the Morphing Arcade
+## Cabinet, SystemModelRegistry.cabinet_for_romset), so another game turns it back; "" for
+## a machine that is what it was spawned as. Saved with it.
+@export var morph_origin: String = ""
 
 ## The id of the memory built into this console, set by a restore before the
 ## machine enters the tree. Empty mints a new one -- see ConsoleMemory.
@@ -565,6 +569,8 @@ func _ready() -> void:
 	# nothing plays until a lead is run to the set, as it did on the real thing.
 	if _model.uses_av_ports():
 		_av.build()
+		# An S-VIDEO OUT beside them, on the model that has one (the PC-FX's).
+		_av.build_svideo()
 		# A console wired to its RF lead (a 2600's, a 5200's): the lead's console end
 		# goes in the RfOut just built.
 		_rf_lead.spawn()
@@ -821,6 +827,7 @@ func _load_system_model() -> void:
 	_ports.build_accessory_port()
 	_captive_pads.spawn(_ports.zones)
 	_spawn_captive_gear()
+	_dock_stylus()
 	_build_memcard_slots()
 	# Consoles with wireless pads grow a SYNC button and the component behind it.
 	# Set up here rather than in _ready because `systemid` is an export the spawner
@@ -918,6 +925,15 @@ func _spawn_captive_gear() -> void:
 func _free_captive_gear() -> void:
 	if _gear_rack != null:
 		_gear_rack.free_all()
+
+
+## A handheld's own stylus (its model's `Stylus` mesh), taken out of the silo as a pickable that pokes (Stylus).
+var _stylus: Stylus = null
+
+
+func _dock_stylus() -> void:
+	Stylus.undock(_stylus)
+	_stylus = Stylus.dock(self, _model)
 
 
 ## The gear built with this machine, for whoever asks what came with it (ArcadeInput.engaged: a stick in a hand is somebody at the cabinet).
@@ -1569,14 +1585,35 @@ static func _live(v: Variant) -> Object:
 func _exit_tree() -> void:
 	if is_powered_on:
 		power_off()
+	_release_held_ports()
 	_captive_pads.free_pads()
 	_free_captive_gear()
+	Stylus.undock(_stylus)
 	_release_cache_protection()
 	for i in _channels.size():
 		_remove_touch_surface(i)
 	_video_lead.free_cables()
 	_rf_lead.free_lead()
 	super._exit_tree()
+
+
+## Let go of everything bound to a port that is not part of this machine: a
+## wireless pad above all (a paired GamePad, Pro Controller or Wii Remote), which
+## sits in no socket, so nothing else tells it the console is gone. A console
+## binned in the storage box leaves the tree and is then freed a piece at a time
+## over the next frames (Vanish._bury), its Libretro node among the first; a pad
+## still bound went on sending its frame to that node and crashed the Quest in
+## Libretro::SetJoypadState (2026-12-06; a release build does not check for a
+## freed object there). A wired pad is let go of the same way: harmless, as the
+## bin empties the console's sockets first.
+func _release_held_ports() -> void:
+	var holders := port_holders()
+	for port in holders.size():
+		var holder: Node = holders[port]
+		if not is_instance_valid(holder) or is_ancestor_of(holder):
+			continue
+		print("[RetroSystem] %s leaving: lets go of %s on port %d" % [name, holder.name, port])
+		detach_expanded_controller(port, holder as Node3D, false)
 
 
 # --- Cable management ---
@@ -1754,6 +1791,20 @@ func feed_touch(uv: Vector2, pressed: bool) -> void:
 	var py := int(clampf(uv.y, 0.0, 1.0) * 65534.0) - 32767
 	if not NetworkManager.netplay_set_aux_pointer(self, 0, 0, px, py, pressed):
 		_libretro.SetPointerState(0, px, py, pressed)
+
+
+## One finger on one touch surface of a machine with several (the Vita: its screen
+## on port 0's pointer, its rear touchpad on port 1's, a finger per index): `uv`
+## is 0..1 over THAT surface. Unlike feed_touch it writes only its own index
+## (SetPointerIndexState), so the screen and the touchpad, or two fingers, never
+## clear each other. Netplay as feed_touch.
+func feed_touch_point(port: int, index: int, uv: Vector2, pressed: bool) -> void:
+	if _libretro == null or not is_powered_on:
+		return
+	var px := int(clampf(uv.x, 0.0, 1.0) * 65534.0) - 32767
+	var py := int(clampf(uv.y, 0.0, 1.0) * 65534.0) - 32767
+	if not NetworkManager.netplay_set_aux_pointer(self, port, index, px, py, pressed):
+		_libretro.SetPointerIndexState(port, index, px, py, pressed)
 
 
 func _physics_process(_delta: float) -> void:
@@ -2392,6 +2443,8 @@ func _stop_core() -> void:
 	_release_cache_protection()
 	_audio.on_core_stopped()
 	is_powered_on = false
+	# A pad paired over its lead (a DualShock 3) loses the console with its power.
+	_ports.on_power_off()
 	_game_memory_stopped_ms = Time.get_ticks_msec()
 	attract_session = false
 	# StopContent returned but the core has not finished: a card the core owns is
@@ -2497,6 +2550,11 @@ func _report_netplay_blocked() -> void:
 			"a Game Boy Camera films its own player's room, so it runs for the host only",
 			self, {})
 		return
+	if EyeToy.sockets_on(self).has(true):
+		NetworkManager.netplay_blocked.emit(
+			"an EyeToy films its own player's room, so this PlayStation 2 runs for the host only",
+			self, {})
+		return
 	var resolved_core := _resolve_core()
 	var why := NetplayCores.why_not_capable(resolved_core)
 	if why.is_empty():
@@ -2576,6 +2634,9 @@ func net_boot_spec(core: String) -> Dictionary:
 	# session), so the camera boots for the host alone and keeps its picture.
 	if GbCameraShell.is_camera_rom(rom_path):
 		return {}
+	# An EyeToy films its own player's room the same way (EyeToy.sockets_on).
+	if EyeToy.sockets_on(self).has(true):
+		return {}
 	var empty_extension := BiosBoot.empty_media_extension(core, systemid)
 	var generated_empty := BiosBoot.empty_media_file(empty_extension,
 		BiosBoot.empty_media_track(core, systemid))
@@ -2600,6 +2661,7 @@ func net_boot_spec(core: String) -> Dictionary:
 		if not splash.is_empty():
 			game_boot["boot_options"] = splash
 		_stamp_arcade_boot(game_boot, core)
+		_stamp_builtin_units(game_boot)
 		FirmwareDigest.stamp(game_boot, core)
 		return game_boot
 	if not BiosBoot.can_boot_empty(core, systemid):
@@ -2608,6 +2670,7 @@ func net_boot_spec(core: String) -> Dictionary:
 		"boot_options": BiosBoot.empty_boot_options(core, systemid),
 	}
 	FirmwareDigest.stamp(empty_boot, core)
+	_stamp_builtin_units(empty_boot)
 	if BiosBoot.boots_with_no_content(core, systemid):
 		empty_boot["mode"] = "no_content"
 	else:
@@ -2632,6 +2695,8 @@ func net_prepare_boot(spec: Dictionary) -> bool:
 		net_boot_failure = FirmwareDigest.failure_text(core, diff)
 		push_warning("[RetroSystem] netplay: %s" % net_boot_failure)
 		return false
+	if not _builtin_units_match(spec):
+		return false
 	match str(spec.get("mode", "rom")):
 		"rom":
 			_net_no_content_override = false
@@ -2655,6 +2720,38 @@ func net_prepare_boot(spec: Dictionary) -> bool:
 			rom_path = BiosBoot.empty_media_for(core, systemid)
 			_net_no_content_override = false
 			return not rom_path.is_empty()
+	return false
+
+
+## The units the host's console model has built in (SystemExpansions.builtin_ids),
+## sorted. Each peer pins the core's hardware from its OWN copy of the model, so a
+## peer whose model lists none (a mod missing or older, or resolved to the default)
+## would boot an N64 with 4 MB against the host's 8 MB and part at frame zero.
+## Left out when there are none, which is also what a host from before built-in
+## units sends.
+func _stamp_builtin_units(boot: Dictionary) -> void:
+	var ids := _expansions.builtin_ids()
+	if ids.is_empty():
+		return
+	ids.sort()
+	boot["builtin_units"] = ids
+
+
+## The client's half of _stamp_builtin_units: its console must have the same units
+## built in as the host's, or the two cores are told different hardware.
+func _builtin_units_match(spec: Dictionary) -> bool:
+	var theirs: Array[String] = []
+	for id: Variant in (spec.get("builtin_units", []) as Array):
+		theirs.append(str(id))
+	theirs.sort()
+	var mine := _expansions.builtin_ids()
+	mine.sort()
+	if theirs == mine:
+		return true
+	net_boot_failure = "the host's %s has %s built in, this one's has %s (console model '%s'). Install the host's version of the console model's mod." % [
+		systemid, ", ".join(theirs) if not theirs.is_empty() else "nothing",
+		", ".join(mine) if not mine.is_empty() else "nothing", model_id]
+	push_warning("[RetroSystem] netplay: %s" % net_boot_failure)
 	return false
 
 
@@ -2991,7 +3088,21 @@ func controls_state() -> Dictionary:
 ## AvSource.resolve is given. A mono machine's one audio cord is not "crossed" in
 ## whichever jack it lands (TvPanel.miswired).
 func av_is_stereo() -> bool:
-	return _av_stereo
+	return _av.is_stereo()
+
+
+## The expansion unit whose own A/V sockets carry this machine's picture and sound now
+## (ExpansionDockAv: the CD-ROM² it is docked in), or null. While there is one, this
+## machine's own outputs carry nothing (AvGraph leaves them out).
+func av_out_unit() -> RetroExpansion:
+	return ExpansionDockAv.unit_carrying(self)
+
+
+## Re-resolve where the picture and sound go and have every set it reaches file it
+## again (SystemAvPorts.refile_sinks): its outputs moved without a plug moving.
+func refile_av_sinks() -> void:
+	_av.on_topology_changed()
+	_av.refile_sinks()
 
 
 ## POWER to a position, for the menu's switch. A handheld's power is a slide, and
@@ -3066,6 +3177,7 @@ func all_forced_options(core: String) -> Dictionary:
 		_ports.ps_multitap_sockets(ForcedCoreOptions.multitap_group(systemid))), true)
 	out.merge(ForcedCoreOptions.pocketstation_slots(core, systemid, _seated_pocketstations()), true)
 	out.merge(ForcedCoreOptions.toy_bases(core, systemid, ToyBase.kinds_on(self)), true)
+	out.merge(ForcedCoreOptions.eyetoy(core, systemid, EyeToy.sockets_on(self)), true)
 	for storage: ConsoleStorage in _storages:
 		out.merge(storage.forced_options_for(core), true)
 	return out
@@ -3245,6 +3357,18 @@ func attach_expansion(unit: RetroExpansion) -> void:
 	_update_name_label()
 
 
+## Build the sockets the cords of this console's units on a lead go into (the
+## C64's cassette edge and serial DIN), if not built yet. SystemExpansions
+## .build_lead_sockets; public for a restore that lands before _ready's build.
+func build_lead_sockets() -> void:
+	_expansions.build_lead_sockets()
+
+
+## This console's socket for a unit's lead of `connector`, or null.
+func lead_socket(connector: String) -> UnitLeadPort:
+	return _expansions.lead_socket(connector)
+
+
 func detach_expansion(unit: RetroExpansion) -> void:
 	if unit == null or not _expansions.units().has(unit):
 		return
@@ -3317,8 +3441,30 @@ func _swiped_strip_path(card: Node3D, strip: int) -> String:
 
 ## A disk going into or out of an expansion's own bay. The machine's boot media
 ## can change without anything touching the console's cartridge slot.
-func on_expansion_media_changed(_unit: RetroExpansion) -> void:
+func on_expansion_media_changed(unit: RetroExpansion) -> void:
 	_update_name_label()
+	_swap_unit_media_live(unit)
+
+
+## A disk changed in a unit's drive while the machine runs (the 1541's door, the
+## row's `swap_live`): the core is told through its disk control, as a disk swap in
+## the console's own drive is (SystemTray.request_disk_op), so the program running
+## finds the new disk in drive 8. Without disk control it is read at the next
+## power-on, and says so.
+func _swap_unit_media_live(unit: RetroExpansion) -> void:
+	if unit == null or not is_powered_on or not bool(ExpansionCatalog.field_of(unit.expansion_id, "swap_live")):
+		return
+	var path := unit.get_loaded_media_path()
+	if not _disc_tray.supports_disk_control():
+		print("[Expansion] %s: disk %s while running; %s has no disk control, so it counts at the next power-on"
+			% [unit.expansion_id, "in" if not path.is_empty() else "out", resolve_core_name()])
+		return
+	if path.is_empty():
+		print("[Expansion] %s: disk out while running -> the core's drive opened" % unit.expansion_id)
+		_disc_tray.request_disk_op(DISK_OP_EJECT, "")
+	else:
+		print("[Expansion] %s: disk in while running -> %s into the core's drive" % [unit.expansion_id, path.get_file()])
+		_disc_tray.request_disk_op(DISK_OP_CLOSE, path)
 
 
 ## Bolt `unit` on from the console's side. Used by the save restore and by a
@@ -3343,8 +3489,28 @@ func restore_expansion(unit: RetroExpansion) -> void:
 		if _cartridge_slot != null and accepts_media(unit):
 			_cartridge_slot.pick_up_object(unit)
 			return
+	elif mount == ExpansionCatalog.MOUNT_LEAD:
+		# Its cord's plug into our socket for it: the seat is what joins them
+		# (UnitLead.on_plug_seating_changed), as a hand's would be.
+		build_lead_sockets()
+		var port := lead_socket(ExpansionCatalog.lead_connector_of(unit.expansion_id))
+		var lead := unit.get_lead()
+		if port != null and lead != null and lead.plug.is_inside_tree():
+			if not port.has_snapped_object():
+				port.pick_up_object(lead.plug)
+			return
 	elif mount == ExpansionCatalog.MOUNT_ABOVE:
 		var socket_id := ExpansionCatalog.socket_of(unit.expansion_id)
+		# A built-in unit fills this socket, so a saved unit has nowhere to go. Only
+		# a save restore sets it aside (or frees a pak); a live join is refused and the
+		# unit is left as it is, never taken out of the room.
+		if _expansions.filled_by_builtin(socket_id):
+			if is_restoring_from_save():
+				_expansions.set_aside_restored(unit)
+			else:
+				push_warning("[RetroSystem] %s refused: model '%s' has %s built in, which fills its socket"
+					% [unit.expansion_id, model_id, ", ".join(_expansions.builtin_ids())])
+			return
 		var socket := _expansions.unit_socket(socket_id)
 		if socket != null and _expansions.accepts_unit(unit, socket_id):
 			socket.pick_up_object(unit)
@@ -3367,9 +3533,26 @@ func expansion_ids() -> Array[String]:
 	return _expansions.ids()
 
 
-## A shell's own RJ45 socket, for a model that says it has one (a slim PS2).
+## The consoles that have an RJ45 socket on the console itself whatever shell they
+## wear, and the link-bus port their core attaches it on: every original Xbox has
+## its Ethernet port on the back (xemu's fork, port 0: ethernet-lan.md "The Xbox").
+const BUILTIN_ETHERNET_PORTS: Dictionary = {"xbox": 0}
+
+
+## The link port of this console's own RJ45 socket, or -1 when it has none (its
+## network adapter is a card, or it has no network). The model says first, so a
+## slim PS2's shell can have one a fat PS2 has not; then the console itself.
+func builtin_ethernet_link_port() -> int:
+	var from_model := _model.builtin_ethernet_port() if _model != null else -1
+	if from_model >= 0:
+		return from_model
+	return int(BUILTIN_ETHERNET_PORTS.get(systemid, -1))
+
+
+## A console's own RJ45 socket: a model that says it has one (a slim PS2), or a
+## console that always has (the Xbox).
 func _build_builtin_ethernet_port() -> void:
-	var link_port := _model.builtin_ethernet_port()
+	var link_port := builtin_ethernet_link_port()
 	if link_port < 0 or get_node_or_null("EthernetPort") != null:
 		return
 	var scene := load("res://Scenes/Objects/cables/ethernet_port.tscn") as PackedScene
@@ -3383,6 +3566,12 @@ func _build_builtin_ethernet_port() -> void:
 ## The units themselves, for whoever needs the objects rather than the names.
 func get_expansions() -> Array[RetroExpansion]:
 	return _expansions.units()
+
+
+## Whether a unit other than `by` already takes this console's `bus` connector
+## (ExpansionCatalog's `bus`: the PC Engine's EXT BUS).
+func expansion_bus_taken(bus: String, by: Node3D) -> bool:
+	return _expansions.bus_taken(bus, by)
 
 
 # ── Expansion launch ──────────────────────────────────────────────────────────
@@ -3705,16 +3894,26 @@ func _tap_core_keys(keys: Array) -> void:
 	_core_keys_busy = false
 
 
-## One key to the core, the way a keyboard does it (keyboard_receiver `_send_key`): through the netplay
-## schedule when a session is running, else straight to port 0.
-func _core_key(code: int, down: bool) -> void:
+## One key to the core: through the netplay schedule when a session is running, else straight to port
+## 0. EVERY key this machine's core gets comes through here -- a bound PhysicalKeyboard, a
+## RetroKeyboard or KeyboardReceiver in a port, the model's own keys, a menu's tapped keys -- so the
+## model hears each one first (RetroSystemModel.on_core_key) and can move its key. A model that calls
+## this from inside on_core_key gets no second hook (no loop).
+func _core_key(code: int, down: bool, character: int = 0) -> void:
+	if not _in_key_hook and is_instance_valid(_model):
+		_in_key_hook = true
+		_model.on_core_key(code, down)
+		_in_key_hook = false
 	if core_key_sink.is_valid():
 		core_key_sink.call(code, down)
 		return
-	if NetworkManager.netplay_queue_key(self, code, down, 0):
+	if NetworkManager.netplay_queue_key(self, code, down, character):
 		return
 	if _libretro != null:
-		_libretro.SetKeyState(0, code, down, 0)
+		_libretro.SetKeyState(0, code, down, character)
+
+
+var _in_key_hook := false
 
 
 ## Toggle the core options panel open or closed.
@@ -3895,6 +4094,19 @@ func vmu_beep_voice(ctrl: Node, slot: int) -> int:
 		return -1
 	var port := _ports.pad_libretro_port(ctrl)
 	return int(_libretro.GetControllerAudioVoiceId(port, slot)) if port >= 0 else -1
+
+
+## Without Meta XR Audio: play the beep of the card in `slot` of this pad on
+## `speaker` (the card's own), not in this machine's sound (DeviceSpeaker).
+func claim_vmu_beep(ctrl: Node, slot: int, speaker: DeviceSpeaker) -> void:
+	if slot < 0 or not is_instance_valid(_libretro) or speaker == null:
+		return
+	var port := _ports.pad_libretro_port(ctrl)
+	if port < 0:
+		speaker.release()
+		return
+	speaker.claim(_libretro, DeviceSpeaker.LOCATION_CONTROLLER, port, slot, self,
+		"VMU beep (port %d slot %d)" % [port, slot])
 
 
 ## Attach the wireless-pad component and reveal its button, on the consoles that
@@ -4185,6 +4397,35 @@ func refresh_multitap_option() -> void:
 			set_core_option(key, str(opts[key]))
 
 
+## Tell a RUNNING core which of its USB sockets hold an EyeToy
+## (ForcedCoreOptions.eyetoy), after one was plugged in or pulled. Both PS2 cores
+## read it live and plug the camera in or out of their emulated USB port then, as
+## the console does with a camera plugged in while a game runs. A core that has
+## said its options and has no such key (an older LRPS2 or ARMSX2 build) has no
+## EyeToy: said, and skipped.
+func refresh_eyetoy_option() -> void:
+	if not is_powered_on:
+		return
+	var opts := ForcedCoreOptions.eyetoy(_resolve_core(), systemid, EyeToy.sockets_on(self))
+	for key: String in opts:
+		if core_options_known() and not core_declares_option(key):
+			push_warning("[RetroSystem] %s has no %s option: this build has no EyeToy" % [_resolve_core(), key])
+			continue
+		if str(_options_values.get(key, "")) != str(opts[key]):
+			set_core_option(key, str(opts[key]))
+			print("[RetroSystem] %s = %s" % [key, opts[key]])
+
+
+## How many USB-A sockets this machine has (SystemPorts.build_usb), and which of
+## them `zone` is, from 0, or -1.
+func usb_socket_count() -> int:
+	return _ports.usb_zones.size() if _ports != null else 0
+
+
+func usb_socket_index(zone: Node) -> int:
+	return _ports.usb_zones.find(zone) if _ports != null else -1
+
+
 ## Every cabinet socket `plug` is in, in order: two for the Four Score's block,
 ## which fills both of an NES's ports (SystemPorts.socket_span_of).
 func cabinet_ports_of_plug(plug: Node) -> Array[int]:
@@ -4396,6 +4637,10 @@ func accepts_media(obj: Node3D) -> bool:
 	if unit != null:
 		return ExpansionCatalog.host_of(unit.expansion_id) == systemid \
 			and ExpansionCatalog.mount_of(unit.expansion_id) == ExpansionCatalog.MOUNT_CARTRIDGE
+	# A slot for one of the system's media (a C64 model's cartridge port) refuses its
+	# others: the tape goes in the Datasette, the disk in the 1541.
+	if not _takes_media_kind(obj):
+		return false
 	if _belongs_here(obj, _MEDIA_COMPAT):
 		return true
 	# A cabinet whose bay takes several systems (JAMMA boards and NAOMI carts) takes a board of any of them; the
@@ -4410,6 +4655,31 @@ func accepts_media(obj: Node3D) -> bool:
 	if not ("systemid" in obj):
 		return false
 	return ExpansionCatalog.host_slot_media(systemid).has(str(obj.get("systemid")))
+
+
+## The objects a kind refusal was already logged for, so a hand hovering one at the
+## slot says it once.
+var _kind_refusals_said: Dictionary = {}
+
+
+## Whether the model's slot takes this piece's medium (RetroSystemModel
+## .accepted_media_kinds: empty takes all). A piece with no kind (not a game piece)
+## is not this gate's to refuse.
+func _takes_media_kind(obj: Node3D) -> bool:
+	if _model == null or not ("media_kind" in obj):
+		return true
+	var kinds: Array = _model.accepted_media_kinds()
+	if kinds.is_empty():
+		return true
+	var kind := str(obj.call("kind")) if obj.has_method("kind") else str(obj.get("media_kind"))
+	if kinds.has(kind):
+		return true
+	var key := obj.get_instance_id()
+	if not _kind_refusals_said.has(key):
+		_kind_refusals_said[key] = true
+		print("[Media] %s (%s): its slot takes %s, not a %s (%s)" % [name, systemid, kinds, kind,
+			str(obj.get("rom_path")).get_file()])
+	return false
 
 
 ## What this console's controller ports take: its model's say, else its

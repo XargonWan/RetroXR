@@ -42,6 +42,7 @@ static func all(core: String, systemid: String, rom_path: String,
 	out.merge(ethernet_adapter(core, systemid, expansions), true)
 	out.merge(mod_platform(core, systemid), true)
 	out.merge(paddle_input(core), true)
+	out.merge(vita_touch(core), true)
 	return out
 
 
@@ -115,7 +116,16 @@ static func mod_platform(core: String, systemid: String) -> Dictionary:
 ## The PS2 fork's pcsx2_dev9_eth: "link" is the cable, "disabled" no adapter.
 ## "enabled" (Sockets, the host's network) is not a piece of hardware and is not
 ## offered by the room. Read when content loads.
+##
+## flycast: the Dreamcast's Broadband Adapter in its bay in place of the Modem
+## Adapter. reicast_emulate_bba is the adapter instead of the modem, and our fork's
+## reicast_bba_link makes its port the cable rather than flycast's Internet; both
+## are read at load and both are pinned, on with the adapter and off without
+## (docs/dev/ethernet-lan.md, "The Dreamcast").
 static func ethernet_adapter(core: String, systemid: String, expansions: Array) -> Dictionary:
+	if core.begins_with("flycast") and SystemIds.canonical(systemid) == "dreamcast":
+		var on := "enabled" if expansions.has("dreamcast_broadband_adapter") else "disabled"
+		return {"reicast_emulate_bba": on, "reicast_bba_link": on}
 	if core.begins_with("dolphin") and (systemid == "gc" or systemid == "wii"):
 		var bba := systemid == "gc" and expansions.has("gamecube_broadband_adapter")
 		return {"dolphin_gc_sp1": "15" if bba else "255"}
@@ -272,6 +282,29 @@ static func toy_bases(core: String, systemid: String, kinds: Array[String]) -> D
 		"cemu_emulate_infinity_base": "enabled" if ToyBase.INFINITY in kinds else "disabled",
 		"cemu_emulate_dimensions_toypad": "enabled" if ToyBase.TOY_PAD in kinds else "disabled",
 	}
+
+
+## Which of a PlayStation 2's front USB sockets hold an EyeToy (EyeToy), to
+## RetroXR's PS2 cores: LRPS2 (pcsx2, fork past v7) `pcsx2_usb{1,2}` and ARMSX2
+## `armsx2_usb{1,2}`, "eyetoy" or "none". Both read it live and plug the camera in
+## or out of their emulated USB port, and ask the frontend for its picture
+## through the libretro camera interface. Pinned both ways, so an empty socket is
+## "none" whatever a previous run left. `sockets` is one bool per USB socket.
+## docs/dev/ps2-usb.md "The EyeToy".
+static func eyetoy(core: String, systemid: String, sockets: Array[bool]) -> Dictionary:
+	if systemid != "ps2":
+		return {}
+	var prefix := ""
+	if core.begins_with("pcsx2"):
+		prefix = "pcsx2_usb"
+	elif core.begins_with("armsx2"):
+		prefix = "armsx2_usb"
+	else:
+		return {}
+	var out := {}
+	for k in 2:
+		out["%s%d" % [prefix, k + 1]] = "eyetoy" if k < sockets.size() and sockets[k] else "none"
+	return out
 
 
 ## What is in each PlayStation card slot, to RetroXR's pcsx_rearmed (fork v6+):
@@ -637,3 +670,17 @@ static func paddle_input(core: String) -> Dictionary:
 	if core != "stella":
 		return {}
 	return {"stella_paddle_analog_absolute": "enabled", "stella_paddle_analog_deadzone": "0"}
+
+
+## The Vita in the room has a touch screen on its face and a touchpad on its back,
+## each its own surface: RetroSystem sends the front on port 0's pointer and the
+## rear on port 1's (feed_touch_point), and RetroXR's vita3k reads them so under
+## "pointer_port2" (RetroXR/vita3k-libretro). Left at the core's default, "l2",
+## the rear is port 0's pointer while L2 is held, which a Vita has no L2 for, so
+## the back would never be touched. And a handheld is not a PlayStation TV.
+## A key the core does not declare (the buildbot's build has no vita3k_rear_touch)
+## is ignored. Not yet measured against a game: docs/dev/psvita.md.
+static func vita_touch(core: String) -> Dictionary:
+	if core != "vita3k":
+		return {}
+	return {"vita3k_rear_touch": "pointer_port2", "vita3k_pstv_mode": "disabled"}

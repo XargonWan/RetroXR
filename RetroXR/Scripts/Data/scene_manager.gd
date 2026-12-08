@@ -112,6 +112,11 @@ var _reload_keep_player := false
 
 
 func _ready() -> void:
+	# Before the prefs: a room that changed id brings its slots to the folder the prefs now point at.
+	RoomMigration.run(ScenePersistence.ROOMS_DIR)
+	# Where ScenePersistence's object scenes were preloaded, when that line first named the class: off,
+	# they are loaded and held here as then; on, each loads in the background when first needed.
+	ScenePersistence.start_scene_mode(AppPrefs.background_object_load)
 	load_prefs()
 	scene_content_ready.connect(func(_id: String) -> void: _autosave_accum = 0.0)
 	if not DataPaths.migration_mode():
@@ -207,10 +212,20 @@ func load_prefs() -> void:
 		active_slots["arcade"] = legacy
 	var slots: Variant = data.get("slots", {})
 	if slots is Dictionary:
+		# Re-keyed as they load (RoomMigration): a room that changed id keeps its slot. Its slot wins over one the
+		# new id already had, which it was given second for: the moved room is the one standing there now.
+		var moved := {}
 		for room: Variant in (slots as Dictionary):
-			active_slots[str(room)] = str((slots as Dictionary)[room])
-	last_room_id = str(data.get("room", ""))
-	_carry_room_id = str(data.get("carry", ""))
+			var now := RoomMigration.current_id(str(room))
+			if now != str(room):
+				moved[now] = str((slots as Dictionary)[room])
+			else:
+				active_slots[now] = str((slots as Dictionary)[room])
+		for room: String in moved:
+			print("[SceneManager] prefs: the slot of the room now '%s' is %s" % [room, moved[room]])
+			active_slots[room] = moved[room]
+	last_room_id = RoomMigration.current_id(str(data.get("room", "")))
+	_carry_room_id = RoomMigration.current_id(str(data.get("carry", "")))
 
 
 ## Returns false when the write did not land. This file records which slot each

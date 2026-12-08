@@ -486,33 +486,33 @@ func _test_latch() -> void:
 
 # ── the rooms ────────────────────────────────────────────────────────────────
 
-## The Arcade Room's plates, read off the scene as authored (no room is entered): on
-## a wall's inner face, 0.3 m up, the plate's +Z into the room, none in the north
-## doorway, and one within 2 m of anywhere along every wall.
+## The arcade's plates (the Starlight Arcade, 12 x 9 m, the storefront glass at +Z), read off the scene as
+## authored (no room is entered): on the inner face of the west, back or east wall, 0.3 m up, the plate's +Z into
+## the room, none in the STAFF ONLY doorway, two on each of those walls, and every one the game's WallOutlet.
 func _test_rooms() -> void:
 	var room := (load(RoomCatalog.path_of("arcade")) as PackedScene).instantiate() as Node3D
 	var outlets := room.get_node_or_null("Outlets") as Node3D
-	_ok(outlets != null, "rooms/the Arcade Room has its outlets")
+	_ok(outlets != null, "rooms/the arcade has its outlets")
 	if outlets == null:
 		room.free()
 		return
 	var plates := 0
-	var walls := {"north": 0, "south": 0, "east": 0, "west": 0}
+	var walls := {"north": 0, "east": 0, "west": 0}
 	for child in outlets.get_children():
 		var plate := child as Node3D
+		_ok(plate != null and plate.scene_file_path == OUTLET.resource_path,
+			"rooms/%s is the game's WallOutlet" % child.name, plate.scene_file_path if plate != null else "")
 		if plate == null or plate.scene_file_path != OUTLET.resource_path:
 			continue
 		plates += 1
 		var at := outlets.transform * plate.position
 		var out := (outlets.transform.basis * plate.transform.basis).z.normalized()
 		var wall := ""
-		if is_equal_approx(at.z, 5.0):
-			wall = "south"
-		elif is_equal_approx(at.z, -5.0):
+		if is_equal_approx(at.z, -4.5):
 			wall = "north"
-		elif is_equal_approx(at.x, 5.0):
+		elif is_equal_approx(at.x, 6.0):
 			wall = "east"
-		elif is_equal_approx(at.x, -5.0):
+		elif is_equal_approx(at.x, -6.0):
 			wall = "west"
 		_ok(not wall.is_empty(), "rooms/%s is on a wall's inner face" % plate.name, str(at))
 		_ok(is_equal_approx(at.y, 0.3), "rooms/%s is 0.3 m up" % plate.name, str(at.y))
@@ -520,12 +520,13 @@ func _test_rooms() -> void:
 		var inward := Vector3(-signf(at.x), 0, 0) if wall in ["east", "west"] else Vector3(0, 0, -signf(at.z))
 		_ok(out.dot(inward) > 0.999, "rooms/%s faces into the room" % plate.name, str(out))
 		if wall == "north":
-			_ok(absf(at.x) >= 0.6 + 0.05, "rooms/%s is not in the doorway" % plate.name, str(at.x))
+			# The STAFF ONLY door: 0.92 m wide, centered on x = -4.6.
+			_ok(absf(at.x + 4.6) >= 0.46 + 0.05, "rooms/%s is not in the doorway" % plate.name, str(at.x))
 		if not wall.is_empty():
 			walls[wall] += 1
-	_ok(plates >= 18, "rooms/a plate every 2 m round the room", str(plates))
+	_ok(plates >= 6, "rooms/its six plates", str(plates))
 	for wall: String in walls:
-		_ok(int(walls[wall]) >= 4, "rooms/the %s wall has its plates" % wall, str(walls[wall]))
+		_ok(int(walls[wall]) >= 2, "rooms/the %s wall has its plates" % wall, str(walls[wall]))
 	room.free()
 
 
@@ -737,6 +738,17 @@ func _brick(id: String, variant: String, at: Vector3) -> PowerBrick:
 	return brick
 
 
+## The body that IS the adapter falls and flies as a loose object (architecture.md
+## "Loose objects"), whichever node its form made it.
+func _loose(body: RigidBody3D, what: String) -> void:
+	var pm := body.physics_material_override if body != null else null
+	_ok(body != null and body.linear_damp <= 0.1 and body.angular_damp <= 0.5 and body.continuous_cd
+		and pm != null and pm.friction <= 0.61 and pm.bounce > 0.0,
+		"brick/%s falls and flies: no air drag, continuous collision, a material that slides and bounces" % what,
+		"damp %s/%s ccd %s friction %s bounce %s" % [body.linear_damp if body else -1.0, body.angular_damp if body else -1.0,
+			body.continuous_cd if body else false, pm.friction if pm else -1.0, pm.bounce if pm else -1.0])
+
+
 func _test_brick() -> void:
 	var plate := _new_room()
 	var fc := await _machine("famicom", "famicom")
@@ -749,6 +761,9 @@ func _test_brick() -> void:
 	_ok(wart.get_node_or_null("Body") == null and wart.wall_plug != null, "brick/its body is its wall plug")
 	_eq(wart.wall_plug.connector, "nema_1_15_plug", "brick/with Japan's blades")
 	_eq(wart.dc_plug.connector, "barrel_5_5x2_1", "brick/and a 5.5 x 2.1 plug")
+	_loose(wart.wall_plug, "a wall wart's body (its wall plug)")
+	_ok(wart.dc_plug.linear_damp > 1.0, "brick/its DC plug on the cord keeps the rope's damping",
+		"linear_damp %s" % wart.dc_plug.linear_damp)
 	if jack == null:
 		await _clear()
 		return
@@ -772,6 +787,9 @@ func _test_brick() -> void:
 	_eq(pal.wall_plug.connector, "cee_7_16_plug", "brick/on a Europlug")
 	_eq(pal.dc_plug.connector, "barrel_5_5x2_5", "brick/its plug a 5.5 x 2.5")
 	_ok(pal.dc_plug.is_in_group(jack.snap_require), "brick/which goes into a 5.5 x 2.1 jack too")
+	_loose(pal.get_node_or_null("Body") as RigidBody3D, "an in-line brick's body")
+	_ok(pal.wall_plug.linear_damp > 1.0, "brick/its mains plug on the cord keeps the rope's damping",
+		"linear_damp %s" % pal.wall_plug.linear_damp)
 	var snes := _brick("snes_ac_adapter", "usa", Vector3(0, 0.3, 1))
 	await _wait(2)
 	_ok(not snes.dc_plug.is_in_group(jack.snap_require), "brick/a Super NES plug does not")
@@ -791,6 +809,7 @@ func _test_brick() -> void:
 	var module := _brick("n64_psu", "usa", Vector3(1.5, 0.3, 0.5))
 	await _wait(4)
 	_eq(module.form, "dock", "brick/the NUS-002 docks")
+	_loose(module.dc_plug, "the N64 module (its DC plug)")
 	_ok(_on_box_face(module.dc_plug, "AcAnchor"), "brick/its mains cord leaves the module, not the air",
 		_anchor_off(module.dc_plug, "AcAnchor"))
 	_ok(dock != null and module.dc_plug.is_in_group(dock.snap_require), "brick/into the N64's back")
@@ -1756,8 +1775,12 @@ func _test_mod_brick() -> void:
 class FakeGrabber:
 	extends Node3D
 	var given: Node = null
-	func grab_spawned(obj: Node) -> void:
+	# As DesktopPickup does, it puts what it is handed where it will be held: the
+	# rest of a lead is hung under the held part, not under the camera.
+	func grab_spawned(obj: Node, _spawned_at: Vector3 = Vector3.INF) -> void:
 		given = obj
+		if obj is Node3D:
+			(obj as Node3D).global_position = global_position
 	func is_holding() -> bool:
 		return false
 

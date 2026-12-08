@@ -140,6 +140,8 @@ var _hint_waits_for_welcome := false
 
 var _locomotion_manager: LocomotionManager = null
 var _move_turn: Node = null
+var _move_direct: Node = null
+var _desktop_move_direct: Node = null
 var _player_body: XRToolsPlayerBody = null
 var _perf_hud: PerfHud = null
 ## Host-side notifications that reach the player with the menu closed.
@@ -201,6 +203,8 @@ func _deferred_setup() -> void:
 
 	_locomotion_manager = get_tree().root.find_child("LocomotionManager", true, false) as LocomotionManager
 	_move_turn = get_tree().root.find_child("MovementTurn", true, false)
+	_move_direct = get_tree().root.find_child("MovementDirect", true, false)
+	_desktop_move_direct = get_tree().root.find_child("MovementDesktopDirect", true, false)
 	_player_body = get_tree().root.find_child("PlayerBody", true, false) as XRToolsPlayerBody
 	_apply_saved_comfort()
 
@@ -269,6 +273,7 @@ func _wire_menu(spawn_menu: SpawnMenu2D) -> void:
 	spawn_menu.close_requested.connect(_hide_menu)
 	spawn_menu.spawn_cartridge_requested.connect(_on_spawn_cartridge_requested)
 	spawn_menu.spawn_view().spawn_manual_requested.connect(_on_spawn_manual_requested)
+	spawn_menu.spawn_view().spawn_kavita_book_requested.connect(_on_spawn_kavita_book_requested)
 	spawn_menu.spawn_view().spawn_key_requested.connect(_on_spawn_key_requested)
 	spawn_menu.spawn_view().spawn_case_requested.connect(_on_spawn_case_requested)
 	spawn_menu.spawn_view().spawn_poster_requested.connect(_on_spawn_poster_requested)
@@ -302,6 +307,7 @@ func _wire_menu(spawn_menu: SpawnMenu2D) -> void:
 	if not AppPrefs.mains_region_changed.is_connected(_on_mains_region_changed):
 		AppPrefs.mains_region_changed.connect(_on_mains_region_changed)
 	spawn_menu.options_view().snap_angle_changed.connect(_on_snap_angle_changed)
+	spawn_menu.options_view().walk_speed_changed.connect(_on_walk_speed_changed)
 	spawn_menu.options_view().height_offset_changed.connect(_on_height_offset_changed)
 	spawn_menu.options_view().fov_changed.connect(_on_fov_changed)
 	spawn_menu.options_view().zoom_changed.connect(_on_zoom_changed)
@@ -587,14 +593,20 @@ func _turn_pointed_tile(dir: int) -> bool:
 
 func _on_controller_button(action_name: String) -> void:
 	if action_name == "primary_click":
+		# Disabled means the left stick click is a held device's button (a TV
+		# remote's OK, a pad's SELECT) or a game's: it opens no menu at all. The
+		# object-menu branch used to run first, so a remote aimed at a set, with
+		# the left ray still on it, opened the set's menu on every OK.
+		if disabled:
+			print("[SpawnMenu] left stick click: menu verb disabled (a held device owns it)")
+			return
 		var host := _get_pointed_options_host(_left_pointer)
 		if host:
 			HeldHint.note_on(host, &"options_point")
 			_open_options_for(host)
 			return
-		if not disabled:
-			_note_menu_verb_used()
-			_toggle_menu()
+		_note_menu_verb_used()
+		_toggle_menu()
 
 
 ## Open (or close) whatever menu this object has. An object that grew its own
@@ -1105,7 +1117,7 @@ func _grabber_busy(grabber: Node) -> bool:
 
 
 ## Put a freshly spawned pickable into that hand.
-func _give_to_grabber(grabber: Node, obj: XRToolsPickable) -> void:
+func _give_to_grabber(grabber: Node, obj: XRToolsPickable, spawned_at: Vector3 = Vector3.INF) -> void:
 	if grabber is XRToolsFunctionPickup:
 		# In the hand already, not by the menu: a hand takes a thing with no grab point by flying it in from where it is,
 		# and a spawn came in 0.5 m in front of the menu (the owner, 2026-11-13: "it should just spawn right on the
@@ -1117,7 +1129,7 @@ func _give_to_grabber(grabber: Node, obj: XRToolsPickable) -> void:
 		obj.reset_physics_interpolation()
 		(grabber as XRToolsFunctionPickup)._pick_up_object(obj)
 	elif grabber != null and grabber.has_method("grab_spawned"):
-		grabber.grab_spawned(obj)
+		grabber.grab_spawned(obj, spawned_at)
 
 
 ## The physical card object for a family. Each family's card is a different
@@ -1140,21 +1152,47 @@ func _card_scene_for(family: String) -> PackedScene:
 		_:          return MEMCARD_SCENE
 
 
-## Add obj to the scene, place it 0.5 m in front of the menu, then hand it to
-## whichever hand clicked the spawn button. A full hand
+## Add obj to the scene, place it in front of the menu (SPAWN_IN_FRONT, on the
+## player's side of it), then hand it to whichever hand clicked the spawn button.
+## What stood in the pressed tile flies out to it (SpawnFlight). A full hand
 ## blocks the spawn ("Drop Item From Hand First" in the menu's status bar).
 ## The color the row being spawned was asked for in, for _place_spawned to give
 ## to what it places. Empty for a row spawned as it comes.
 var _spawn_variant := ""
 
 
+## Wait until what flew out of the menu to `obj` has reached it (at once when
+## nothing is flying). What goes INTO a thing is made after this: a case's discs
+## made while the case was still undrawn hung in the air where it was going.
+func _landed(obj: Node) -> void:
+	var flight := SpawnFlight.to(obj)
+	if flight != null:
+		await flight.landed
+
+
+## How far in front of the menu, toward the player, a spawned thing starts.
+const SPAWN_IN_FRONT := 0.3
+## How far past the menu a thing that stands on the floor is put.
+const SPAWN_FLOOR_PAST := 1.3
+
+
+## Where a spawned thing starts, for a menu at `menu` (its +Z faces the player):
+## in front of it, or for a thing that stands on the floor, a stride past it.
+static func spawn_spot(menu: Transform3D, on_floor: bool) -> Vector3:
+	var toward := menu.basis.z
+	toward.y = 0.0
+	toward = toward.normalized() if toward.length_squared() > 0.001 else Vector3.BACK
+	return menu.origin + toward * (-SPAWN_FLOOR_PAST if on_floor else SPAWN_IN_FRONT)
+
+
 func _place_spawned(obj: Node3D, type: String) -> void:
 	var grabber := _spawn_grabber()
 	if grabber != null and _grabber_busy(grabber):
 		obj.queue_free()
+		MenuTileStage.forget_press()
 		var spawn_menu := _get_menu()
 		if spawn_menu:
-			spawn_menu.show_notice("Drop Item From Hand First")
+			Activity.note("Drop Item From Hand First")
 		return
 	# Before it enters the room: a mod dresses a thing as it does.
 	if not _spawn_variant.is_empty():
@@ -1163,15 +1201,12 @@ func _place_spawned(obj: Node3D, type: String) -> void:
 	get_tree().current_scene.add_child(obj)
 	obj.add_to_group("spawned")
 	print("[Spawn] spawned %s (%s)" % [obj.name, type])
-	var fwd := -global_transform.basis.z
-	fwd.y = 0.0
-	if fwd.length_squared() < 0.001:
-		fwd = Vector3.FORWARD
-	fwd = fwd.normalized()
 	# A thing too big to hold stands on the floor a stride away instead of being handed to
 	# a hand (an arcade cabinet is 1.8 m tall and weighs what it weighs).
 	var on_floor: bool = obj.has_method("spawns_on_floor") and bool(obj.call("spawns_on_floor"))
-	obj.global_position = global_position + fwd * (1.3 if on_floor else 0.5)
+	# The menu's +Z is the side the player reads. This was `-basis.z * 0.5`, which
+	# is half a meter BEHIND the panel: a thing no hand took appeared back there.
+	obj.global_position = spawn_spot(global_transform, on_floor)
 	if on_floor:
 		obj.global_position.y = _floor_y()
 	# Face the player. Nothing set the basis before this, so every object came
@@ -1188,7 +1223,7 @@ func _place_spawned(obj: Node3D, type: String) -> void:
 		var away := obj.global_position - eye
 		away.y = 0.0
 		if away.length_squared() < 0.001:
-			away = fwd
+			away = -global_transform.basis.z
 		obj.global_rotation = Vector3(0.0, atan2(away.x, away.z) + PI, 0.0)
 	# In a multiplayer session the host registers + broadcasts; a client's
 	# local copy is converted into a spawn request the host executes (the copy
@@ -1205,16 +1240,30 @@ func _place_spawned(obj: Node3D, type: String) -> void:
 			held = obj as XRToolsPickable
 		elif obj.has_method("spawn_hold_target"):
 			held = obj.call("spawn_hold_target") as XRToolsPickable
+	# Where the part a hand takes stands in the thing AS IT WAS MADE, before the
+	# hand moves it: what flies out of the tile is a copy of the whole thing, and
+	# it is flown so that this part of it meets the part in the hand.
+	var held_rest := Transform3D.IDENTITY
+	var spawned_at := obj.global_position if is_instance_valid(obj) else Vector3.INF
+	if is_instance_valid(held) and held != obj and held.is_inside_tree():
+		held_rest = obj.global_transform.affine_inverse() * held.global_transform
 	if grabber != null and not NetworkManager.is_client() and not on_floor and held != null \
 			and is_instance_valid(held):
 		if held != obj:
 			print("[Spawn] %s: handing over its %s" % [obj.name, held.name])
-		_give_to_grabber(grabber, held)
+		_give_to_grabber(grabber, held, spawned_at)
 		if held != obj:
 			_trail_under_hand(obj, held, grabber)
 
 	if is_instance_valid(obj):
+		# What stood in the tile that was pressed leaves its box for the object.
+		var left := MenuTileStage.take_pressed(obj)
+		if not left.is_empty():
+			SpawnFlight.start(left["thing"] as Node3D, left["at"] as Transform3D, obj,
+				held if is_instance_valid(held) else null, held_rest)
 		_teach_verbs(obj)
+	else:
+		MenuTileStage.forget_press()
 
 
 ## How far under the hand the rest of a lead starts, and how far above whatever is
@@ -1231,7 +1280,10 @@ const TRAIL_SPREAD := 0.04
 ## out of it, through the floor. Its rope is laid the frame after the spawn
 ## (CompositeCable, PowerCord), so it is laid round these places.
 func _trail_under_hand(obj: Node3D, held: XRToolsPickable, grabber: Node) -> void:
-	var hand := (grabber as Node3D).global_position if grabber is Node3D else held.global_position
+	# The hand is where the held part is: a headset's hand, and on a desk the
+	# place on the crosshair ray the part was just put (the desktop "hand" itself
+	# is at the camera, and the rest hung under the player's eyes).
+	var hand := (grabber as Node3D).global_position if grabber is XRToolsFunctionPickup else held.global_position
 	var parts: Array[XRToolsPickable] = []
 	for n in obj.find_children("*", "XRToolsPickable", true, false):
 		var part := n as XRToolsPickable
@@ -1441,6 +1493,11 @@ func _is_vr_runtime() -> bool:
 ## builds it, so the picture is of what a press would give, and nothing is
 ## placed, announced to a session or handed to a hand.
 func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
+	# One of the player's own media, named by its file (MediaTokens): not a row
+	# of the catalog, so not SpawnCatalog's to read.
+	if MediaTokens.is_token(raw):
+		await _spawn_medium(raw, capture)
+		return
 	# SpawnCatalog reads every prefixed token back (it writes them): this only
 	# instantiates. A row asked for in one of its colors ("as:<variant>:...")
 	# spawns as its own token, and _place_spawned gives the thing its color.
@@ -1456,7 +1513,10 @@ func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 	# before it enters the tree, as a saved card comes back (TokenKind.MEMCARD).
 	if raw.begins_with(SpawnMenuSpawnView.POCKETSTATION_CARD):
 		var card_id := raw.substr(SpawnMenuSpawnView.POCKETSTATION_CARD.length())
-		var unit := ScenePersistence.POCKETSTATION_SCENE.instantiate() as Node3D
+		await ScenePersistence.acquire_scene(ScenePersistence.POCKETSTATION_SCENE)
+		if not is_inside_tree() and not capture.is_valid():
+			return
+		var unit := ScenePersistence.load_scene(ScenePersistence.POCKETSTATION_SCENE).instantiate() as Node3D
 		unit.set("family", SpawnMenuSpawnView.POCKETSTATION_FAMILY)
 		unit.set("card_id", card_id)
 		unit.set("card_label", card_id)
@@ -1497,6 +1557,9 @@ func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 		# for its plugs, and a length in metres. Both are set before the lead
 		# enters the tree, which is when it tints its plugs and cuts its cord.
 		SpawnCatalog.TokenKind.SPEAKER_CABLE:
+			await ScenePersistence.acquire_type("speaker_cable")
+			if not is_inside_tree() and not capture.is_valid():
+				return
 			var lead := ScenePersistence.instantiate("speaker_cable") as CompositeCable
 			if lead != null:
 				lead.plug_color_id = StringName(parsed["color"])
@@ -1507,6 +1570,9 @@ func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 		# A mains extension cable, cut to the length its row asked for before it
 		# enters the tree (ExtensionCable._ready lays the rope).
 		SpawnCatalog.TokenKind.EXTENSION_CABLE:
+			await ScenePersistence.acquire_type("extension_cable")
+			if not is_inside_tree() and not capture.is_valid():
+				return
 			var ext := ScenePersistence.instantiate("extension_cable") as ExtensionCable
 			if ext != null:
 				ext.cord_length = parsed["length"]
@@ -1597,6 +1663,9 @@ func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 		# An AC adapter, its id and its region's model BEFORE it enters the tree: it
 		# builds its body, its plugs and its cords from them in _ready.
 		SpawnCatalog.TokenKind.POWER_BRICK:
+			await ScenePersistence.acquire_type("power_brick")
+			if not is_inside_tree() and not capture.is_valid():
+				return
 			var brick := ScenePersistence.instantiate("power_brick") as PowerBrick
 			brick.brick_id = parsed["brick_id"]
 			brick.variant = parsed["variant"]
@@ -1667,9 +1736,20 @@ func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 			obj = MOUSE_RECEIVER_SCENE.instantiate() as Node3D
 		"light_gun":
 			obj = LIGHT_GUN_SCENE.instantiate() as Node3D
+		# A cabinet's coins (ArcadeCoins): the RETRO XR token, a quarter, a 100 yen coin; the row's variant is the design.
+		"arcade_token":
+			obj = ArcadeToken.build()
+		"coin_us_quarter":
+			obj = ArcadeToken.build(ArcadeCoins.US_QUARTER)
+		"coin_jp_100yen":
+			obj = ArcadeToken.build(ArcadeCoins.JP_100_YEN)
 		_:
 			# Everything ScenePersistence can restore is spawned from that same
-			# table, so a new prop is one row there rather than a row and an arm.
+			# table, so a new prop is one row there rather than a row and an arm. With the
+			# background load on, its scene loads on a loader thread first (the room keeps drawing).
+			await ScenePersistence.acquire_type(type)
+			if not is_inside_tree() and not capture.is_valid():
+				return
 			obj = ScenePersistence.instantiate(type)
 			if obj == null:
 				# Any other type is treated as a bare systemid (default model).
@@ -1732,6 +1812,12 @@ func _on_spawn_cartridge_requested(rom_path: String, game_label: String, systemi
 			var unit := EXPANSION_SCENE.instantiate() as RetroExpansion
 			unit.expansion_id = adapter
 			unit.rom_path = rom_path
+			# The dump's market is the unit's: a Japanese dump is the Japanese unit.
+			var market_shell := ExpansionCatalog.variant_for_rom(adapter, rom_path)
+			if not market_shell.is_empty():
+				SystemModelRegistry.set_variant_of(unit, market_shell)
+			print("[SpawnMenu] %s spawns as %s, shell %s" % [rom_path.get_file(), adapter,
+				market_shell if not market_shell.is_empty() else "as it comes"])
 			_place_spawned(unit, "expansion:%s" % adapter)
 			return
 	if systemid == "satellaview" and rom_path.get_extension().to_lower() in ["sfc", "smc"]:
@@ -1744,10 +1830,10 @@ func _on_spawn_cartridge_requested(rom_path: String, game_label: String, systemi
 	# The PSP UMD is the one non-round disc — its own RetroUMD subclass/scene.
 	# An arcade game's CHD is a disc too, though its board (the zip) is not: it goes in the CD-ROM bay
 	# under the JAMMA bay.
-	var arcade_disc := ArcadeDiscs.applies(systemid) and ArcadeDiscs.is_disc_path(rom_path)
 	# A NAOMI GD-ROM game is its disc (for the drive) and its key chip (for the DIMM board): NaomiGdRom.
-	var gd_game := NaomiGdRom.is_gd_game(systemid, rom_path)
-	var is_disc := MediaDimensions.is_disc_system(systemid) or arcade_disc or gd_game
+	# One rule with the tile's picture (SpawnForm), which asked only the system and so drew a board for a CHD.
+	var arcade_disc := SpawnForm.is_arcade_disc(systemid, rom_path)
+	var is_disc := SpawnForm.is_disc(systemid, rom_path)
 	var disc_scene := UMD_DISC_SCENE if systemid == "psp" else DISC_SCENE
 	# The body GLB comes in on the loader threads before the cartridge is built:
 	# RetroCartridge loads it synchronously in _ready, and a cold one froze the
@@ -1776,6 +1862,10 @@ func _on_spawn_cartridge_requested(rom_path: String, game_label: String, systemi
 ## A NAOMI GD-ROM game's key chip (the chip button on its row), into the hand like anything spawned.
 func _on_spawn_key_requested(rom_path: String) -> void:
 	var key := (load("res://Scenes/Objects/peripherals/naomi_key.tscn") as PackedScene).instantiate() as NaomiKey
+	# Its medium, from the file (MediaForm): a C64 .crt a cartridge, a .tap a cassette.
+	cart.media_kind = MediaForm.kind_for(systemid, rom_path)
+	if MediaForm.has_rows(systemid):
+		print("[Media] %s spawns as a %s (%s)" % [rom_path.get_file(), cart.media_kind, systemid])
 	key.rom_path = rom_path
 	_place_spawned(key, "peripheral")
 
@@ -1814,39 +1904,78 @@ func _on_spawn_case_requested(rom_path: String, game_label: String, systemid: St
 	c.case_color = str(pick["color"])
 	c.box_image = img
 	_place_spawned(c, "game_case")
+	await _landed(c)
 	if is_instance_valid(c) and c.is_inside_tree() and not c.is_queued_for_deletion():
 		c.spawn_contents_over_frames(discs)
 
 
-func _on_spawn_manual_requested(pdf_path: String) -> void:
-	var book := BOOK_SCENE.instantiate() as PDFBook
-	book.pdf_path = pdf_path
-	_place_spawned(book, "book")
-
-
-func _on_spawn_poster_requested(image_path: String) -> void:
-	var poster := POSTER_SCENE.instantiate() as Poster
-	poster.image_path = image_path
-	_place_spawned(poster, "poster")
-
-
-func _on_spawn_video_requested(video_path: String) -> void:
-	var tape := TAPE_SCENE.instantiate() as VCRTape
-	tape.video_path = video_path
-	tape.video_label = video_path.get_file().get_basename()
-	_place_spawned(tape, "tape")
-
-
-func _on_spawn_dvd_requested(dvd_path: String) -> void:
-	var disc := DVD_DISC_SCENE.instantiate() as DVDDisc
-	disc.dvd_path = dvd_path
-	disc.dvd_label = dvd_path.get_file().get_basename()
-	_place_spawned(disc, "dvd_disc")
+## One of the player's media (`token` is MediaTokens'), made and put in the room,
+## or handed to `capture` instead (a tile's picture, MenuThumbBaker). The eight
+## signals the Media tab's rows speak all end here, so a row and a tile make the
+## same thing.
+func _spawn_medium(token: String, capture: Callable = Callable()) -> void:
+	var parsed := MediaTokens.parse(token)
+	if parsed.is_empty():
+		print("[Spawn] %s is not a medium this build knows: nothing made" % token)
+		return
+	var kind := str(parsed[0])
+	var path := str(parsed[1])
+	var label := path.get_file().get_basename()
+	var case_kind := MediaTokens.bare_of(kind)
+	if not case_kind.is_empty():
+		await _spawn_media_case(case_kind, path, capture)
+		return
+	var obj: Node3D = null
+	var type := ""
+	match kind:
+		MediaTokens.BOOK:
+			var book := BOOK_SCENE.instantiate() as PDFBook
+			book.pdf_path = path
+			obj = book
+			type = "book"
+		MediaTokens.POSTER:
+			var poster := POSTER_SCENE.instantiate() as Poster
+			poster.image_path = path
+			obj = poster
+			type = "poster"
+		MediaTokens.VIDEO:
+			var tape := TAPE_SCENE.instantiate() as VCRTape
+			tape.video_path = path
+			tape.video_label = label
+			obj = tape
+			type = "tape"
+		MediaTokens.DVD:
+			var disc := DVD_DISC_SCENE.instantiate() as DVDDisc
+			disc.dvd_path = path
+			disc.dvd_label = label
+			obj = disc
+			type = "dvd_disc"
+		MediaTokens.CD:
+			var cd := AUDIO_DISC_SCENE.instantiate() as AudioDisc
+			cd.album_path = path
+			cd.album_label = label
+			obj = cd
+			type = "audio_disc"
+		MediaTokens.CASSETTE:
+			var cassette := AUDIO_CASSETTE_SCENE.instantiate() as AudioCassette
+			cassette.album_path = path
+			cassette.album_label = label
+			obj = cassette
+			type = "audio_cassette"
+		MediaTokens.RECORD:
+			var lp := VINYL_RECORD_SCENE.instantiate() as VinylRecord
+			lp.album_path = path
+			lp.album_label = label
+			obj = lp
+			type = "vinyl_record"
+	if obj != null:
+		_deliver(capture, "", obj, type)
 
 
 ## A music CD in its jewel case, or a DVD in its keep case, the disc on the hub. The case's paper is the player's
-## own pictures beside the album or the DVD, RetroXR's for whatever is missing (MediaCaseArt).
-func _on_spawn_media_case_requested(kind: String, media_path: String) -> void:
+## own pictures beside the album or the DVD, RetroXR's for whatever is missing (MediaCaseArt). For a picture
+## (`capture`) the case is made closed and empty, as a game's case is.
+func _spawn_media_case(kind: String, media_path: String, capture: Callable = Callable()) -> void:
 	if not MediaCaseArt.is_kind(kind) or media_path.is_empty():
 		return
 	var family := MediaCaseArt.family_of(kind)
@@ -1864,30 +1993,58 @@ func _on_spawn_media_case_requested(kind: String, media_path: String) -> void:
 	c.case_family = family
 	c.case_variant = variant
 	c.box_image = img
+	if capture.is_valid():
+		c.for_picture = true
+		_deliver(capture, "", c, "game_case")
+		return
 	_place_spawned(c, "game_case")
+	await _landed(c)
 	if is_instance_valid(c) and c.is_inside_tree() and not c.is_queued_for_deletion():
 		c.spawn_contents_over_frames(PackedStringArray([media_path]))
 
 
+func _on_spawn_manual_requested(pdf_path: String) -> void:
+	_spawn_medium(MediaTokens.make(MediaTokens.BOOK, pdf_path))
+
+
+## A book from Kavita: a downloaded file or a kavita://chapter/<id> stream, and
+## whether Kavita reads it right to left (its reading profile, or a Manga library).
+func _on_spawn_kavita_book_requested(pdf_path: String, right_to_left: bool) -> void:
+	var book := BOOK_SCENE.instantiate() as PDFBook
+	# Set before the path, so the first load is already the right way round.
+	if right_to_left:
+		book.reading_direction = PDFBook.ReadingDirection.RIGHT_TO_LEFT
+		print("[SpawnMenu] Kavita book reads right to left: %s" % pdf_path.get_file())
+	book.pdf_path = pdf_path
+	_place_spawned(book, "book")
+
+
+func _on_spawn_poster_requested(image_path: String) -> void:
+	_spawn_medium(MediaTokens.make(MediaTokens.POSTER, image_path))
+
+
+func _on_spawn_video_requested(video_path: String) -> void:
+	_spawn_medium(MediaTokens.make(MediaTokens.VIDEO, video_path))
+
+
+func _on_spawn_dvd_requested(dvd_path: String) -> void:
+	_spawn_medium(MediaTokens.make(MediaTokens.DVD, dvd_path))
+
+
+func _on_spawn_media_case_requested(kind: String, media_path: String) -> void:
+	_spawn_media_case(kind, media_path)
+
+
 func _on_spawn_cd_requested(album_path: String) -> void:
-	var disc := AUDIO_DISC_SCENE.instantiate() as AudioDisc
-	disc.album_path = album_path
-	disc.album_label = album_path.get_file().get_basename()
-	_place_spawned(disc, "audio_disc")
+	_spawn_medium(MediaTokens.make(MediaTokens.CD, album_path))
 
 
 func _on_spawn_cassette_requested(album_path: String) -> void:
-	var tape := AUDIO_CASSETTE_SCENE.instantiate() as AudioCassette
-	tape.album_path = album_path
-	tape.album_label = album_path.get_file().get_basename()
-	_place_spawned(tape, "audio_cassette")
+	_spawn_medium(MediaTokens.make(MediaTokens.CASSETTE, album_path))
 
 
 func _on_spawn_record_requested(album_path: String) -> void:
-	var lp := VINYL_RECORD_SCENE.instantiate() as VinylRecord
-	lp.album_path = album_path
-	lp.album_label = album_path.get_file().get_basename()
-	_place_spawned(lp, "vinyl_record")
+	_spawn_medium(MediaTokens.make(MediaTokens.RECORD, album_path))
 
 
 ## The comfort rows the player saved (OPTIONS > General), put on the rig once it is
@@ -1895,9 +2052,10 @@ func _on_spawn_record_requested(album_path: String) -> void:
 func _apply_saved_comfort() -> void:
 	_on_turn_style_changed("SMOOTH" if AppPrefs.turn_smooth else "SNAP")
 	_on_snap_angle_changed(AppPrefs.snap_turn_angle)
+	_on_walk_speed_changed(AppPrefs.walk_speed)
 	_on_height_offset_changed(AppPrefs.height_offset)
-	print("[SpawnMenu] comfort applied: turn %s, snap %d deg, height %+.2f m, world scale %.2f, fov %d (turn=%s body=%s)"
-		% ["smooth" if AppPrefs.turn_smooth else "snap", int(AppPrefs.snap_turn_angle),
+	print("[SpawnMenu] comfort applied: turn %s, snap %d deg, walk %.1f m/s, height %+.2f m, world scale %.2f, fov %d (turn=%s body=%s)"
+		% ["smooth" if AppPrefs.turn_smooth else "snap", int(AppPrefs.snap_turn_angle), AppPrefs.walk_speed,
 			AppPrefs.height_offset, AppPrefs.world_scale, int(AppPrefs.desktop_fov),
 			_move_turn != null, _player_body != null])
 
@@ -1912,6 +2070,14 @@ func _on_turn_style_changed(value: String) -> void:
 func _on_snap_angle_changed(degrees: float) -> void:
 	if _move_turn:
 		_move_turn.set("step_turn_angle", degrees)
+
+
+## MovementDesktopWalk restores the speed it saw when its key went down; the slider
+## only moves with the menu open, so the two do not overlap.
+func _on_walk_speed_changed(speed: float) -> void:
+	for mover: Node in [_move_direct, _desktop_move_direct]:
+		if mover:
+			mover.set("max_speed", speed)
 
 
 func _on_height_offset_changed(offset: float) -> void:
@@ -2050,7 +2216,7 @@ func _on_room_setup_requested() -> void:
 		why = str(scene.call("request_room_setup"))
 	var spawn_menu := _get_menu()
 	if not why.is_empty() and spawn_menu != null:
-		spawn_menu.show_notice(why, 4.0)
+		Activity.note(why, ActivityLog.Tone.INFO, 4.0)
 
 
 func _on_aim_crosshair_changed(enabled: bool) -> void:
@@ -2108,6 +2274,7 @@ func _build_hud_toasts() -> void:
 	_net_notifier.name = "NetHudNotifier"
 	add_child(_net_notifier)
 	_net_notifier.setup(NetworkManager, _hud_toasts.stack())
+	Activity.job_changed.connect(_say_outcome_on_hud)
 	_watch_updates()
 
 
@@ -2122,6 +2289,25 @@ func _watch_updates() -> void:
 		svc.announced.connect(_announce_update)
 	if svc.state == AppUpdateService.State.AVAILABLE and svc.wants_attention():
 		_announce_update()
+
+
+## With the menu closed there is no status line to read: a background job that
+## ends then (a download, a sync, a scrape) says so once on the HUD. Only how it
+## ended; nothing is shown while it runs, and nothing at all with the menu open,
+## where the status line and the Activity page have it.
+func _say_outcome_on_hud(key: String) -> void:
+	if _hud_toasts == null or _viewport_node.visible:
+		return
+	var job := Activity.job(key)
+	var state := int(job.get("state", -1))
+	if state != ActivityLog.State.DONE and state != ActivityLog.State.FAILED:
+		return
+	var failed := state == ActivityLog.State.FAILED
+	var detail := str(job["detail"])
+	_hud_toasts.stack().notify("activity:" + key, String.chr(MenuIcons.ERROR if failed else MenuIcons.CHECK),
+		str(job["title"]) + ((": " + detail) if not detail.is_empty() else ""), -1.0,
+		MenuToasts.DWELL_FAIL if failed else MenuToasts.DWELL_INFO)
+	print("[SpawnMenu] menu closed: %s said on the HUD (%s)" % [key, "failed" if failed else "done"])
 
 
 func _announce_update() -> void:
@@ -2168,7 +2354,7 @@ func _on_mods_apply_requested(restart: bool) -> void:
 	if not why.is_empty():
 		var spawn_menu := _get_menu()
 		if spawn_menu != null:
-			spawn_menu.notify("mods:apply", "❌", why, -1.0, MenuToasts.DWELL_FAIL)
+			Activity.note(why, ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "mods:apply")
 		return
 	if not restart:
 		_hide_menu()
@@ -2185,8 +2371,7 @@ func _on_theme_apply_requested() -> void:
 	var why: String = spawn_menu.busy_reason()
 	if not why.is_empty():
 		print("[MenuTheme] not applied yet: %s" % why)
-		spawn_menu.notify("theme:apply", "⏳", "%s The new theme shows after that, or at the next start." % why,
-			-1.0, MenuToasts.DWELL_FAIL)
+		Activity.note("%s The new theme shows after that, or at the next start." % why, ActivityLog.Tone.BUSY, ActivityLog.NOTE_FAIL_SECONDS, "theme:apply")
 		return
 	_rebuild_menu("options")
 

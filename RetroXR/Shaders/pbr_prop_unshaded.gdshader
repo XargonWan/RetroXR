@@ -40,6 +40,8 @@ uniform float normal_scale : hint_range(0.0, 2.0) = 1.0;
 // white paint on a headset while the desktop showed it chrome.
 uniform float metallic : hint_range(0.0, 1.0) = 0.0;
 uniform float roughness : hint_range(0.0, 1.0) = 1.0;
+// How much of a non-metal's specular is drawn (see DIELECTRIC_F0). 0 skips it.
+uniform float dielectric_specular : hint_range(0.0, 1.0) = 1.0;
 uniform vec3 uv1_scale = vec3(1.0);
 uniform vec3 uv1_offset = vec3(0.0);
 
@@ -84,6 +86,10 @@ uniform vec3 outside_light : source_color = vec3(0.35, 0.33, 0.30);
 // volume is fitted to the shell - still reads its own baked lighting.
 const float GI_FADE_METRES = 0.125;
 
+// How deep the core shadow on a surface's far side goes (see `far_side` in fragment), as a share of the light
+// that is not from the baked direction, at a fully directional texel.
+const float FAR_SIDE_DIP = 1.0;
+
 // What a metal reflects where it is not catching the light: the room around it,
 // whose mean radiance is roughly the irradiance times a room's mean albedo. A
 // guess at that albedo, judged against the desktop's Godot-lit render of the
@@ -94,6 +100,9 @@ const float METAL_ROOM_ALBEDO = 0.35;
 const float METAL_HIGHLIGHT_MAX = 3.0;
 // The reflected room's level looking down and looking up, about METAL_ROOM_ALBEDO.
 const float METAL_FLOOR = 0.3;
+// A plastic's (or paint's, or wood's) reflectance face on: Godot's default
+// `specular` 0.5 is this 4%.
+const float DIELECTRIC_F0 = 0.04;
 const float METAL_CEILING = 1.6;
 
 varying vec3 v_world_pos;
@@ -150,7 +159,9 @@ void fragment() {
 		// expensive way - it zeroed N.L on every light in the room.
 		vec2 nxy = (texture(normal_tex, uv).rg * 2.0 - 1.0) * normal_scale;
 		vec3 tn = vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
-		n = normalize(mat3(v_world_tangent, v_world_binormal, v_world_normal) * tn);
+		// On `n`, not v_world_normal: the double-sided variant flips `n` for a back
+		// face above, and rebuilding from the varying undid it (an open door went gray).
+		n = normalize(mat3(v_world_tangent, v_world_binormal, n) * tn);
 	}
 
 	// Where the fragment sits in the room's volume, and whether it is in it at
@@ -172,28 +183,50 @@ void fragment() {
 	vec3 l = normalize(dr.rgb * 2.0 - 1.0);
 	float ndl = clamp((dot(n, l) + diffuse_wrap) / (1.0 + diffuse_wrap), 0.0, 1.0);
 	vec3 irr = texture(gi_irr, c).rgb * gi_tint;
-	vec3 lit = irr * mix(1.0, ndl, dr.a);
+	// A surface turned away from the one baked direction gets none of it, and what is left of its light was one
+	// constant: the far side of a door drew as a blank slab, no panel and no grain (luminance spread 0.3 of 255
+	// against the desktop's 2.5), though as bright as it should be. So the far hemisphere is shaded as a painter
+	// shades it: a core shadow past the terminator, and the room's light coming back toward the point that faces
+	// straight away, which keeps the level it had. Scaled by how directional the light is there; a surface that
+	// faces the light at all is untouched.
+	float nb = clamp(dot(n, -l), 0.0, 1.0);
+	float far_side = 1.0 - FAR_SIDE_DIP * dr.a * (1.0 - nb) * smoothstep(0.0, 0.35, nb);
+	vec3 lit = irr * mix(far_side, ndl, dr.a);
 
 	vec3 light = mix(outside_light, lit, inside);
 	vec3 colour = albedo * light;
+	// What the surface mirrors, shared by a metal and by plastic. No probe or
+	// cube map here: the volume's dominant light direction stands in for the
+	// bright part of the room (a highlight that tightens with smoothness) and
+	// the irradiance for the rest. Per-eye VIEW, so the highlight sits right in
+	// each eye.
+	vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+	vec3 r = reflect(-v, n);
+	float gloss = 1.0 - roughness;
+	float power = exp2(10.0 * gloss + 1.0);
+	float rl = max(dot(r, l), 0.0);
+	float lobe = pow(rl, power) * (power + 2.0) * 0.125 * dr.a;
+	// The room a ray sees is lighter above (walls, ceiling, the lamp) than
+	// below (floor, furniture tops): a flat constant made the knob a disc.
+	float sky = mix(METAL_FLOOR, METAL_CEILING, smoothstep(-0.7, 0.8, r.y));
+	vec3 room = mix(outside_light, irr, inside);
+	float nv = clamp(dot(n, v), 0.0, 1.0);
+	if (dielectric_specular > 0.0 && metallic < 1.0) {
+		// Plastic mirrors 4% of the room face on, more toward grazing. Left out,
+		// a black console was albedo times irradiance and nothing else: the
+		// Genesis (albedo ~0.004 linear) drew as a featureless black blob on a
+		// Quest while the desktop and the menu tile showed its moulding by its
+		// sheen (2026-12-07, `DevTools/models/sega_dark_probe`). The grazing
+		// rise is damped by roughness: a matte surface's edge does not mirror.
+		float f = DIELECTRIC_F0 + (1.0 - DIELECTRIC_F0) * pow(1.0 - nv, 5.0) * gloss * gloss;
+		vec3 spec = room * (METAL_ROOM_ALBEDO * sky + min(lobe, METAL_HIGHLIGHT_MAX));
+		colour = mix(colour, spec, f * dielectric_specular);
+	}
 	if (metallic > 0.0) {
-		// A metal mirrors the room instead of scattering into it. No probe or
-		// cube map here: the volume's dominant light direction stands in for
-		// the bright part of the room (a highlight that tightens with
-		// smoothness) and the irradiance for the rest. Per-eye VIEW, so the
-		// highlight sits right in each eye.
-		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
-		vec3 r = reflect(-v, n);
-		float gloss = 1.0 - roughness;
-		float power = exp2(10.0 * gloss + 1.0);
-		float lobe = pow(max(dot(r, l), 0.0), power) * (power + 2.0) * 0.125 * dr.a;
+		// A metal mirrors the room instead of scattering into it.
 		// A broad sheen around the highlight, so a curved metal shows its form.
-		float sheen = pow(max(dot(r, l), 0.0), max(power * 0.0625, 1.0)) * dr.a;
-		// The room a ray sees is lighter above (walls, ceiling, the lamp) than
-		// below (floor, furniture tops): a flat constant made the knob a disc.
-		float sky = mix(METAL_FLOOR, METAL_CEILING, smoothstep(-0.7, 0.8, r.y));
-		vec3 room = mix(outside_light, irr, inside);
-		vec3 fresnel = mix(albedo, vec3(1.0), pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0));
+		float sheen = pow(rl, max(power * 0.0625, 1.0)) * dr.a;
+		vec3 fresnel = mix(albedo, vec3(1.0), pow(1.0 - nv, 5.0));
 		vec3 mirror = fresnel * room
 			* (METAL_ROOM_ALBEDO * (sky + sheen) + min(lobe, METAL_HIGHLIGHT_MAX));
 		colour = mix(colour, mirror, metallic);

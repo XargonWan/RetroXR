@@ -235,9 +235,28 @@ edge and 355 mm from one pulling up and away, lying on the book throughout. Now 
   godot-xr-tools). `_grip_point`, the flag and the two-grip support are tested; the feel of
   the two-handed pose is a headset check.
 
+### Reading direction (2026-11-25)
+
+`PDFBook.reading_direction` is `LEFT_TO_RIGHT` by default and `RIGHT_TO_LEFT` for manga. The
+player sets it with a dropdown in Book Settings. It is saved as `"right_to_left"` and sent over
+netplay as `EV_BOOK_DIRECTION`, because it changes which page is where, as half pages do.
+
+The page turn is not mirrored. The book keeps its geometry, and `_content_index(p)` counts
+content from the far end. A right-to-left book starts shut in `LAST_PAGE` (`_start_closed`),
+resting on its back board, so the spine is on the right and the cover is content page 0.
+Reading forward calls `turn_page_backward`, and a spread shows content 1 on the right and
+content 2 on the left. With an odd content count, the book adds one blank page as its back
+cover (`_content_count` < `_page_count`, `_blank_page`). The page cache is keyed by CONTENT
+index, so switching the direction renders no page again, except with half pages: a
+right-to-left book reads each scan's RIGHT half first (`_crop_to_half`), so its halves are
+cached in `_half_rtl/` (`_cache_suffix`). `book_tests` `rtl_half/` checks it, left to right
+the control. The spine strip comes from the
+cover's RIGHT edge (`_spine_strip_from(src, right_edge)`), and the back board updates it.
+`book_tests` `rtl/` covers it.
+
 ### Hardback
 
-`PDFBook.hardback` (export, **default off**, the "Hardback (stiff covers)" row of the book's
+`PDFBook.hardback` (export, **default off**, the "Hardcover" row of the book's
 options panel, saved as `"hardback"` in the room; **not** sent over netplay — cosmetic and
 each player's own, unlike size and half-page mode, which change the shared layout).
 `BookFlop.hardback`: the boards do not bend (`bend` is *zeroed*, not stiffened — a spring
@@ -246,6 +265,14 @@ the bend that is already there), and the joint stops them at `HARDBACK_ANGLE_MIN
 hardback held level by the spine lies open instead of drooping. They still swing toward shut
 when the book is turned over, and the pages inside still fan: they are paper. Shut, a
 hardback is rigid.
+
+**A hardback's cover also turns as a rigid board** (2026-11-25). Before that, only the flop
+knew about hardback, so a mouse or key turn rolled the cover over like paper. `_spawn_leaf`
+sets `_leaf_rigid` for a cover leaf (the plan's `"hide"`) on a hardback. A hand or pointer
+drag goes through `_turn_board`, which points the lift at the hand about the gutter and keeps
+the fold line off the fore edge, so the cover does not curl. `_settle_leaf` always carries a
+board over on its hinge (the falls-over path), which also handles a key or click turn
+(`_play_turn`). `book_tests` `hardback/` checks it, with hardback off as the control.
 
 ### The fan
 
@@ -512,7 +539,10 @@ of them is a texture problem, which is the trap. Read the symptoms this way:
 | **no pages at all** | both stacks are authored `visible = false`; only `_set_state()` shows them. A loaded CLOSED book always shows the right-hand block. |
 | **collision beside the cover** | the authored boxes are an open spread centred on the SPINE, and `_update_collision_shape()` is only reached from `_set_state()`. |
 
-So **cream = loading, navy = failed**, and a book with no page block never loaded. The
+So **cream = loading, navy = failed**. A book not read yet (spawning, or failed) has plain
+paper between its navy boards, the scene's `UnreadBlock` (2026-12-06: the boards stood apart
+with nothing between them); `_apply_dimensions()` removes it for the real page stacks, so
+**a book that still has `UnreadBlock` never loaded**. The
 `user://pdf_cache/<md5>/` directory is the other tell: `load_pdf` creates it the moment the
 file opens (`pdf_book.gd:440`), so if it is absent the load died before that line.
 
@@ -821,6 +851,41 @@ is never streamed (`_animate_page_step`'s comment). The only thing saved is the 
 choice; the angles themselves never are, and a restored book starts flat. What the pages meet
 is each peer's own too: its own rays in its own room, and only its own fingertips (a peer's
 hand pushing the page another peer is holding is not seen by the holder).
+
+### EPUB and Kavita (2026-12-05)
+
+**EPUB** (`Scripts/Data/epub/`): `EpubPackage` reads the container, package and spine
+straight from the ZIP; `xhtml_to_bbcode.gd` turns a chapter into the BBCode subset a
+`RichTextLabel` draws (a hand-rolled tokenizer, not `XMLParser`, so one bad tag does not
+blank a chapter); `TextPageRenderer` lays a chapter out once at page width and draws a page
+through its own `SubViewport` (`UPDATE_ONCE`, read back once). A chapter that is only
+pictures (an `<img>` or an SVG `<image>`) is a page per picture; a book mostly of pictures
+takes their shape. Headings are sized from the body size the renderer sets (`body_px`);
+named entities are HTML's Latin-1 set and common punctuation, decoded in one pass.
+**Pages go through the page cache like a PDF's** (`_render_epub_page`): pictures decode on
+the pool, text is drawn on the main thread and saved/compressed on the pool, and the cache
+name carries the file's time and `EpubPageProvider.LAYOUT_VERSION` (bump it when the
+converter or the page layout changes). Laying out every chapter at open is still main-thread
+work, a chapter a frame. `epub_tests`.
+
+**Kavita** (`Scripts/Data/kavita/`, the Books tab's `KavitaBrowser`, OPTIONS > Kavita):
+`KavitaClient` sends the Auth Key as `x-api-key` (0.8.9+); an older server refuses it and
+the key is exchanged for a JWT at `/api/Plugin/authenticate`. OPTIONS > Kavita can also **sign in
+with a username and password** (`KavitaClient.sign_in`, `/api/Account/login`): sent once, the
+answer's `apiKey` is saved as the Auth Key and the password is written nowhere (the field is
+cleared on the press; a refusal is never retried, as Kavita locks an account after a few). **A JWT runs out: a 401 on
+the token is a new exchange**, and only a 401/403 from the exchange is remembered as a
+refused key. Redirects are never followed (they would carry the key). A comic or PDF
+streams (`kavita://chapter/<id>?rev=<...>`, `KavitaPages`): its page cache is named from the
+server, the chapter and its revision (`KavitaPages.cache_key`), never the chapter id alone,
+which is only unique on its server. A download (an `Activity` job) keeps a copy under
+OPTIONS > Kavita's budget (`KavitaCache`, least recently used first, never a book open in
+the room; the Books tab's covers, `covers/` in the same folder, count against it and go
+FIRST, oldest first: they were neither counted nor removed, 245 MB on one library, 2026-12-06); a CBR/CB7/CBT is saved as a CBZ of Kavita's page images, and a page in a format
+Godot cannot decode (GIF, AVIF) is left out and counted, not a failed download. A Manga
+library or a right-to-left reading profile spawns the book right to left. `kavita_tests`
+(fake servers); `DevTools/net/kavita_live_probe` runs the client against a real server
+(`KAVITA_URL`, `KAVITA_KEY`). A real EPUB from Kavita, a headset and a Quest are OWED.
 
 ### Not done
 

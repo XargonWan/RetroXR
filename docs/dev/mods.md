@@ -57,7 +57,11 @@ share one definition), `SystemInfo`, `ConsolePadArt`, `MediaDimensions`,
 lazily on first spawn, so boot time is not a function of how many mods are
 installed. (Since 2026-09-30 the boot warms no stand-ins at all; it still pre-loads the
 bespoke shells' GLBs.) `stand_in_ids()` / `bespoke_ids()` / `shell_assets()` read `_ROWS`
-directly for that reason — do not "fix" them to use `_table()`.
+directly for that reason — do not "fix" them to use `_table()`. A shipped row a mod
+replaces IN PLACE (`override_mod_row`, the `xenu.*` console mods) is left out of
+`bespoke_ids()` / `shell_assets()` too (`_warms_shipped`, 2026-12-02): the warm used to load
+and hold its shipped GLB, which nothing ever draws, and draw the row, which is the MOD's
+model (45-70 MiB of texture with the six console mods, performance.md "Memory census").
 
 **`RoomCatalog`** (`Scripts/Data/catalogs/room_catalog.gd`) replaced four hand-synced tables
 for one fact: `SceneManager.SCENE_PATHS` / `SCENE_TITLES` / `SLOT_ROOMS` and
@@ -177,6 +181,47 @@ moves no seat or bay constant. `mod_tests --only=cartshell`. The first real one 
 Still OWED: a cartridge mod for a system the game has NO body for, one whose bodies
 differ in size, and any of it on a Quest -- that mod's bodies are 72 mesh nodes
 each, against the shipped Quest tier's 9.
+
+**What a body is offered is the body's own answer (2026-12-05).** The hold card asks per
+chosen body, never per system: `SpawnMenuSpawnView._body_takes_color` (a non-empty
+`ModCartShells.shell_finish` for the body's model, which is `{}` for a row with no `tint`)
+shows or hides the whole Shell section, `_fill_shell_swatches` refills the swatches by
+`palette_key`, and `ModCartShells.mixes(systemid, model)` (a row's `mix`, default true; false
+needs a palette) shows or hides the Custom swatch and its mixer. A choice the new body does
+not offer goes back to Auto. `mix` is the menu's rule only: a cartridge already carrying a
+mixed color still wears it. One shell choice is still ONE color (`shell_preset` or
+`shell_color` + `shell_flake`): a row cannot declare parts to color apart.
+`mod_tests cartadd/`, `spawn_menu_tests hold/`.
+
+**Mods can add cartridge bodies alongside the system default (2026-11-27).**
+`ModApi.add_cart_bodies` passes a mod's row to `ModCartShells.add_bodies`, and any number
+of mods can add rows for one system. The default bodies come from the game's shells, or
+from the mod that holds the system. An added row claims a ROM when its `choose` returns
+one of the row's bodies. The game ignores an answer that names another row's body, and a
+ROM that no row claims keeps its default body.
+
+`RetroCartridge.body_model_for` asks `ModCartShells.added_model` first. `added_model`
+works through these cases in order.
+
+1. The player forced an added body, and that body wins.
+2. The Body row is on Auto, and the first added row that claims the ROM wins.
+3. The player forced some other body, and `added_model` returns `""` without asking any
+   row.
+
+The Standard button sends `STANDARD_BODY` (`"standard"`). The Body row shows it when the
+system has a single default body and mods have added others. It falls under case 3, and
+after that `body_model_for` treats it as Auto.
+
+`ModCartShells.palette_key` gives each added row's colours the key
+`<mod id>@<systemid>`, and `CartridgeColor.get_palette` resolves that key. A row's palette
+is therefore used only on that row's bodies. Tint names work differently. The game
+matches them by material name on every cartridge, and a holding mod's tint names are
+matched the same way. A default body with a material of the same name would be painted
+too. The hold menu lists added bodies after the defaults and rebuilds the swatches when
+the pick moves to a body with a different palette. The game does not run `demetal` on an
+added body, and it does not add the extras that its shells put on a body. A PAL Super
+Famicom cartridge's rear sticker is one of those extras. A holding mod's bodies are left
+alone in the same way. Cases are in `mod_tests --only=cartadd`.
 
 **The app downloads mods from mod.io, and from nowhere else** (reversed
 2026-10-06; this paragraph used to say "no in-app browser, no download"). The old
@@ -826,3 +871,91 @@ drifted: `ps2` and `psp` claimed `DISC_INSERT` though a
 sliding tray and a hinged UMD door are both `DISC_TRAY`, and `scummvm` claimed
 `CARTRIDGE` though it is deliberately a CD system. `DISC_INSERT` means the Wii and
 only the Wii.
+
+## A pack is not ready to ship without its menu previews (2026-12-05)
+
+`pack_mod.gd --check=<zip>` REFUSES a pack whose previews are not baked into it
+(`ModPreviewCheck.pack_problem`: no `menu_copies/manifest.json`, a format this build would not
+use, or a pack whose own files have changed since its previews were baked: the manifest carries
+their fingerprint, `content`, which `--check` takes again from the zip). **No version number is
+compared, at the packer or in the game** (the same day's second thought): `ModPreviews.mod_id`
+reads a copy's `with` and `needs` as mod ids, where "id@version" was matched whole, so one
+mod's bump threw away every other pack's copy of each thing it shapes and a pack rebuilt with
+only its number changed lost its own. A version is a label, not a look. `--id` cannot bake (the bake works
+on the finished zip) and ends by saying the pack is not ready; the order is build, bake
+(`Tools/bake_mod_previews.py`), check. Found the day it was added: all 272 loadable packs in
+the checkout carried previews of an OLDER format (twin 3 / picture 26 against 4 / 28), which
+the menu refuses whole, so the game said `0 of 297 running mods ship previews` and built every
+mod-made thing on the main thread. **Bumping `MenuThumbBaker.TWIN_VERSION` or `VERSION` makes
+every published pack's previews dead: the packs must be baked and published again.**
+`ModPreviewCheck` restates those numbers because the packer runs as `--script`, before any
+autoload, where `ModPreviews` and `MenuThumbBaker` do not compile (`spawn_menu_tests previews/`
+holds them equal). The bake itself needs every pack in `--packs` to LOAD: one that does not
+(`xenu.starlightarcade`, absorbed by the game; `xenu.robotgamer`, a shipped object type now)
+fails the first run and the bake then writes nothing for any mod.
+
+**The packer ran NOTHING under `--script` until 2026-12-05, and still exited 0.** It named
+`RomLibrary` (for the default `--out`), which names half the game; under `--script` there are no
+autoloads yet, so `AppPrefs`/`QualityManager`/... are "Identifier not found", the script never
+compiles, and Godot exits 0 having printed no verdict: `--check` passed every pack. It uses
+`DataPaths` now. **A check that passes ends with `[pack] READY`; no verdict line means nothing
+was checked.** Anything new `pack_mod.gd` names must compile under `--script` (test it the way
+it is run). `--check=<folder>` checks every zip in one launch (300 packs, 83 s). **A platform pack
+is checked as the loader reads it** (`ModManager._manifest_from`, restated in the packer because
+`ModManager` does not compile under `--script`): the manifest listing `members`, holding the others,
+no entry needed of its own, and EVERY member's previews checked against that member's files.
+Taking the first `mod.json` judged 13 of 31 packs as one of their members ("writes into another
+mod's namespace" on the pack's own files). Controls: the old unbaked `xenu.nes` refused, the new
+one with `xenu.famicom`'s previews taken out refused as `member xenu.famicom`.
+
+**Installing on a Quest is an upload through the game's own server** (quest-device.md), never
+`adb push`; replacing a mounted pack is safe (the server writes `.part` and renames it; the
+running game keeps the old file until it restarts). A Quest holds MEMBER zips, a desktop the
+platform packs: give each what it has. A file list written by Python on Windows ends each name
+in `\r`, which curl reads as part of the name (`(26) Failed to open/read local data`).
+
+**Bake inputs are the models repo's MEMBER zips** (`~/RetroXR-models/mods/packs/*.zip`, the
+packs a platform pack is built from), never the single-mod builds in this checkout's
+`RetroXR/mods/*.zip`. **A bake's base pass rewrites `Textures/menu_copies/manifest.json`'s `s`
+(the game's signature of each thing it ships) and that file must be committed WITH the baked
+packs**: every mod copy records the game signature it was measured against (`base`), and the menu
+refuses one whose `base` differs from the shipped manifest ("the game's own thing has changed
+since"). It goes stale whenever what a tile build draws changes (`d65af5cbb`, no hover outlines
+on a tile's build, changed 252 of 417), which `menu_copy_fresh_tests` does not look at.
+
+**Speed: a launch is ~25 s of startup for under a second a thing** (performance.md "Why a
+launch takes 44 s"), so the bake puts many mods' runs in ONE launch (`Family.merged`): two runs
+share a process only if neither's mods are in the other's things' matching set (the game's own
+rule, from the full pass), with no shared token and distinct owners; each owner's copies are
+still written under its own folder (`MenuThumbBaker.ship_dir` per group), a copy that refers
+into another owner's folder is refused as `stray`, and a merged launch that fails is run again
+one run at a time. 2026-12-05, 300 member packs, 10 at a time: 228 per-mod runs in 40 launches,
+111 + 252 trial runs in 26 + 25, the whole bake ~35 min (it was hours one run a launch). Most
+launches still hold ONE mod: a mod that hooks a widely used class matches ~150 things and can
+share with nothing. **A stopped bake leaves its staged copies in `RetroXR/mods/<id>/menu_copies`
+and `_bake_*` folders**: run `take_away(fam)` under `Lock()` (moves them to `--work/_written`)
+and delete `_bake_*`, or the next bake's `bring_back` refuses to start.
+
+**One mod is `--one <id>` (2026-12-06), not the family; `build_mod.py --previews` uses it.**
+`--only` still runs the list, the base and the every-mod pass over all 300 packs, each keyed on
+every pack's contents, so ONE changed pack makes them again whatever `--reuse` keeps:
+`xenu.gbcart` 0.3.0 took an hour to be told it has no menu thing at all. `--one` is ONE launch
+with the mod and what it depends on (`bake_previews.gd --mine=<id>`: the walk, then only the
+things that mod matches or adds are built) against the signatures the game ships
+(`manifest.json`'s `s`, the ones a copy's `base` is held to): 50 s for a mod of one thing, 70-85 s
+for a console pack of 32-45, 133 s for `xenu.spphones`' 160. Measured against the family bake's
+own output on six packs (gbcart, dcpad, dreamcast, gamecube, ps2, spphones): the WHOLE manifest
+equal on each, and the six pass `pack_mod.gd --check`. Three things made that true:
+- **The walk queues a build for every tile it passes** (~400): the mod's own things waited behind
+  them and the probe's 90 s stall guard gave up. `--mine` drops the queue after the walk.
+- **What only the family can see is carried over from the mod's last manifest** (in the zip as
+  given, else `--work/_manifests/<id>.json`, which every bake now writes): its `noop` entries for
+  things this run did not build, which are the things OTHER mods add and a few of the game's own
+  that a mod is only seen to match once the thing is built (`rumble_pak`, the N64 and GBA
+  consoles for `xenu.gamecube`). Without them, running the mod beside another has the menu refuse
+  the other's copy and build the thing.
+- **A kept `--one` run is keyed by `ONE_RUN`**: raise it when `--mine` changes what a launch does
+  (runs kept from before the queue fix were taken again and proved nothing).
+Left to the family bake, and said per thing or in the carry-over line: a copy for a thing shaped
+together with ANOTHER mod (none of those six has one), a new mod's `noop` for other mods' things
+(it has no last manifest), and the check against every mod running.

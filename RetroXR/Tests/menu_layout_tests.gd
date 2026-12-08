@@ -17,7 +17,7 @@
 extends "res://Tests/test_suite.gd"
 
 ## Cases in this file, NOT counting the guard below.
-const EXPECTED_CASES := 237
+const EXPECTED_CASES := 330
 
 var _stage: Control = null
 
@@ -41,14 +41,317 @@ func _ready() -> void:
 	await _group_grid()
 	_group_thumbs()
 	_group_stage()
+	await _group_cable_picture()
+	_group_twin_parts()
 	await _group_mod_menu()
 	await _group_guard()
 	await _group_assets()
 	await _group_rebuild()
+	_group_swatch()
+	await _group_dropdown()
+	await _group_marquee()
+	await _group_list()
 	MenuTheme.use(MenuThemeTokens.DEFAULT_ID)
 
 	_eq(_case_count(), EXPECTED_CASES, "suite/every case ran")
 	_finish()
+
+
+# ── swatch/ ───────────────────────────────────────────────────────────────────
+
+## A color's swatch is filled and ringed by the engine (SpawnMenuSpawnView._hold_icon);
+## it was drawn a pixel at a time, which is kept here as what it must still be.
+func _swatch_by_hand(color: Color) -> Image:
+	const SIZE := 34
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	var mid := (SIZE - 1) * 0.5
+	var ring := Color(0.92, 0.94, 1.0)
+	for y in SIZE:
+		for x in SIZE:
+			var d := Vector2(x - mid, y - mid).length()
+			var fill := ring if d > mid - 4.0 else Color(color, 1.0)
+			fill.a = clampf(mid + 0.5 - d, 0.0, 1.0)
+			img.set_pixel(x, y, fill)
+	return img
+
+
+# ── list/ — VirtualRowList: what is bound, and when ──────────────────────────
+
+func _group_list() -> void:
+	var scroll := ScrollContainer.new()
+	scroll.size = Vector2(600, 400)
+	add_child(scroll)
+	var list := VirtualRowList.new()
+	list.row_height = 100
+	scroll.add_child(list)
+	var binds: Array[int] = [0]
+	list.set_row_builder(func() -> Control: return Control.new())
+	list.set_row_binder(func(_row: Control, _index: int) -> void: binds[0] += 1)
+	list.set_row_count(200)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var pool := list._pool.size()
+	_ok(pool > 0 and binds[0] == pool, "list/as it opens, each row on screen is bound once",
+		"%d binds for %d rows" % [binds[0], pool])
+	# Geometry: gathered and laid out once, and a row whose item has not changed is not bound.
+	var before := binds[0]
+	list.gap = Vector2(4, 4)
+	list.gap = Vector2(6, 6)
+	_eq(binds[0], before, "list/a gap set twice lays nothing out at once")
+	await get_tree().process_frame
+	_eq(binds[0], before, "list/and when it is laid out, rows keeping their items are not bound again")
+	list.columns = 4
+	await get_tree().process_frame
+	var grown := list._pool.size()
+	_ok(binds[0] - before <= grown and grown > pool, "list/more columns bind the rows that are new, once",
+		"%d more binds, the pool %d -> %d" % [binds[0] - before, pool, grown])
+	_ok(list.row_for_index(0) != null and list.row_for_index(199) == null,
+		"list/the row showing an item can be asked for, and is null off screen")
+	before = binds[0]
+	list.rebind_visible()
+	_eq(binds[0] - before, list.visible_indices().size(), "list/data that changed binds every row on screen, at once")
+	scroll.free()
+
+	# A page's child kept for the next page (the games pages' tile list): it stays in the tree,
+	# hidden, with what it holds, where the page's other children are taken out and freed.
+	var browser := SystemGridBrowser.new()
+	add_child(browser)
+	await get_tree().process_frame
+	var pages: Array[String] = []
+	var kept := Control.new()
+	kept.set_meta(SystemGridBrowser.META_KEPT, true)
+	var kept_child := Label.new()
+	kept.add_child(kept_child)
+	var passing: Array[Control] = []
+	# Left the tree even once, and what it holds was put in the tree again: the cost kept for.
+	var left: Array[int] = [0]
+	kept.tree_exited.connect(func() -> void: left[0] += 1)
+	browser.set_detail_populator(func(systemid: String, vbox: VBoxContainer) -> void:
+		pages.append(systemid)
+		if kept.get_parent() == null:
+			vbox.add_child(kept)
+		kept.visible = systemid != "list_page"
+		var mine := Label.new()
+		passing.append(mine)
+		vbox.add_child(mine))
+	browser.open_system("nes")
+	var first_page := passing[0]
+	browser.open_system("snes")
+	_ok(left[0] == 0 and not kept.is_queued_for_deletion() and kept_child.is_inside_tree() and kept.visible
+		and first_page.get_parent() == null,
+		"list/a kept child never leaves the tree across pages, and the page's own children do",
+		"left the tree %d times" % left[0])
+	browser.open_system("list_page")
+	_ok(left[0] == 0 and not kept.is_queued_for_deletion() and not kept.visible,
+		"list/and is hidden, not freed, under a page that does not show it")
+	_eq(pages, ["nes", "snes", "list_page"], "list/each page was populated once")
+	browser.free()
+
+	# A RomM cover is held at the size it is drawn, in whole blocks, compressed; and the cache
+	# lets every one go when its page is left.
+	var cover := Image.create(603, 811, false, Image.FORMAT_RGBA8)
+	cover.fill(Color(0.6, 0.2, 0.3))
+	var raw := cover.get_data().size()
+	RommArtCache.shape(cover)
+	_ok(cover.get_width() <= RommArtCache.BOX.x and cover.get_height() <= RommArtCache.BOX.y
+		and cover.get_width() % 4 == 0 and cover.get_height() % 4 == 0,
+		"list/a cover is scaled to the tile it is drawn on, in whole 4x4 blocks", str(cover.get_size()))
+	if MediaArtCache.compression_mode() >= 0:
+		_ok(cover.is_compressed() and cover.get_data().size() * 8 <= cover.get_width() * cover.get_height() * 4,
+			"list/and compressed: an eighth of its pixels' bytes or less",
+			"%d bytes for %s (%d as it came)" % [cover.get_data().size(), cover.get_size(), raw])
+	else:
+		_ok(not cover.is_compressed(), "list/and left as it is where this build has no encoder")
+	var small := Image.create(130, 186, false, Image.FORMAT_RGB8)
+	RommArtCache.shape(small)
+	_eq(small.get_size(), Vector2i(128, 184), "list/a small cover is not scaled up, only trimmed to whole blocks")
+	var covers := RommArtCache.new()
+	covers._textures[7] = PlaceholderTexture2D.new()
+	covers._lru_order.append(7)
+	_ok(covers.release() == 1 and covers._textures.is_empty() and covers._lru_order.is_empty(),
+		"list/the cache lets go of every cover when its page is left")
+	covers.free()
+
+	# A thing the game has no record of (a mod's own console) is keyed by the mods that could
+	# change it, not by every running mod: another mod's update leaves its copy alone.
+	var was_override: Variant = MenuThumbBaker.touch_override
+	var mods_now := {"versions": {"a.console": "a.console@1.0", "b.dresser": "b.dresser@2.0", "c.console": "c.console@1.0"},
+		"classes": {"TVRemote": {"b.dresser": true}}, "ids": {}, "shadowed": {}}
+	MenuThumbBaker.touch_override = mods_now
+	var keyer := MenuThumbBaker.new()
+	_eq(Array(MenuThumbBaker.could_touch("model:3ds:a.console:unit")), ["a.console@1.0", "b.dresser@2.0"],
+		"list/a mod's own thing could be changed by its mod and by a mod that hooks a class, and by no other")
+	var key_before := keyer._token_key("model:3ds:a.console:unit")
+	var updated: Dictionary = mods_now.duplicate(true)
+	(updated["versions"] as Dictionary)["c.console"] = "c.console@1.1"
+	MenuThumbBaker.touch_override = updated
+	_eq(keyer._token_key("model:3ds:a.console:unit"), key_before,
+		"list/another mod updated: the thing's copy keeps its key (it was thrown away, and built again on this thread)")
+	(updated["versions"] as Dictionary)["b.dresser"] = "b.dresser@2.1"
+	MenuThumbBaker.touch_override = updated.duplicate(true)
+	_ok(keyer._token_key("model:3ds:a.console:unit") != key_before,
+		"list/a mod that could change it updated: its copy is made again")
+	# A thing built to be looked at is given no collision and no hover outlines.
+	var subject := RigidBody3D.new()
+	var hull := CollisionShape3D.new()
+	hull.shape = BoxShape3D.new()
+	subject.add_child(hull)
+	var part := Node3D.new()
+	subject.add_child(part)
+	var outline := PickableHighlight.new()
+	part.add_child(outline)
+	var in_room := Node3D.new()
+	var room_outline := PickableHighlight.new()
+	in_room.add_child(room_outline)
+	keyer._as_picture_subject(subject)
+	_ok(hull.disabled and subject.has_meta(PickableHighlight.META_PICTURE),
+		"list/a thing built for its tile has its collision shapes left out before it enters the tree")
+	_ok(outline._for_picture() and not room_outline._for_picture(),
+		"list/and its parts make no hover outlines, where a thing in the room does")
+	subject.free()
+	in_room.free()
+	MenuThumbBaker.touch_override = was_override
+	keyer.free()
+
+
+# ── marquee/ — a name too long for its place slides past while pointed at ─────
+
+func _group_marquee() -> void:
+	var box := Control.new()
+	box.size = Vector2(400, 60)
+	add_child(box)
+	var btn := Button.new()
+	btn.clip_text = true
+	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn.text = "The Legend of Zelda: Majora's Mask 3D (USA) (En,Fr,Es)"
+	btn.add_theme_color_override("font_color", Color(0.9, 0.8, 0.7))
+	btn.size = Vector2(120, 40)
+	box.add_child(btn)
+	var picture := Button.new()
+	box.add_child(picture)
+	var slide := HoverMarquee.attach(btn, [picture])
+	await get_tree().process_frame
+	_ok(slide.overflows() and not slide.is_running() and not slide.is_processing(),
+		"marquee/a name cut short does nothing until it is pointed at")
+	picture.mouse_entered.emit()
+	_ok(slide.is_running() and is_zero_approx(btn.get_theme_color(&"font_color").a),
+		"marquee/pointed at (its picture counts), it draws the name itself and the button's own text is blanked")
+	slide._process(HoverMarquee.START_SECONDS + 0.01)
+	slide._process(0.5)
+	_ok(slide._at > 10.0, "marquee/and the name moves left", "%.1f px" % slide._at)
+	for i in 400:
+		slide._process(0.1)
+		if slide._phase == 2:
+			break
+	_ok(slide._phase == 2 and is_equal_approx(slide._at, slide._text_px - slide.size.x),
+		"marquee/as far as its end and no farther", "%.1f of %.1f" % [slide._at, slide._text_px - slide.size.x])
+	# The row recycled under the pointer: another game's name starts over; one that fits stops it.
+	btn.text = "Another Game With a Name That Is Also Far Too Long For It"
+	slide._process(0.016)
+	_ok(slide.is_running() and slide._at < 2.0, "marquee/another name in the same row starts from its beginning")
+	btn.text = "Short"
+	slide._process(0.016)
+	_ok(not slide.is_running(), "marquee/and a name that fits is left alone")
+	btn.text = "The Legend of Zelda: Majora's Mask 3D (USA) (En,Fr,Es)"
+	slide.refresh()
+	picture.mouse_exited.emit()
+	_ok(not slide.is_running() and not slide.is_processing()
+		and btn.get_theme_color(&"font_color").is_equal_approx(Color(0.9, 0.8, 0.7)),
+		"marquee/let go of, it stops and the button has its own color back")
+	# A card's title: for as long as it is shown, pointed at or not.
+	var title := Label.new()
+	title.clip_text = true
+	title.text = "The Legend of Zelda: Majora's Mask 3D"
+	title.size = Vector2(120, 30)
+	title.visible = false
+	box.add_child(title)
+	var title_slide := HoverMarquee.attach(title)
+	title_slide.always = true
+	_ok(not title_slide.is_running(), "marquee/a card's title does not run while the card is put away")
+	title.visible = true
+	_ok(title_slide.is_running(), "marquee/and runs for as long as it is up, unpointed at")
+	title.visible = false
+	_ok(not title_slide.is_running(), "marquee/and stops with it")
+	box.free()
+
+
+# ── dropdown/ — a dropdown's list: what it covers, when it closes, how it is drawn ─
+
+func _group_dropdown() -> void:
+	var page := VBoxContainer.new()
+	add_child(page)
+	var drop := VRDropdown.create("Source", [["All", "all"], ["Downloaded", "downloaded"], ["Local only", "local"]], "all")
+	page.add_child(drop)
+	await get_tree().process_frame
+	_ok(not VRDropdown.open_in_panel(), "dropdown/with none open, nothing is drawn over the panel")
+	_eq(drop._opt_btns.size(), 0, "dropdown/the in-panel list's buttons are not made until that list is opened")
+	# No Viewport2Din3D here: the list opens in the panel, over what the panel shows.
+	drop._on_toggle_pressed()
+	_ok(drop.is_open() and not drop.lists_in_popout() and VRDropdown.open_in_panel(),
+		"dropdown/a list opened in the panel covers what is under it")
+	_eq(drop._opt_btns.size(), 3, "dropdown/and has a button for each option then")
+	# On a quad of its own in front of the panel it covers nothing in it: 3D tiles stay.
+	var quad := DropdownPanel.new()
+	drop._popout = quad
+	quad.visible = true
+	_ok(drop.lists_in_popout() and not VRDropdown.open_in_panel(),
+		"dropdown/a list on its own quad in front of the panel does not: the tiles keep their things")
+	quad.visible = false
+	_ok(VRDropdown.open_in_panel(), "dropdown/and with the quad put away the list is the panel's again")
+	drop._popout = null
+	quad.free()
+	# Its page left for another: the list goes with it.
+	page.visible = false
+	_ok(not drop.is_open() and VRDropdown._open_dropdown == null,
+		"dropdown/a list left open closes when its page goes out of sight")
+	page.visible = true
+	_ok(not drop.is_open(), "dropdown/and does not come back with the page")
+	page.free()
+
+	# The list itself: drawn at the host's scale, in the theme's rows, with room for its own edge.
+	var list := DropdownOptions2D.new()
+	add_child(list)
+	_eq(list.edge(), 3, "dropdown/a card drawn as laid out has a three pixel edge")
+	list.set_density(2.0)
+	_ok(list.scale.is_equal_approx(Vector2(2, 2)) and is_equal_approx(list.anchor_right, 0.5)
+		and is_equal_approx(list.anchor_bottom, 0.5),
+		"dropdown/on a panel drawn doubled the list is laid out in half the viewport and drawn doubled")
+	_eq(list.edge(), 2, "dropdown/and its edge is two of its own pixels, not six on the panel")
+	list.list_rows = true
+	list.set_options([["All", "all"], ["Local only", "local"]], "local", null, 18)
+	var rows := list._list.get_children()
+	_ok(rows.size() == 2 and (rows[0] as Button).theme_type_variation == &"RowButton"
+		and not (rows[0] as Button).button_pressed and (rows[1] as Button).button_pressed,
+		"dropdown/a list's rows are the theme's rows and the chosen one is held down")
+	list.list_rows = false
+	list.set_options([["Spawn", "spawn"], ["Delete", "delete", null, &"DangerButton"]], &"__none__", null, 34)
+	rows = list._list.get_children().filter(func(n: Node) -> bool: return not n.is_queued_for_deletion())
+	_ok((rows[0] as Button).theme_type_variation == &"" and not (rows[0] as Button).toggle_mode
+		and (rows[1] as Button).theme_type_variation == &"DangerButton",
+		"dropdown/a card of actions keeps its own buttons")
+	var bare := DropdownOptions2D.wanted_size(5, 1, 200.0, 52)
+	var edged := DropdownOptions2D.wanted_size(5, 1, 200.0, 52, 2)
+	_eq(edged - bare, Vector2(4, 4), "dropdown/a list's size has room for its edge, so five rows need no scroll bar")
+	var font := ThemeDB.fallback_font
+	_ok(DropdownOptions2D.column_px([["Downloaded + local", "x"]], font, 18, 0.0, false) + 24.0
+		== DropdownOptions2D.column_px([["Downloaded + local", "x"]], font, 18, 0.0, true),
+		"dropdown/and a list that shows every row keeps no room for a scroll bar")
+	list.free()
+
+
+func _group_swatch() -> void:
+	for color: Color in [Color(0.83, 0.12, 0.31), Color(0.02, 0.03, 0.05, 0.4)]:
+		var made := SpawnMenuSpawnView._hold_icon(color).get_image()
+		var by_hand := _swatch_by_hand(color)
+		var differ := 0
+		for y in by_hand.get_height():
+			for x in by_hand.get_width():
+				if made.get_pixel(x, y) != by_hand.get_pixel(x, y):
+					differ += 1
+		_ok(made.get_size() == by_hand.get_size() and differ == 0,
+			"swatch/#%s is the picture drawn a pixel at a time" % color.to_html(), "%d pixels differ" % differ)
+	_ok(SpawnMenuSpawnView._hold_icon(Color(0.83, 0.12, 0.31)) == SpawnMenuSpawnView._hold_icon(Color(0.83, 0.12, 0.31)),
+		"swatch/a color asked for again is the same texture")
 
 
 # ── theme/ ────────────────────────────────────────────────────────────────────
@@ -337,6 +640,25 @@ func _group_chips() -> void:
 	_ok((bar._chips["Power"] as Button).button_pressed, "chips/a tab changed by code lights its chip too")
 	box.queue_free()
 
+	# A tab's icon (RomM's and Kavita's logos on OPTIONS) takes room in its chip:
+	# an expand_icon chip left it out of the chip's size and drew it 0 px wide.
+	var logo := ImageTexture.create_from_image(Image.create(64, 64, false, Image.FORMAT_RGBA8))
+	var marked := _tabs(["Logo", "Plain"])
+	marked.set_tab_icon(0, logo)
+	var mbox := TabStrip.wrap(marked)
+	_stage.add_child(mbox)
+	var mbar := mbox.get_child(0) as ChipBar
+	var with_icon := (mbar._chips["Logo"] as Button).get_combined_minimum_size().x
+	var plain := Button.new()
+	plain.theme_type_variation = &"Chip"
+	plain.text = "Logo"
+	_stage.add_child(plain)
+	var room := float(MenuTheme.metric(&"chip_height") - 12)
+	_ok(with_icon >= plain.get_combined_minimum_size().x + room, "chips/a tab's icon widens its chip by the icon",
+		"%.0f px with the icon, %.0f without, icon %.0f" % [with_icon, plain.get_combined_minimum_size().x, room])
+	plain.queue_free()
+	mbox.queue_free()
+
 	MenuTheme.use(MenuThemeTokens.CLASSIC_ID)
 	var old := TabStrip.wrap(_tabs(["Systems", "Books", "Videos", "Power"]), {"Media": ["Books", "Videos"]})
 	_stage.add_child(old)
@@ -512,6 +834,34 @@ func _group_thumbs() -> void:
 	_eq(baker._queue.size(), 0, "thumbs/with nothing queued for one")
 	_ok(not baker.is_processing(), "thumbs/and the baker asleep")
 
+	# Which pictures are saved is read off one listing of the folder, not asked of the disk a tile
+	# at a time. A baker of its own, never in the tree: its listing is the one handed to it here.
+	var lister := MenuThumbBaker.new()
+	var probe_key := "zz_menu_layout_tests_saved"
+	var probe_file := ProjectSettings.globalize_path(MenuThumbBaker.DIR.path_join(probe_key + ".png"))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(MenuThumbBaker.DIR))
+	var made := FileAccess.open(probe_file, FileAccess.WRITE)
+	if made != null:
+		made.store_string("not a picture")
+		made.close()
+	_ok(lister._is_saved(probe_key) and not lister._is_saved("zz_no_such_picture"),
+		"thumbs/saved: before the folder is listed, the disk is asked")
+	lister._note_saved("zz_written_meanwhile", true)
+	lister._note_saved("zz_removed_meanwhile", false)
+	lister._take_saved_list(PackedStringArray(["zz_listed.png", "zz_removed_meanwhile.png", "wanted.json", "zz_half.png.tmp"]), 0)
+	_ok(lister._is_saved("zz_listed") and not lister._is_saved(probe_key),
+		"thumbs/saved: once listed, the list answers and the disk is not asked")
+	_ok(not lister._is_saved("wanted") and not lister._is_saved("zz_half") and not lister._is_saved("zz_half.png"),
+		"thumbs/saved: only whole pictures are on it")
+	_ok(lister._is_saved("zz_written_meanwhile") and not lister._is_saved("zz_removed_meanwhile"),
+		"thumbs/saved: what was written or removed while the folder was read is laid over the listing")
+	lister._note_saved("zz_listed", false)
+	lister._note_saved("zz_new", true)
+	_ok(not lister._is_saved("zz_listed") and lister._is_saved("zz_new"),
+		"thumbs/saved: and a picture written or removed after is on it at once")
+	DirAccess.remove_absolute(probe_file)
+	lister.free()
+
 	var key := baker._key_for("psx", "C:/roms/psx/a.chd", false)
 	_eq(baker._key_for("psx", "C:/roms/psx/a.chd", false), key, "thumbs/a game's picture has one key")
 	_ok(baker._key_for("psx", "C:/roms/psx/a.chd", true) != key, "thumbs/its case is another picture")
@@ -528,6 +878,34 @@ func _group_thumbs() -> void:
 	_eq([baker._queue.size(), baker._queued.keys()], [1, ["b"]], "thumbs/scrolled away: only what is on screen stays queued")
 	baker._queue.clear()
 	baker._queued.clear()
+
+	# A tile's thing with a copy goes to the copies' lane, several at once; a build keeps the line.
+	var twin_job := {"key": "thing:menu_layout_tests_twin", "rom_path": "C:/roms/psx/twin.chd", "systemid": "psx",
+		"label": "", "as_case": false, "only_thing": true}
+	var twin_path := MenuThumbBaker.TWIN_DIR.path_join(MenuThumbBaker._twin_name(str(twin_job["key"])) + ".scn")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(MenuThumbBaker.TWIN_DIR))
+	var twin_file := FileAccess.open(twin_path, FileAccess.WRITE)
+	twin_file.store_string("not read in this case")
+	twin_file.close()
+	var build_job := {"key": "thing:menu_layout_tests_build", "rom_path": "C:/roms/psx/build.chd", "systemid": "psx",
+		"label": "", "as_case": false, "only_thing": true}
+	var picture_job := {"key": "menu_layout_tests_picture", "rom_path": "C:/roms/psx/twin.chd", "systemid": "psx",
+		"label": "", "as_case": false}
+	_eq(baker._copy_route(twin_job.duplicate()), {"path": twin_path, "shipped": false},
+		"thumbs/copies/a tile's thing with a copy on this machine takes the copy")
+	_eq(baker._copy_route(build_job.duplicate()), {}, "thumbs/copies/one with no copy is built, in the builds' line")
+	_eq(baker._copy_route(picture_job.duplicate()), {}, "thumbs/copies/and a picture is the stage's, never a copy")
+	_ok(MenuThumbBaker.copy_slots() >= 2, "thumbs/copies/more than one copy is read at once",
+		str(MenuThumbBaker.copy_slots()))
+	baker._queue.append(twin_job.duplicate())
+	baker._queue.append(build_job.duplicate())
+	baker._copies_out = MenuThumbBaker.copy_slots()
+	baker._start_copies()
+	_eq(baker._queue.size(), 2, "thumbs/copies/no more than copy_slots() at once: a full lane starts none")
+	_eq(baker._first_build(), 1, "thumbs/copies/and the builds' line passes over a copy waiting its turn")
+	baker._copies_out = 0
+	baker._queue.clear()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(twin_path))
 
 	# A kind of thing that proves slow to build is found out, but not by one bad bake.
 	baker._note_cost("game|snes|false", 400.0)
@@ -568,6 +946,46 @@ func _group_stage() -> void:
 	gone.free()
 	_eq(tile_stage._live_tiles(), [kept] as Array[Control], "stage/a freed tile is forgotten, not looped over")
 	_eq(tile_stage._tiles.size(), 1, "stage/and is off the list")
+	# More tiles on the page than the stage keeps things (a panel pulled out to
+	# eight by six): a thing a tile stands for is never the one let go, or its
+	# tile asks for it again and the top rows flicker for ever.
+	var many: Array[Control] = []
+	for i in MenuTileStage.KEEP + 12:
+		var tile := Control.new()
+		_stage.add_child(tile)
+		many.append(tile)
+		tile_stage._tiles[tile] = {"key": "on%d|false" % i, "hole": Control.new(), "art": Control.new()}
+		tile.add_child(tile_stage._tiles[tile]["hole"])
+		tile.add_child(tile_stage._tiles[tile]["art"])
+		tile_stage._things["on%d|false" % i] = {"thing": null, "kind": "thing", "box": AABB()}
+	for i in 5:
+		tile_stage._things["off%d|false" % i] = {"thing": null, "kind": "thing", "box": AABB()}
+	var let_go := tile_stage._trim_own()
+	var kept_on := 0
+	for i in MenuTileStage.KEEP + 12:
+		kept_on += int(tile_stage._things.has("on%d|false" % i))
+	_eq([let_go, kept_on, tile_stage._things.keys().filter(func(k: String) -> bool: return k.begins_with("off")).size()],
+		[5, MenuTileStage.KEEP + 12, 0],
+		"stage/over its budget it lets go of what no tile stands for, and of nothing a tile on the page wants")
+	for tile: Control in many:
+		tile_stage._tiles.erase(tile)
+		tile.free()
+	# While its thing is being made a tile's flat picture wears a ring going
+	# round; with nothing coming it wears none.
+	var pic := Control.new()
+	_stage.add_child(pic)
+	var pic_hole := Control.new()
+	pic.add_child(pic_hole)
+	tile_stage._mark_making(pic_hole, true)
+	var mark := pic.get_node_or_null(MenuTileStage.MAKING_MARK) as Control
+	var ring := mark.get_node_or_null("Ring") as ProgressRing if mark != null else null
+	_ok(mark != null and mark.visible and ring != null and ring.unknown and (mark.get_node("Word") as Label).text == "3D",
+		"stage/a tile whose thing is being made wears 3D in a ring going round")
+	tile_stage._mark_making(pic_hole, true)
+	_eq(pic.get_child_count(), 2, "stage/one mark, however often it is said")
+	tile_stage._mark_making(pic_hole, false)
+	_ok(mark != null and not mark.visible and not ring.unknown, "stage/and none once its thing stands or is not coming")
+	pic.free()
 	tile_stage._drop_all()
 	_ok(not tile_stage._take({"rom_path": "none", "as_case": false}, null), "stage/and nothing that walks the tiles trips on one")
 	# Each thing turns from rest: pointing at one after another for a minute
@@ -584,6 +1002,125 @@ func _group_stage() -> void:
 		tile_stage._process(0.1)
 	_ok(not tile_stage._spins.has("a"), "stage/back in its box, it forgets how far it turned")
 	tile_stage._things = {}
+
+	# A tile pressed to spawn gives up what stands in it: that is what flies out
+	# to the object (SpawnFlight), and its box stays for the next one.
+	MenuTileStage.forget_press()
+	_ok(MenuTileStage.take_pressed().is_empty(), "stage/fly/with no tile pressed there is nothing to fly out")
+	var standing := Node3D.new()
+	tile_stage.add_child(standing)
+	standing.position = Vector3(0.2, 0.1, -0.04)
+	standing.scale = Vector3.ONE * 0.5
+	var its_box := MeshInstance3D.new()
+	tile_stage.add_child(its_box)
+	tile_stage._things = {"k|false": {"thing": standing, "kind": "cartridge", "box": AABB()}}
+	tile_stage._cubbies = {"k|false": its_box}
+	tile_stage.note_press(kept)
+	MenuTileStage._pressed_ms -= MenuTileStage.PRESS_KEPT_MS + 1
+	_ok(MenuTileStage.take_pressed().is_empty() and standing.get_parent() == tile_stage,
+		"stage/fly/a press long past leaves its thing in its box")
+	tile_stage.note_press(kept)
+	MenuTileStage.forget_press()
+	_ok(MenuTileStage.take_pressed().is_empty(), "stage/fly/a press that came to nothing is forgotten")
+	# A tile let go of away from it forgets only its OWN press: another tile's,
+	# pressed since, is still the one the next spawn leaves.
+	tile_stage.note_press(kept)
+	var elsewhere := Control.new()
+	MenuTileStage.forget_press(elsewhere)
+	_ok(MenuTileStage._pressed_tile == kept, "stage/fly/a tile forgets its own press, not another's")
+	elsewhere.free()
+	MenuTileStage.forget_press(kept)
+	_ok(MenuTileStage.take_pressed().is_empty(), "stage/fly/let go of away from the tile, nothing flies out")
+	tile_stage.note_press(kept)
+	var where := standing.global_transform
+	var left := MenuTileStage.take_pressed()
+	_ok(left.get("thing") == standing and standing.get_parent() == null and (left["at"] as Transform3D).is_equal_approx(where),
+		"stage/fly/the pressed tile's thing is handed over, out of the tree, with where it stood")
+	_ok(not tile_stage._things.has("k|false") and is_instance_valid(its_box) and not its_box.is_queued_for_deletion()
+		and tile_stage._regrow.has("k|false"), "stage/fly/its box stays, waiting for the next one")
+	_ok(MenuTileStage.take_pressed().is_empty(), "stage/fly/one press, one thing")
+	# The next one grows into the box; a thing that follows nothing stands at once.
+	tile_stage._things = {"k|false": {}, "other": {}}
+	tile_stage._grows = {"k|false": 0.0}
+	tile_stage._process(MenuTileStage.GROW_TIME * 0.5)
+	var half := float(tile_stage._grows.get("k|false", -1.0))
+	tile_stage._process(MenuTileStage.GROW_TIME * 0.6)
+	_ok(half > 0.4 and half < 0.6 and not tile_stage._grows.has("k|false") and not tile_stage._grows.has("other"),
+		"stage/fly/the next thing grows into the box and is then at rest")
+	tile_stage._things = {}
+	tile_stage._cubbies = {}
+	standing.free()
+	its_box.free()
+	# The flight: from the tile's place and size to the object's, at its own size.
+	var from_tile := Transform3D(Basis.from_euler(Vector3(0.0, 0.4, 0.0)).scaled(Vector3.ONE * 0.4), Vector3(0.3, 0.2, -0.05))
+	var to_hand := Transform3D(Basis.from_euler(Vector3(0.3, -0.5, 0.1)), Vector3(-0.1, -0.2, 0.6))
+	var mid := SpawnFlight.pose_at(from_tile, to_hand, 0.5)
+	_ok(SpawnFlight.pose_at(from_tile, to_hand, 0.0).is_equal_approx(from_tile)
+		and SpawnFlight.pose_at(from_tile, to_hand, 1.0).is_equal_approx(to_hand)
+		and SpawnFlight.pose_at(from_tile, to_hand, 3.0).is_equal_approx(to_hand),
+		"stage/fly/a flight starts as the tile's thing stood and ends as the object is, at its true size")
+	_ok(mid.basis.get_scale().x > 0.4 and mid.basis.get_scale().x < 1.0 and mid.origin.z > -0.05 and mid.origin.z < 0.6,
+		"stage/fly/and is between the two on the way")
+	# A thing of several parts (a cable, an adapter with its lead): the hand takes
+	# ONE part and the root stays where it was made. The copy is of the whole
+	# thing, so it flies to where its root must be for that part to meet the real
+	# one, not with its root on the part.
+	var whole := Node3D.new()
+	_stage.add_child(whole)
+	whole.position = Vector3(0.0, 1.0, 0.3)
+	var part := Node3D.new()
+	whole.add_child(part)
+	part.position = Vector3(0.4, 0.0, 0.1)
+	var rest := whole.global_transform.affine_inverse() * part.global_transform
+	part.global_position = Vector3(-0.2, 0.9, 0.7)
+	var flier := Node3D.new()
+	var flight := SpawnFlight.start(flier, Transform3D.IDENTITY, whole, part, rest)
+	_ok((flight._to * rest).is_equal_approx(part.global_transform) and not flight._to.origin.is_equal_approx(part.global_position),
+		"stage/fly/a copy of a thing of parts lands with its held part ON the held part, its root off it")
+	flight.free()
+	whole.visible = true
+	var plain := SpawnFlight.start(Node3D.new(), Transform3D.IDENTITY, whole)
+	_ok(plain._to.is_equal_approx(whole.global_transform), "stage/fly/and a thing in one piece lands root on root")
+	plain.free()
+	whole.free()
+	# A tile the list's edge cuts keeps its thing only where the panel hides the
+	# rest. The panel is 2200 x 1800 px here, the list's window ends 110 px above
+	# its bottom edge, a box is 150 px deep, the eye 1700 px out.
+	var panel_px := Vector2(2200, 1800)
+	var window := Rect2(200, 300, 1900, 1390)
+	var above := Vector3(1100, 600, 1700)
+	var slightly := Rect2(400, 1500, 300, 280)
+	var mostly := Rect2(400, 1620, 300, 280)
+	_ok(MenuTileStage.cut_hidden(slightly, window, panel_px, 150.0, above, 300.0),
+		"stage/cut/a tile the bottom edge cuts a little keeps its thing: the eye is above, and sees no box under the panel")
+	_ok(not MenuTileStage.cut_hidden(mostly, window, panel_px, 150.0, above, 300.0),
+		"stage/cut/one that reaches past the panel's own edge does not: its thing would stand out under the menu")
+	_ok(not MenuTileStage.cut_hidden(slightly, window, panel_px, 150.0, Vector3(1100, 2600, 1700), 300.0),
+		"stage/cut/nor one whose box an eye BELOW the panel would see under its edge")
+	_ok(not MenuTileStage.cut_hidden(slightly, window, panel_px, 150.0, Vector3.INF, 0.0)
+		and MenuTileStage.cut_hidden(slightly, window, panel_px, 10.0, Vector3.INF, 0.0),
+		"stage/cut/with no eye to ask, the panel must reach past the tile by the box's depth")
+	_ok(MenuTileStage.cut_hidden(Rect2(400, 200, 300, 280), window, panel_px, 150.0, above, 300.0),
+		"stage/cut/a tile the top edge cuts, under the menu's header, keeps its thing")
+	# It is the THING that must not reach past the panel, not its tile: a brick
+	# in the middle of a tile that is mostly cut still stands in its box.
+	var brick := Rect2(mostly.get_center() - Vector2(90, 30), Vector2(180, 60))
+	_ok(MenuTileStage.cut_hidden(mostly, window, panel_px, 150.0, above, 300.0, brick),
+		"stage/cut/a tile mostly cut keeps a thing that itself stays inside the panel")
+	_ok(not MenuTileStage.cut_hidden(mostly, window, panel_px, 150.0, above, 300.0, Rect2(brick.position, Vector2(180, 200))),
+		"stage/cut/and not one that would itself reach past the panel's edge")
+	var fitted := MenuTileStage.rest_fit(AABB(Vector3(-0.05, -0.02, -0.04), Vector3(0.10, 0.04, 0.08)), "thing", 0.14, 0.11)
+	_ok((fitted["span"] as Vector3).x * float(fitted["fit"]) <= 0.14 and (fitted["span"] as Vector3).y * float(fitted["fit"]) <= 0.11
+		and float(fitted["depth"]) >= MenuTileStage.DEPTH and float(fitted["depth"]) <= MenuTileStage.MAX_DEPTH,
+		"stage/cut/a thing is fitted inside its tile, its box between the shallowest and the deepest")
+	# Where a spawn starts: on the player's side of the menu (its +Z), not behind it.
+	var menu_at := Transform3D(Basis.from_euler(Vector3(0.1, 2.0, 0.0)), Vector3(1.0, 1.4, -2.0))
+	var controller: GDScript = load("res://Scripts/UI/spawn_menu/spawn_menu_controller.gd")
+	var spot: Vector3 = controller.spawn_spot(menu_at, false)
+	var floor_spot: Vector3 = controller.spawn_spot(menu_at, true)
+	_ok((spot - menu_at.origin).dot(menu_at.basis.z) > 0.2 and is_equal_approx(spot.y, menu_at.origin.y),
+		"stage/fly/a spawned thing starts in front of the menu, level with it")
+	_ok((floor_spot - menu_at.origin).dot(menu_at.basis.z) < -1.0, "stage/fly/and one that stands on the floor, a stride past it")
 	tile_stage.queue_free()
 	kept.queue_free()
 
@@ -698,6 +1235,84 @@ func _mod_api(mod_id: String) -> ModApi:
 		ModHooks.new(get_tree()))
 
 
+## A copy this machine saves of a thing was its whole body and its raw cover:
+## 300 of them were 293 MB, a third of it the same cartridge bodies again and
+## half of it uncompressed pictures. MenuTwinParts writes a mesh once for every
+## copy that draws it and packs the pictures, and changes nothing the room
+## draws with.
+func _group_twin_parts() -> void:
+	var dir_was := MenuTwinParts.dir
+	MenuTwinParts.dir = "user://twin_parts_scratch"
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for v: Vector3 in [Vector3.ZERO, Vector3.RIGHT, Vector3.UP]:
+		tool.add_vertex(v)
+	var body := tool.commit()
+	var label := ImageTexture.create_from_image(Image.create_empty(16, 16, false, Image.FORMAT_RGBA8))
+	var worn := StandardMaterial3D.new()
+	worn.albedo_texture = label
+	var twins: Array[Node3D] = []
+	var got: Array = []
+	for i in 2:
+		var twin := Node3D.new()
+		var part := MeshInstance3D.new()
+		part.mesh = body
+		part.material_override = worn
+		twin.add_child(part)
+		twins.append(twin)
+		got.append(MenuTwinParts.lighten(twin))
+	var first := twins[0].get_child(0) as MeshInstance3D
+	var second := twins[1].get_child(0) as MeshInstance3D
+	var files := Array(DirAccess.get_files_at(ProjectSettings.globalize_path(MenuTwinParts.dir)))
+	_ok(int(got[0]["meshes"]) == 1 and first.mesh != body and first.mesh.resource_path.begins_with(MenuTwinParts.dir),
+		"twinparts/a copy's mesh is a file of its own that the copy refers to", first.mesh.resource_path)
+	_ok(files.size() == 1 and second.mesh.resource_path == first.mesh.resource_path,
+		"twinparts/and the next copy that draws the same mesh refers to the same file", str(files))
+	_ok(body.resource_path.is_empty() and worn.albedo_texture == label,
+		"twinparts/the thing's own mesh and material are as they were: nothing the room draws with is changed")
+	var packed_one := (first.material_override as StandardMaterial3D).albedo_texture
+	_ok(first.material_override != worn and (packed_one is PortableCompressedTexture2D or int(got[0]["pictures"]) == 0),
+		"twinparts/its picture is packed in a material of the copy's own", packed_one.get_class() if packed_one != null else "none")
+	# Storage > Clear saved 3D tiles: every part goes, and none is remembered.
+	var cleared := MenuTwinParts.clear()
+	var left := DirAccess.get_files_at(ProjectSettings.globalize_path(MenuTwinParts.dir))
+	_ok(cleared == files.size() and left.is_empty() and MenuTwinParts._known.is_empty(),
+		"twinparts/clearing deletes every shared mesh and forgets where each was", "%d deleted, %d left" % [cleared, left.size()])
+	for twin: Node3D in twins:
+		twin.free()
+	for f: String in files:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(MenuTwinParts.dir).path_join(f))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(MenuTwinParts.dir))
+	MenuTwinParts.dir = dir_was
+
+
+## A lead's picture is its plugs, each on a stub of its cord, and the stub stands
+## where the ROPE has that cord fixed. A composite lead frays into a tail a plug
+## at both ends and keeps those in the rope's per-tail slots: read only at its
+## two single ends, it was pictured as six plugs and no cord at all.
+func _group_cable_picture() -> void:
+	for row: Array in [["res://Scenes/Objects/cables/composite_cable.tscn", 6, "a composite lead has a stub of cord on each of its six plugs"],
+			["res://Scenes/Objects/cables/power_cord.tscn", 2, "a mains lead has one on each end"]]:
+		var lead := (load(str(row[0])) as PackedScene).instantiate() as Node3D
+		add_child(lead)
+		for f in 3:
+			await get_tree().process_frame
+		lead.process_mode = Node.PROCESS_MODE_DISABLED
+		var posed := MenuThumbBaker.pose_cable(lead)
+		var stubs := lead.find_children("PictureStub*", "MeshInstance3D", true, false)
+		_ok(posed and stubs.size() == int(row[1]), "cable/" + str(row[2]), "%d stubs" % stubs.size())
+		if str(row[0]).contains("composite"):
+			# On the plug's own cable_anchor, the number its cord hangs by.
+			var off := 0.0
+			for stub: MeshInstance3D in stubs:
+				var plug := stub.get_parent() as Node3D
+				var anchor: Vector3 = plug.get("cable_anchor")
+				var start := stub.position - stub.basis.y * MenuThumbBaker.STUB_LENGTH * 0.5
+				off = maxf(off, start.distance_to(anchor))
+			_ok(off < 0.0005, "cable/and each stub starts where its plug's cord is fixed", "%.2f mm off" % (off * 1000.0))
+		lead.queue_free()
+
+
 func _group_mod_menu() -> void:
 	MenuThemeCatalog.clear_mods()
 	MenuPageCatalog.clear_mods()
@@ -706,8 +1321,8 @@ func _group_mod_menu() -> void:
 	var saved: Variant = _snapshot_file(settings_file)
 	if FileAccess.file_exists(settings_file):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(settings_file))
-	_eq(SpawnMenu2D.page_ids().size(), 9, "modmenu/the menu has nine pages of its own")
-	_eq(MenuThemeCatalog.PAGE_IDS, SpawnMenu2D.page_ids(), "modmenu/and the theme catalog names the same nine")
+	_eq(SpawnMenu2D.page_ids().size(), 10, "modmenu/the menu has ten pages of its own")
+	_eq(MenuThemeCatalog.PAGE_IDS, SpawnMenu2D.page_ids(), "modmenu/and the theme catalog names the same ten")
 
 	var api := _mod_api("t.menu")
 	# ── a theme ──

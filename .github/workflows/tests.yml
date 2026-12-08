@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 env:
-  GODOT_VERSION: 4.7.2-stable
+  GODOT_VERSION: 4.8-rc2
 
 jobs:
   tests:
@@ -54,7 +54,7 @@ jobs:
       - name: Install Godot ${{ env.GODOT_VERSION }}
         shell: pwsh
         run: |
-          $base = "https://github.com/godotengine/godot/releases/download/$env:GODOT_VERSION"
+          $base = "https://github.com/godotengine/godot-builds/releases/download/$env:GODOT_VERSION"
           Invoke-WebRequest "$base/Godot_v${env:GODOT_VERSION}_win64.exe.zip" -OutFile godot.zip
           Expand-Archive godot.zip -DestinationPath godot-bin
           "GODOT=$PWD/godot-bin/Godot_v${env:GODOT_VERSION}_win64_console.exe" |
@@ -88,7 +88,12 @@ jobs:
           grep -aE "SCRIPT ERROR|Parse Error|SHADER ERROR|Failed to load|Failed to instantiate" import-editor2.log \
             | grep -avE "xrCreateInstance|\.NET Sdk|xr_staging_shim" \
             > errors.log || true
-          if [ -s errors.log ]; then cat errors.log; echo "::error::import reported errors"; exit 1; fi
+          if [ -s errors.log ]; then
+            cat errors.log
+            # What a script error does not say: why an extension (and the classes it adds) is missing.
+            grep -ahiE "GDExtension|dlopen|Library not loaded|image not found|code signature|incompatible|Can't open dynamic library" import-*.log | sort | uniq -c | head -40 || true
+            echo "::error::import reported errors"; exit 1
+          fi
           echo "import clean"
 
       # run_tests.py picks up $GODOT and exits non-zero if any suite does. It

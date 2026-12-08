@@ -50,9 +50,11 @@ var token_builder: Callable = Callable()
 
 ## Bump when what a picture LOOKS like changes (the angle, the light, the size),
 ## so every saved one is baked again.
-const VERSION := 26
+const VERSION := 28                 # 28: a game's case shows its discs
 const SIZE := 256
 const DIR := "user://menu_thumbs"
+## Every live baker, for OPTIONS > Storage to tell when it cleared the pictures.
+const GROUP := &"menu_thumb_bakers"
 const FOV := 26.0
 
 # Loaded on first use, never preloaded: these scenes reach the menu's own
@@ -160,8 +162,10 @@ static func keep_count() -> int:
 
 
 func _ready() -> void:
+	add_to_group(GROUP)
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(DIR))
 	set_process(false)
+	_list_saved()
 	# A desk run that behaves as a headset does (built only behind a curtain).
 	if OS.get_environment("XENU_CURTAIN_ONLY") == "1":
 		curtain_only = 1
@@ -170,26 +174,59 @@ func _ready() -> void:
 		for sig: StringName in [&"mods_ready", &"mods_changed", &"mods_applied"]:
 			if mods.has_signal(sig) and not mods.is_connected(sig, _mods_changed):
 				mods.connect(sig, _mods_changed)
-	_trim_twins.call_deferred()
+	trim_twins.call_deferred()
 
 
-## Keep this machine's copies to TWINS_MOST, the oldest written going first; on a
-## worker, since a folder of hundreds is listed and dated.
-func _trim_twins() -> void:
+## The most copies this machine keeps (the player's, OPTIONS > Storage).
+static func twins_most() -> int:
+	return clampi(AppPrefs.tile_copies_kept, AppPrefs.TILE_COPIES_LEAST, AppPrefs.TILE_COPIES_MOST)
+
+
+## Keep this machine's copies to twins_most(), the oldest written going first;
+## on a worker, since a folder of hundreds is listed and dated. `then` is called
+## on the main thread with how many went. At launch, and when the player lowers
+## the number.
+static func trim_twins(then: Callable = Callable()) -> void:
 	var dir := ProjectSettings.globalize_path(TWIN_DIR)
+	var most := twins_most()
 	BackgroundTask.start(func() -> void:
 		var files: Array = []
 		for f: String in DirAccess.get_files_at(dir):
 			if f.ends_with(".scn"):
 				files.append([FileAccess.get_modified_time(dir.path_join(f)), f])
-		if files.size() <= TWINS_MOST:
-			return
-		files.sort()
-		var gone := files.size() - TWINS_MOST
-		for i in gone:
-			DirAccess.remove_absolute(dir.path_join(str(files[i][1])))
-		print("[Thumbs] %d of %d copies kept, the %d oldest deleted" % [TWINS_MOST, files.size(), gone]),
+		var gone := maxi(files.size() - most, 0)
+		if gone > 0:
+			files.sort()
+			for i in gone:
+				DirAccess.remove_absolute(dir.path_join(str(files[i][1])))
+			print("[Thumbs] %d of %d copies kept, the %d oldest deleted" % [most, files.size(), gone])
+		if then.is_valid():
+			then.call_deferred(gone),
 		false, "menu copies trim")
+
+
+## Delete every copy this machine saved, and the meshes they share (OPTIONS >
+## Storage > Clear saved 3D tiles); the shipped copies are the game's and stay.
+## A tile on screen keeps what it stands; each is built and saved again the next
+## time its tile asks. On a worker; `then` gets how many copies went, on the
+## main thread.
+static func clear_twins(then: Callable = Callable()) -> void:
+	var dir := ProjectSettings.globalize_path(TWIN_DIR)
+	BackgroundTask.start(func() -> void:
+		var gone := 0
+		var failed := 0
+		if DirAccess.dir_exists_absolute(dir):
+			for f: String in DirAccess.get_files_at(dir):
+				if DirAccess.remove_absolute(dir.path_join(f)) != OK:
+					failed += 1
+				elif f.ends_with(".scn"):
+					gone += 1
+		var parts := MenuTwinParts.clear()
+		print("[Thumbs] saved 3D tiles cleared: %d copies and %d shared meshes deleted%s" % [gone, parts,
+			"" if failed == 0 else ", %d files would not delete" % failed])
+		if then.is_valid():
+			then.call_deferred(gone),
+		false, "menu copies clear")
 
 
 ## The baked picture for a game, or null: then it has been queued (or its saved
@@ -205,10 +242,10 @@ func get_or_request(systemid: String, rom_path: String, label: String, as_case: 
 		_textures.erase(key)
 		_textures[key] = tex
 		return tex
-	if _failed.has(key) or _deferred.has(key) or _queued.has(key) or _loading.has(key):
+	if _failed.has(key) or _put_off(key) or _queued.has(key) or _loading.has(key):
 		return null
 	var file := DIR.path_join(key + ".png")
-	if FileAccess.file_exists(file):
+	if _is_saved(key):
 		_load_saved(key, rom_path, file)
 		return null
 	_queued[key] = true
@@ -289,7 +326,7 @@ func get_or_request_token(token: String, bake_shipped := false) -> Texture2D:
 		# A thing a running mod may change shows its own picture once one is made
 		# here, and the shipped one until then (asked for below, as any other).
 		var touched := needs_own_build(token)
-		if not touched or not FileAccess.file_exists(DIR.path_join(_token_key(token) + ".png")):
+		if not touched or not _is_saved(_token_key(token)):
 			var shipped := _shipped_picture(token)
 			if shipped != null:
 				if touched:
@@ -302,11 +339,11 @@ func get_or_request_token(token: String, bake_shipped := false) -> Texture2D:
 	var key := _token_key(token)
 	if _textures.has(key):
 		return _textures[key]
-	if _failed.has(key) or _deferred.has(key) or _queued.has(key) or _loading.has(key):
+	if _failed.has(key) or _put_off(key) or _queued.has(key) or _loading.has(key):
 		return null
 	var file := DIR.path_join(key + ".png")
 	# The ship step builds every thing for real, a picture saved here or not.
-	if FileAccess.file_exists(file) and not shipping:
+	if _is_saved(key) and not shipping:
 		_load_saved(key, "token:" + token, file)
 		return null
 	_queued[key] = true
@@ -330,6 +367,7 @@ func _mod_picture(token: String, file: String) -> Texture2D:
 		var img := Image.new()
 		if img.load_webp_from_buffer(FileAccess.get_file_as_bytes(file)) != OK:
 			img = null
+		MediaArtCache.compress_flat(img)
 		_decoded_lock.lock()
 		_decoded.append([key, "token:" + token, img])
 		_decoded_lock.unlock(), false, "menu mod picture read")
@@ -342,7 +380,7 @@ func _ask_own_picture(token: String) -> void:
 	if not enabled() or not token_builder.is_valid():
 		return
 	var key := _token_key(token)
-	if _textures.has(key) or _failed.has(key) or _deferred.has(key) or _queued.has(key) or _loading.has(key):
+	if _textures.has(key) or _failed.has(key) or _put_off(key) or _queued.has(key) or _loading.has(key):
 		return
 	print("[Thumbs] %s: the shipped picture stands in until one in the mods' look is made" % token)
 	_queued[key] = true
@@ -391,13 +429,25 @@ func _token_key(token: String) -> String:
 		_keys_stamp = stamp
 		_keys.clear()
 	if not _keys.has("token:" + token):
-		# A thing the game ships is keyed by the mods that change it, and no
-		# others; one it does not (a mod's) by every running mod, as before.
+		# A thing the game ships is keyed by the mods that change it, and no others. One it has no
+		# record of (a mod's own console, a model only a mod's page shows) is keyed by the mods
+		# that COULD change it (could_touch), not by every running mod as it was: keyed by all
+		# of them, one mod installed or updated threw away the copy of every such thing, and each
+		# was built for real again, on this thread, the next time its page was opened (a console:
+		# one frame of 216 ms; 297 mods running, none shipping a copy; 2026-12-05).
 		_read_manifest()
 		var known := _manifest.has(token) or not ModPreviews.row_of(token).is_empty()
-		var mods := mods_touching(token) if known else Mods.fingerprint()
+		var mods := mods_touching(token) if known else could_touch(token)
+		# One of the player's own media (MediaTokens) is its FILE: a cover changed
+		# beside an album, or a tape recorded over, is another picture.
+		var medium := MediaTokens.parse(token)
+		var changed := str(FileAccess.get_modified_time(str(medium[1]))) if not medium.is_empty() else ""
+		# A book's picture made before 2026-12-06 may be of its "Loading page"
+		# cover (taken before the cover was in): another key, so it is made again.
+		if not medium.is_empty() and str(medium[0]) == MediaTokens.BOOK:
+			changed += "|cover"
 		_keys["token:" + token] = "\n".join(PackedStringArray([str(VERSION), "token", token,
-			",".join(mods), AppPrefs.mains_region])).md5_text()
+			",".join(mods), AppPrefs.mains_region, changed])).md5_text()
 	return _keys["token:" + token]
 
 
@@ -422,7 +472,7 @@ func request_token_thing(token: String) -> void:
 	if token.is_empty() or not enabled() or _takers.is_empty() or not token_builder.is_valid():
 		return
 	var key := "thing:" + _token_key(token)
-	if _failed.has(key) or _deferred.has(key) or _queued.has(key):
+	if _failed.has(key) or _put_off(key) or _queued.has(key):
 		return
 	_queued[key] = true
 	_enqueue({"key": key, "rom_path": "token:" + token, "systemid": "", "label": "",
@@ -434,12 +484,51 @@ func request_thing(systemid: String, rom_path: String, label: String, as_case: b
 	if rom_path.is_empty() or not enabled() or _takers.is_empty():
 		return
 	var key := _key_for(systemid, rom_path, as_case)
-	if _failed.has(key) or _deferred.has(key) or _deferred.has("thing:" + key) or _queued.has(key) or _queued.has("thing:" + key):
+	if _failed.has(key) or _put_off(key) or _put_off("thing:" + key) or _queued.has(key) or _queued.has("thing:" + key):
 		return
 	_queued["thing:" + key] = true
 	_queue.append({"key": "thing:" + key, "rom_path": rom_path, "systemid": systemid,
 		"label": label, "as_case": as_case, "only_thing": true})
 	set_process(true)
+
+
+## What this machine has saved of the menu's tiles: the flat pictures it made
+## (`pictures`) and the 3D copies (`copies`), each {count, bytes}. Lists two
+## folders of hundreds of files: call it off the main thread.
+static func saved_sizes() -> Dictionary:
+	var out := {"pictures": {"count": 0, "bytes": 0}, "copies": {"count": 0, "bytes": 0}}
+	for pair: Array in [[DIR, "pictures", "png"], [TWIN_DIR, "copies", ""], [MenuTwinParts.dir, "copies", ""]]:
+		var dir := ProjectSettings.globalize_path(str(pair[0]))
+		if not DirAccess.dir_exists_absolute(dir):
+			continue
+		var row: Dictionary = out[pair[1]]
+		for f: String in DirAccess.get_files_at(dir):
+			if not str(pair[2]).is_empty() and f.get_extension() != str(pair[2]):
+				continue
+			# The static size: an open a file was seconds over thousands (StorageCaches._size_of).
+			var size := FileAccess.get_size(dir.path_join(f))
+			if size < 0:
+				continue
+			row["bytes"] = int(row["bytes"]) + size
+			# A copy is its .scn; whatever else is beside it (a picture, a note) is its weight, not another copy.
+			if str(pair[1]) == "pictures" or f.ends_with(".scn"):
+				row["count"] = int(row["count"]) + 1
+	return out
+
+
+## Is this game's thing being made right now (asked for, and not yet handed to
+## a tile)? Not one put off to a loading curtain, nor one that failed: those are
+## not coming while the player looks. For the tile's "being made" mark.
+func is_making_thing(systemid: String, rom_path: String, as_case: bool) -> bool:
+	if rom_path.is_empty():
+		return false
+	var key := _key_for(systemid, rom_path, as_case)
+	return _queued.has("thing:" + key) or _queued.has(key)
+
+
+## The same for a spawn token's thing.
+func is_making_token(token: String) -> bool:
+	return not token.is_empty() and _queued.has("thing:" + _token_key(token))
 
 
 ## Only these ROMs are on screen now: stop waiting on any other.
@@ -492,6 +581,15 @@ func _key_for(systemid: String, rom_path: String, as_case: bool) -> String:
 	for kind: String in ["label", "box", "box_front", "box_back", "box_side"]:
 		var art := ScrapedArtCache.resolve(systemid, rom_path, kind)
 		parts.append("%s:%d" % [art.get_file(), FileAccess.get_modified_time(art) if not art.is_empty() else 0])
+	# A dump that is a unit (a Super Game Boy) is pictured in its market's shell
+	# (ExpansionCatalog.variant_for_rom): that is in the key, so a copy made in
+	# another shell is not taken for it. Only a Super NES dump can be such a unit,
+	# its header read once (the key is remembered), and a game's key is unchanged.
+	if systemid == SnesCartShell.SYSTEMID:
+		var adapter := ExpansionCatalog.adapter_for_rom(rom_path)
+		var shell := ExpansionCatalog.variant_for_rom(adapter, rom_path) if not adapter.is_empty() else ""
+		if not shell.is_empty():
+			parts.append("shell:" + shell)
 	var key := "\n".join(parts).md5_text()
 	_keys[memo] = key
 	return key
@@ -499,11 +597,88 @@ func _key_for(systemid: String, rom_path: String, as_case: bool) -> String:
 
 # ── Saved pictures ────────────────────────────────────────────────────────────
 
+## ── Which pictures are saved ─────────────────────────────────────────────────
+##
+## Asked of a list, not of the disk: FileAccess.file_exists was 0.13-0.17 ms a call
+## on a desk (4,700 files in the folder, an antivirus behind every lookup), a tile
+## asks three times as it is built and shown, and a page of 20 spent 12 ms of this
+## thread on it (2026-12-05, performance.md). The folder is listed once, on a
+## worker; until that is in, the disk is asked as before. This baker is the only
+## thing that writes or removes a picture here, and says so (_note_saved). A file
+## gone behind its back reads as "could not read" and is made again.
+var _saved: Dictionary = {}
+var _saved_listed := false
+## Written or removed while the listing ran: key -> there, laid over it when it lands.
+var _saved_since: Dictionary = {}
+
+
+func _list_saved() -> void:
+	var began := Time.get_ticks_msec()
+	# Held weakly: a menu torn down while the folder is read (a suite, a room change) is not
+	# kept by its listing, and the listing does not call into it.
+	var me: WeakRef = weakref(self)
+	BackgroundTask.start(func() -> void:
+		var names := DirAccess.get_files_at(DIR)
+		var baker := me.get_ref() as MenuThumbBaker
+		if baker != null:
+			baker._take_saved_list.call_deferred(names, began), false, "menu thumbnails listed")
+
+
+func _take_saved_list(names: PackedStringArray, began: int) -> void:
+	for file: String in names:
+		if file.ends_with(".png"):
+			_saved[file.trim_suffix(".png")] = true
+	for key: String in _saved_since:
+		if bool(_saved_since[key]):
+			_saved[key] = true
+		else:
+			_saved.erase(key)
+	_saved_since.clear()
+	_saved_listed = true
+	print("[Thumbs] %d saved pictures listed in %d ms (off this thread)" % [_saved.size(), Time.get_ticks_msec() - began])
+
+
+func _is_saved(key: String) -> bool:
+	if _saved_listed:
+		return _saved.has(key)
+	return FileAccess.file_exists(DIR.path_join(key + ".png"))
+
+
+## OPTIONS > Storage deleted every saved picture (StorageCaches.MENU_PICTURES):
+## forget them, or each tile would ask the disk for a file that is gone. The
+## ones shown keep their textures; the rest are made again as they are asked for.
+static func forget_saved_pictures(tree: SceneTree) -> void:
+	if tree == null:
+		return
+	var n := 0
+	for node: Node in tree.get_nodes_in_group(GROUP):
+		var baker := node as MenuThumbBaker
+		if baker == null:
+			continue
+		baker._saved.clear()
+		baker._saved_since.clear()
+		baker._saved_listed = true
+		n += 1
+	print("[Thumbs] saved pictures cleared; %d live baker%s told" % [n, "" if n == 1 else "s"])
+
+
+func _note_saved(key: String, there: bool) -> void:
+	if not _saved_listed:
+		_saved_since[key] = there
+	elif there:
+		_saved[key] = true
+	else:
+		_saved.erase(key)
+
+
 func _load_saved(key: String, rom_path: String, file: String) -> void:
 	_loading[key] = true
 	set_process(true)
 	BackgroundTask.start(func() -> void:
 		var img := Image.load_from_file(ProjectSettings.globalize_path(file))
+		# Drawn at its own size on the panel: compressed here, off the main thread,
+		# a quarter of the memory (MediaArtCache.compress_flat).
+		MediaArtCache.compress_flat(img)
 		_decoded_lock.lock()
 		_decoded.append([key, rom_path, img])
 		_decoded_lock.unlock(), false, "menu thumbnail read")
@@ -527,6 +702,7 @@ func _take_decoded(limit: int) -> void:
 			# Half written, or not a picture: bake it again next time it is asked for.
 			print("[Thumbs] could not read %s.png; it will be made again" % key)
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(DIR.path_join(key + ".png")))
+			_note_saved(key, false)
 			continue
 		_keep(key, ImageTexture.create_from_image(img))
 		_stats["loaded"] = int(_stats["loaded"]) + 1
@@ -549,12 +725,229 @@ func _process(_delta: float) -> void:
 	_take_shipped(4)
 	MenuFrameCosts.end("baker decoded", cost)
 	var now := Time.get_ticks_msec()
+	# Not held by a scroll's quiet (note_scroll): that is for builds, whose entering
+	# the tree is a late frame or several; a copy's is a fraction of a millisecond,
+	# and opening a page moves its list, which held every copy 350 ms for nothing.
+	# What scrolled out of view is dropped from the line by keep_only.
+	_start_copies()
 	if not _busy and not _queue.is_empty() and now >= _next_at_msec and now >= _quiet_until_msec:
-		cost = MenuFrameCosts.begin()
-		_bake(_queue.pop_front())
-		MenuFrameCosts.end("baker start", cost)
-	if not _busy and _queue.is_empty() and _loading.is_empty() and _shipped_reading.is_empty():
+		var i := _first_build()
+		if i >= 0:
+			cost = MenuFrameCosts.begin()
+			var job: Dictionary = _queue[i]
+			_queue.remove_at(i)
+			_bake(job)
+			MenuFrameCosts.end("baker start", cost)
+	_say_activity(now)
+	if not _busy and _copies_out == 0 and _queue.is_empty() and _loading.is_empty() \
+			and _shipped_reading.is_empty():
+		# The last word before this stops: the job is not left saying it is building.
+		_activity_at = 0
+		_say_activity(now)
 		set_process(false)
+
+
+## ── On the Activity page ──────────────────────────────────────────────────────
+##
+## Things with no copy to read are BUILT, one at a time with a rest between (a
+## kind that has proved slow, six rests), so a page of them is minutes on a
+## Quest; and the line holds whatever was asked for, a page the player has left
+## included. A tile's spinning mark said none of that, so the line is a job:
+## how many wait, which is being built, and (Details) what they are.
+
+const ACTIVITY_KEY := "tiles:build"
+## How many waiting things the job's Details names.
+const ACTIVITY_NAMED := 8
+## How often the job is brought up to date: the line is walked to count it.
+const ACTIVITY_EVERY_MS := 250
+
+var _building: Dictionary = {}
+var _activity_at := 0
+var _activity_built := 0
+
+
+## The queued jobs that will be BUILT (no copy to read), in the order they go.
+func _waiting_builds() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for job: Dictionary in _queue:
+		if _copy_route(job).is_empty():
+			out.append(job)
+	return out
+
+
+func _say_activity(now: int) -> void:
+	if shipping or now < _activity_at:
+		return
+	_activity_at = now + ACTIVITY_EVERY_MS
+	var waiting := _waiting_builds()
+	var live := ActivityLog.is_live(Activity.job(ACTIVITY_KEY))
+	if waiting.is_empty() and not _busy:
+		if live:
+			# Off the page once the line is empty: a finished row for every page
+			# visited would bury what matters there.
+			print("[Thumbs] the 3D tiles' line is empty: %d built" % _activity_built)
+			Activity.done(ACTIVITY_KEY, "%d built" % _activity_built)
+			Activity.dismiss(ACTIVITY_KEY)
+		_activity_built = 0
+		return
+	var detail := ""
+	if _busy and not _building.is_empty():
+		detail = "Building " + build_line(_building)
+	elif now < _next_at_msec:
+		detail = "Next in %d s: one at a time, so the headset does not stutter" % ceili((_next_at_msec - now) / 1000.0)
+	elif now < _quiet_until_msec:
+		detail = "Waiting for the list to stop moving"
+	var total := _activity_built + waiting.size() + (1 if _busy else 0)
+	var how_far := float(_activity_built) / float(maxi(total, 1))
+	var parts: Array = []
+	if _busy and not _building.is_empty():
+		parts.append({"title": build_line(_building), "detail": "Building now", "figure": "", "progress": -1.0})
+	for job: Dictionary in waiting.slice(0, ACTIVITY_NAMED):
+		parts.append({"title": build_line(job), "detail": "", "figure": "", "progress": -1.0})
+	if waiting.size() > ACTIVITY_NAMED:
+		parts.append({"title": "and %d more" % (waiting.size() - ACTIVITY_NAMED), "detail": "", "figure": "", "progress": -1.0})
+	var figure := "%d waiting" % waiting.size()
+	if not live:
+		print("[Thumbs] building 3D tiles: %d waiting" % waiting.size())
+		Activity.begin(ACTIVITY_KEY, "build", "Building 3D tiles", {"detail": detail, "figure": figure,
+			"progress": how_far, "cancel": Callable(self, "drop_builds")})
+	else:
+		Activity.update(ACTIVITY_KEY, how_far, detail, figure)
+	Activity.set_parts(ACTIVITY_KEY, parts)
+
+
+## Out of the tree (the menu goes with the player on a room change) nothing is
+## built, so the job does not stay up saying it is; back in, it starts again.
+func _exit_tree() -> void:
+	if ActivityLog.is_live(Activity.job(ACTIVITY_KEY)):
+		print("[Thumbs] the menu's baker left the tree: building 3D tiles paused")
+		Activity.cancelled(ACTIVITY_KEY)
+	_activity_built = 0
+	_activity_at = 0
+
+
+## The Activity job's Cancel: what is waiting to be built is let go. A tile on
+## screen asks again when it is next placed; one on a page left behind does not.
+func drop_builds() -> void:
+	var dropped := 0
+	var kept: Array[Dictionary] = []
+	for job: Dictionary in _queue:
+		if _copy_route(job).is_empty():
+			_queued.erase(job["key"])
+			dropped += 1
+		else:
+			kept.append(job)
+	_queue = kept
+	print("[Thumbs] %d 3D tiles waiting to be built let go (Activity: Cancel)" % dropped)
+	_activity_at = 0
+
+
+## ── Copies: several at once ───────────────────────────────────────────────────
+##
+## A tile whose thing has a copy (a pack's, the game's shipped one, or this
+## machine's) costs this thread only its hand-over (~1 ms): reading the copy, making
+## it and readying it run on a worker, and on Vulkan its meshes and textures are
+## made there too, its pipelines compiled with them (RenderingServerDefault
+## mesh_create_from_surfaces). So copies do not take turns with builds, nor rest
+## after each other: they were in the builds' line, one at a time with a 50 ms rest
+## and two frames' wait, and a page of 12 came in one by one over 1.3 s on a desk.
+## They are only a few at a time: a Quest's worker pool is FOUR threads, shared with
+## the room's restore, the loader and shader compiles (a pool held full by mesh
+## loads once hung a boot: engine-patches.md), so two are always left free there.
+
+## A copy read slower than this is named in the log; the rest only counted.
+const COPY_SLOW_MS := 250
+
+## How many copies are read at once.
+static func copy_slots() -> int:
+	return 2 if _on_quest() else clampi(OS.get_processor_count() / 2, 2, 6)
+
+
+var _copies_out := 0
+## This run of copies, for its one log line: when it began, how many, the slowest.
+var _copy_run := {}
+
+
+## Start reading the copies of queued things that have one, front of the line first,
+## while slots are free.
+func _start_copies() -> void:
+	var i := 0
+	while i < _queue.size() and _copies_out < copy_slots():
+		var job: Dictionary = _queue[i]
+		var route := _copy_route(job)
+		if route.is_empty():
+			i += 1
+			continue
+		_queue.remove_at(i)
+		_take_copy(job, route)
+
+
+## The first queued job that must be built (has no copy to read), or -1.
+func _first_build() -> int:
+	for i in _queue.size():
+		if _copy_route(_queue[i]).is_empty():
+			return i
+	return -1
+
+
+## Which copy a tile's job takes and how ({"path", "shipped", "want"}), or {} when
+## it must go through _bake (a picture, a build, or a copy that would not load).
+## Decided once per job: the same order _bake looks in.
+func _copy_route(job: Dictionary) -> Dictionary:
+	if job.has("route"):
+		return job["route"]
+	var route := {}
+	if not shipping and twins_enabled() and bool(job.get("only_thing", false)) and not bool(job.get("slow", false)):
+		var token := str(job.get("token", ""))
+		var shipped_there := not token.is_empty() and ResourceLoader.exists(shipped_copy_path(token))
+		var by_mod := "" if token.is_empty() else str(mod_copy_of(token).get("file", ""))
+		var touched := shipped_there and needs_own_build(token)
+		var twin := TWIN_DIR.path_join(_twin_name(str(job["key"])) + ".scn")
+		if not by_mod.is_empty():
+			route = {"path": by_mod, "shipped": true}
+		elif shipped_there and not touched:
+			route = {"path": shipped_copy_path(token), "shipped": true}
+		elif FileAccess.file_exists(twin):
+			route = {"path": twin, "shipped": false}
+		elif touched and not may_build_now():
+			# Built in the mods' look behind the next curtain; the shipped copy meanwhile.
+			route = {"path": shipped_copy_path(token), "shipped": true, "want": true}
+	job["route"] = route
+	return route
+
+
+func _take_copy(job: Dictionary, route: Dictionary) -> void:
+	if _copy_run.is_empty():
+		_copy_run = {"began": Time.get_ticks_msec(), "n": 0, "slowest": 0, "hand_ms": 0.0}
+	_copies_out += 1
+	var key := str(job["key"])
+	var began := Time.get_ticks_msec()
+	if bool(route.get("want", false)):
+		_want(job)
+	var thing := await _load_copy(str(route["path"]), bool(route["shipped"]))
+	_copies_out -= 1
+	set_process(true)
+	if thing == null:
+		# _bake's whole order then, which builds it when nothing else will do.
+		print("[Thumbs] %s: its copy would not load, it goes the long way" % str(job["rom_path"]).get_file())
+		job["slow"] = true
+		job["route"] = {}
+		_queue.push_front(job)
+		return
+	job["kind"] = str(thing.get_meta(&"kind", "thing"))
+	_queued.erase(key)
+	var hand0 := Time.get_ticks_usec()
+	_hand_over(job, thing)
+	var hand_ms := (Time.get_ticks_usec() - hand0) / 1000.0
+	_say_steps("copy of " + str(job["rom_path"]), 0.0, 0, 0.0, 0.0, hand_ms)
+	_copy_run["n"] += 1
+	_copy_run["slowest"] = maxi(int(_copy_run["slowest"]), Time.get_ticks_msec() - began)
+	_copy_run["hand_ms"] += hand_ms
+	if _copies_out == 0 and not _queue.any(func(j: Dictionary) -> bool: return not _copy_route(j).is_empty()):
+		print("[Thumbs] %d copies on their tiles in %d ms, %d at a time (slowest %d ms; this thread %.1f ms in all)" % [
+			_copy_run["n"], Time.get_ticks_msec() - int(_copy_run["began"]), copy_slots(), _copy_run["slowest"],
+			_copy_run["hand_ms"]])
+		_copy_run = {}
 
 
 func _ensure_stage() -> void:
@@ -562,6 +955,7 @@ func _ensure_stage() -> void:
 		return
 	_viewport = SubViewport.new()
 	_viewport.name = "ThumbStage"
+	_viewport.set_meta(CoverSlots.PREVIEW_VIEWPORT, true)
 	_viewport.size = Vector2i(SIZE, SIZE)
 	_viewport.own_world_3d = true
 	_viewport.transparent_bg = true
@@ -571,41 +965,11 @@ func _ensure_stage() -> void:
 	_viewport.positional_shadow_atlas_size = 0
 	add_child(_viewport)
 
-	var env := Environment.new()
-	_env = env
-	env.background_mode = Environment.BG_CLEAR_COLOR
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color.WHITE
-	env.ambient_light_energy = 1.0
-	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	_camera = Camera3D.new()
-	_camera.environment = env
-	_camera.fov = FOV
-	_camera.near = 0.01
-	_camera.far = 10.0
-	# Never eased between where it was and where it is: the project smooths
-	# what moves between physics ticks, and a camera put in front of one thing
-	# after another was DRAWN where it had stood for the thing before. Every
-	# picture was taken from its neighbor's camera: a small thing after a big
-	# one came out a speck, a big one after a small one came out cropped.
-	_camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	_viewport.add_child(_camera)
-	# The flag: make_current() does not work inside a SubViewport.
-	_camera.current = true
-
-	var sun := DirectionalLight3D.new()
-	_sun = sun
-	sun.shadow_enabled = false
-	sun.light_energy = 0.55
-	sun.rotation_degrees = Vector3(-38.0, 28.0, 0.0)
-	_viewport.add_child(sun)
-
-	_stage = Node3D.new()
-	_stage.name = "Stage"
-	# Not a room prop (PropLighting): a thing is drawn and copied as it is.
-	_stage.set_meta(PropLighting.META_SKIP, true)
-	_stage.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	_viewport.add_child(_stage)
+	var dressed := dress_stage(_viewport)
+	_env = dressed["env"]
+	_camera = dressed["camera"]
+	_sun = dressed["sun"]
+	_stage = dressed["stage"]
 	# The ship step's things must come out the same every time: a loose plug fell a
 	# millimeter or two, more or less, in the frames before its copy was taken.
 	if shipping:
@@ -616,6 +980,7 @@ func _ensure_stage() -> void:
 
 func _bake(job: Dictionary) -> void:
 	_busy = true
+	_building = job
 	var key: String = job["key"]
 	var rom_path: String = job["rom_path"]
 	# A kind of thing that has proved slow to build is not built again on a
@@ -663,14 +1028,10 @@ func _bake(job: Dictionary) -> void:
 		# every node_added listener in the room twice for each of its parts).
 		job["kind"] = str(thing.get_meta(&"kind", "thing"))
 		_queued.erase(key)
-		# Its meshes and textures were made on the worker; the renderer takes them
-		# up on its next frame. Handed over two frames on, so that frame is not also
-		# the one it enters the tree in. Drawing it once offscreen first, to pay its
-		# first draw there, moved nothing on a Quest (three tries, 2026-11-28: the
-		# NES console's 8 pipelines are compiled for the headset's own pass whatever
-		# drew it before, and a plain target only added its own).
-		await get_tree().process_frame
-		await get_tree().process_frame
+		# Handed over at once: on Vulkan its meshes and textures were made on the
+		# worker, pipelines and all (RenderingServerDefault mesh_create_from_surfaces),
+		# so waiting frames first only delayed it (_take_copy, 2026-11-29). Drawing it
+		# once offscreen first moved nothing on a Quest either (2026-11-28).
 		if not is_instance_valid(thing):
 			_busy = false
 			return
@@ -728,6 +1089,8 @@ func _bake(job: Dictionary) -> void:
 		thing = await _build(job)
 		if thing != null and job.has("token"):
 			thing.set_meta(&"_menu_token", str(job["token"]))
+		if thing != null:
+			_as_picture_subject(thing)
 	var build_ms := (Time.get_ticks_usec() - t0) / 1000.0
 	var build_frames := Engine.get_process_frames() - frame0
 	if thing == null or not is_instance_valid(thing):
@@ -759,6 +1122,13 @@ func _bake(job: Dictionary) -> void:
 		# paper coming to rest): taken after two frames it was sometimes there.
 		for i in (SHIP_SETTLE_FRAMES if shipping else 2):
 			await get_tree().process_frame
+		if not await _await_late_art(thing) and is_instance_valid(thing):
+			# Never kept as it is: its picture and its copy are saved for good,
+			# and a book's cover then said "Loading page" on its tile for ever.
+			# Nothing is saved, so the next launch asks again.
+			thing.queue_free()
+			_fail(key, rom_path, "its own pictures never came")
+			return
 	if not is_instance_valid(thing):
 		_fail(key, rom_path, "it left before its picture")
 		return
@@ -783,6 +1153,7 @@ func _bake(job: Dictionary) -> void:
 		_hand_over(job, thing)
 		_say_steps(("copy of " if from_twin else "") + rom_path, build_ms, build_frames, enter_ms, pose_ms, (Time.get_ticks_usec() - hand0) / 1000.0)
 		_next_at_msec = Time.get_ticks_msec() + (rest_msec() * 6 if _is_slow(cost_class) else rest_msec())
+		_activity_built += 1
 		_busy = false
 		return
 	if not _frame(thing, kind):
@@ -844,7 +1215,8 @@ func _bake(job: Dictionary) -> void:
 		return
 	var t2 := Time.get_ticks_usec()
 
-	_keep(key, ImageTexture.create_from_image(img))
+	var tex := ImageTexture.create_from_image(img)
+	_keep(key, tex)
 	_queued.erase(key)
 	_stats["baked"] = int(_stats["baked"]) + 1
 	_stats["build_ms"] = float(_stats["build_ms"]) + enter_ms
@@ -858,12 +1230,20 @@ func _bake(job: Dictionary) -> void:
 	# Encoded off the main thread, written aside and renamed: a reader never
 	# meets half a PNG.
 	var file := ProjectSettings.globalize_path(DIR.path_join(key + ".png"))
+	# Said now, not when the write ends: until then its texture is held here (_keep, above), and
+	# a write that fails is found out by the read that follows it (_take_decoded), which says so.
+	_note_saved(key, true)
 	BackgroundTask.start(func() -> void:
 		var err := img.save_png(file + ".tmp")
 		if err == OK:
 			err = DirAccess.rename_absolute(file + ".tmp", file)
 		if err != OK:
-			print("[Thumbs] could not save %s (%s)" % [file, error_string(err)]), false, "menu thumbnail write")
+			print("[Thumbs] could not save %s (%s)" % [file, error_string(err)])
+		# Saved whole; the tile then gets the compressed picture in the same
+		# texture (set_image keeps the object every tile holding it draws).
+		MediaArtCache.compress_flat(img)
+		if img.is_compressed():
+			tex.set_image.call_deferred(img), false, "menu thumbnail write")
 	_next_at_msec = Time.get_ticks_msec() + (rest_msec() * 6 if _is_slow(cost_class) else rest_msec())
 	_busy = false
 	baked.emit(rom_path)
@@ -897,27 +1277,7 @@ var _prebuilding := false
 ## Whether a thing may be built for real now: on a desk, always; on a headset only
 ## behind a loading curtain (or while prebuild runs).
 func may_build_now() -> bool:
-	if hold_builds and not _prebuilding:
-		return false
 	return not headset_rules() or _prebuilding or _curtain_up()
-
-
-## Set while the menu walks its pages for the mods' things (SpawnView._want_mods_things):
-## what the tiles ask for then is only WANTED, and prebuild builds it after, counted
-## on the curtain. Built as each tile asked, 356 things went one by one under a
-## curtain that said nothing of how many were left (Quest, 2026-11-29).
-var hold_builds := false
-
-
-## Whether nothing is being built or waits to be: what the walk waits for before
-## it lets go of hold_builds.
-func queue_idle() -> bool:
-	return not _busy and _queue.is_empty()
-
-
-## How many asks wait in the queue.
-func queue_size() -> int:
-	return _queue.size()
 
 
 ## Whether a thing of `cost_class` is skipped as slow: on a headset, in front
@@ -927,8 +1287,19 @@ func skips_slow(cost_class: String) -> bool:
 
 
 ## Whether the headset's rules apply: nothing built in front of the player.
+## Not where the player has asked for things to be built as their tiles come on
+## screen (AppPrefs.tiles_build_now): then a headset builds as a desk does.
 static func headset_rules() -> bool:
+	if AppPrefs.tiles_build_now:
+		return false
 	return _on_quest() if curtain_only < 0 else curtain_only == 1
+
+
+## Was `key` put off to the next loading curtain, and is it still? Not once
+## things may be built now (the player switched Build 3D Tiles Right Away on
+## with a page of flat tiles in front of them): it is asked for again.
+func _put_off(key: String) -> bool:
+	return _deferred.has(key) and not may_build_now()
 
 
 static func _curtain_up() -> bool:
@@ -944,11 +1315,30 @@ func _read_wanted() -> void:
 	if _wanted_read:
 		return
 	_wanted_read = true
+	# Things are built as their tiles come on screen (Build 3D Tiles Right
+	# Away): nothing waits for a loading curtain, so the list kept for one is
+	# thrown away and no curtain is held to build it.
+	if AppPrefs.tiles_build_now:
+		_drop_wanted("3D tiles are built right away")
+		return
 	var parsed := JsonStore.read_dict(WANTED_FILE, "Thumbs")
 	for key: String in parsed:
 		if parsed[key] is Dictionary:
 			_wanted[key] = parsed[key]
 	print("[Thumbs] %d things wanted from last time, to be built behind a curtain" % _wanted.size())
+
+
+## Forget every thing put off to a loading curtain, here and on disk.
+func _drop_wanted(why: String) -> void:
+	var had := _wanted.size()
+	_wanted.clear()
+	_deferred.clear()
+	var on_disk := FileAccess.file_exists(WANTED_FILE)
+	if on_disk:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(WANTED_FILE))
+	if had > 0 or on_disk:
+		print("[Thumbs] %s: the list of things to build behind a loading curtain is cleared (%d held, file %s)"
+			% [why, had, "removed" if on_disk else "not there"])
 
 
 func _want(job: Dictionary) -> void:
@@ -1016,6 +1406,10 @@ static func build_line(job: Dictionary) -> String:
 ## builder, already running), so a caller never takes "not run" for "done".
 func prebuild() -> int:
 	_read_wanted()
+	# Switched on since the list was read: the same, now.
+	if AppPrefs.tiles_build_now:
+		_drop_wanted("3D tiles are built right away")
+		return 0
 	if _prebuilding or not enabled():
 		print("[Thumbs] nothing prepared behind the curtain: %s" % ("already preparing" if _prebuilding
 			else "live 3D on tiles is off"))
@@ -1079,17 +1473,21 @@ const TWIN_DIR := "user://menu_thumbs/twins"
 ## copy of this machine's, as the shipped pictures are.
 const SHIPPED_COPIES := "res://Textures/menu_copies"
 ## The ship step is running: nothing is read from a copy (every thing is built
-## for real), and each copy made is written to SHIPPED_COPIES.
-static var shipping := false
+## for real), and each copy made is written to SHIPPED_COPIES. Its art is then
+## never compressed (MediaArtCache.compress): a copy made on a desk is read on a
+## Quest, which cannot draw a desk's S3TC.
+static var shipping := false:
+	set(value):
+		shipping = value
+		MediaArtCache.compress = not value
+## With `shipping`: only the parts are written (MenuCopyShipper.repair_only).
+static var repairing := false
 ## Where the ship step writes instead of SHIPPED_COPIES: a mod's own menu_copies
 ## (DevTools/mods/bake_previews). "" for the game's.
 static var ship_dir := ""
 ## Added to those files' names: one thing baked with several sets of mods.
 static var ship_tag := ""
 const SHIP_SETTLE_FRAMES := 45
-## The most copies kept in user:// (a mod's things, the game's when nothing is
-## shipped): the oldest go first, at launch.
-const TWINS_MOST := 300
 
 
 ## token -> the name its tile shows ("Wii Remote"), for the loading screen while
@@ -1180,6 +1578,10 @@ static var _touch_stamp := "-"
 ## Set when the running mods change (Mods' signals, connected in _ready): the index
 ## is read again then, rather than the mod list fingerprinted once a frame.
 static var _touch_dirty := true
+## Mods.fingerprint() as it stood when the index was last rebuilt (the stamp is these, joined), for a
+## key that names every running mod (_token_key). Not known under a suite's touch_override.
+static var _touch_running := PackedStringArray()
+static var _touch_running_known := false
 
 
 static func _mods_changed() -> void:
@@ -1209,8 +1611,54 @@ static func _read_manifest() -> void:
 		var loads := PackedStringArray()
 		for i: Variant in row.get("l", []):
 			loads.append(str(names[int(i)]))
-		_manifest[token] = {"c": hooked, "l": loads, "r": bool(row.get("r", false)), "s": str(row.get("s", ""))}
+		var sources := PackedStringArray()
+		for i: Variant in row.get("f", []):
+			sources.append(str(names[int(i)]))
+		_manifest[token] = {"c": hooked, "l": loads, "r": bool(row.get("r", false)), "s": str(row.get("s", "")),
+			"f": sources, "d": str(row.get("d", ""))}
 	print("[Thumbs] shipped copies' manifest: %d things" % _manifest.size())
+
+
+## The shipped things whose copies are STALE: token -> why, in words. A file a
+## thing was built from has changed since its copy was shipped, or is gone, or
+## the copy itself is. A thing shipped before the manifest kept digests is
+## listed under "" (how many), not as stale: it cannot be told either way.
+static func stale_copies() -> Dictionary:
+	_read_manifest()
+	var out := {}
+	var known := {}
+	var undated := 0
+	for token: String in _manifest:
+		var row: Dictionary = _manifest[token]
+		if str(row.get("d", "")).is_empty():
+			undated += 1
+			continue
+		if not ResourceLoader.exists(shipped_copy_path(token)):
+			out[token] = "its copy is not there"
+			continue
+		var sources: PackedStringArray = row["f"]
+		if MenuCopySources.digest(sources, known) == str(row["d"]):
+			continue
+		var gone := PackedStringArray()
+		for path: String in sources:
+			if str(known.get(path, "")).is_empty():
+				gone.append(path.get_file())
+		out[token] = "%s is gone" % ", ".join(gone) if not gone.is_empty() else "a file it is built from has changed"
+	if undated > 0:
+		out[""] = str(undated)
+	return out
+
+
+## The manifest's row of `token` as the ship step keeps one (write_copy_manifest),
+## for a step that ships only some things and keeps the rest as they are.
+static func manifest_row(token: String) -> Dictionary:
+	_read_manifest()
+	return (_manifest.get(token, {}) as Dictionary).duplicate(true)
+
+
+static func manifest_tokens() -> PackedStringArray:
+	_read_manifest()
+	return PackedStringArray(_manifest.keys())
 
 
 ## The mods (their "id@version"s, sorted) that change how `token`'s thing looks;
@@ -1225,6 +1673,43 @@ static func mods_touching(token: String) -> PackedStringArray:
 	if not out.is_empty():
 		print("[Thumbs] %s is changed by %s: its shipped copy and picture step aside" % [token, ", ".join(out)])
 	return out
+
+
+## The running mods that COULD change a thing the game has no record of, as "id@version"s,
+## sorted: the mods its token names (the one that made it, one that overrides an id in it), and
+## every mod that hooks a class or replaces a shipped file, since what the thing is made of is
+## not known. A mod that only adds things of its own is not among them, and updating it leaves
+## this thing's copy alone.
+static func could_touch(token: String) -> PackedStringArray:
+	_refresh_touch()
+	var versions: Dictionary = _touch.get("versions", {})
+	if _reach_stamp != _touch_stamp:
+		_reach_stamp = _touch_stamp
+		_reach.clear()
+		for by: Variant in (_touch.get("classes", {}) as Dictionary).values():
+			if by is Dictionary:
+				_reach.merge(by)
+		for owner: Variant in (_touch.get("shadowed", {}) as Dictionary).values():
+			_reach[str(owner)] = true
+		print("[Thumbs] %d of %d running mods hook a class or replace a shipped file: a thing the game has no record of is keyed by those and the mods its token names"
+			% [_reach.size(), versions.size()])
+	var owners := _reach.duplicate()
+	var ids: Dictionary = _touch.get("ids", {})
+	for part: String in token.split(":", false):
+		if ids.has(part):
+			owners[str(ids[part])] = true
+		elif versions.has(part):
+			owners[part] = true
+	var out := PackedStringArray()
+	for owner: String in owners:
+		out.append(str(versions.get(owner, owner)))
+	out.sort()
+	return out
+
+
+## Mods that reach beyond their own things (a class hook, a replaced file), for the stamp below.
+static var _reach: Dictionary = {}
+static var _reach_stamp := "?"
 
 
 ## The running mods that MATCH `token`'s thing, by a hook on one of its classes, an
@@ -1270,6 +1755,7 @@ static var touch_override: Variant = null
 ## Rebuilt when the running mods change (looked at once a frame at most).
 static func _refresh_touch() -> void:
 	if touch_override is Dictionary:
+		_touch_running_known = false
 		var stamp := str(touch_override.hash())
 		if stamp != _touch_stamp:
 			_touch_stamp = stamp
@@ -1282,7 +1768,9 @@ static func _refresh_touch() -> void:
 	_touch_dirty = false
 	var tree := Engine.get_main_loop() as SceneTree
 	var mods: Node = tree.root.get_node_or_null(^"/root/Mods") if tree != null else null
-	var stamp := ",".join(mods.call("fingerprint")) if mods != null else ""
+	_touch_running = mods.call("fingerprint") if mods != null else PackedStringArray()
+	_touch_running_known = mods != null
+	var stamp := ",".join(_touch_running)
 	if stamp == _touch_stamp:
 		return
 	_touch_stamp = stamp
@@ -1296,7 +1784,9 @@ static func _refresh_touch() -> void:
 ## swapped for PropLighting's prop shader (its room volume with them).
 ## 3: a thing with a model_variant of its own (a GunCon) was copied in the color
 ## it comes in, whatever color was asked for (SystemModelRegistry.set_variant_of).
-const TWIN_VERSION := 3
+## 4: a copy's box art and labels kept at a tile's size and compressed
+## (MediaArtCache): a copy of a PlayStation case held its 1300 x 680 scan raw.
+const TWIN_VERSION := 4
 
 
 ## Keyed as a picture is (VERSION, the thing, the mods, the art) and by
@@ -1337,16 +1827,26 @@ func _load_copy(path: String, shipped: bool) -> Node3D:
 	var began := Time.get_ticks_msec()
 	var box := {}
 	# Handed back on this thread (call_deferred): the box is never touched by two at once.
-	var land := func(made: Node3D) -> void:
+	var land := func(made: Node3D, steps: String) -> void:
 		box["copy"] = made
+		box["steps"] = steps
 		box["done"] = true
 		last_copy_frame = Engine.get_process_frames()
 	BackgroundTask.start(func() -> void:
+		var t0 := Time.get_ticks_usec()
 		var packed := ResourceLoader.load(path, "PackedScene") as PackedScene
+		var t1 := Time.get_ticks_usec()
 		var made := packed.instantiate() as Node3D if packed != null else null
+		var t2 := Time.get_ticks_usec()
 		if made != null:
 			ready_copy(made)
-		land.call_deferred(made), false, "menu thing copy read")
+		var steps := "waited %.0f ms for a thread, read %.0f, made %.0f, readied %.0f" % [
+			t0 / 1000.0 - began, (t1 - t0) / 1000.0, (t2 - t1) / 1000.0, (Time.get_ticks_usec() - t2) / 1000.0]
+		# High priority: Godot runs low-priority tasks on at most 30% of the pool
+		# (worker_thread_pool.cpp), which on a Quest's four threads is ONE, so the
+		# copy_slots() read at once took turns there. How many run is copy_slots()'s
+		# to say (two of four on a Quest), not the pool's.
+		land.call_deferred(made, steps), true, "menu thing copy read")
 	while not box.has("done"):
 		await get_tree().process_frame
 	var twin := box.get("copy") as Node3D
@@ -1357,8 +1857,13 @@ func _load_copy(path: String, shipped: bool) -> Node3D:
 		print("[Thumbs] the copy %s would not load: deleted, the thing is built" % path)
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 		return null
-	print("[Thumbs] %scopy %s: read, made and readied in %d ms off this thread" % ["shipped " if shipped else "", twin_name.left(24),
-		Time.get_ticks_msec() - began])
+	# One line a page (_take_copy's summary), not one a copy: a debug build flushes
+	# the log at every print (flush_stdout_on_print.debug), ~15 ms a line on a desk,
+	# which was most of what each tile seemed to cost (2026-11-29).
+	var took := Time.get_ticks_msec() - began
+	if took >= COPY_SLOW_MS:
+		print("[Thumbs] %scopy %s: read, made and readied in %d ms off this thread (slow: %s)" % [
+			"shipped " if shipped else "", twin_name.left(24), took, box.get("steps", "")])
 	return twin
 
 
@@ -1412,6 +1917,9 @@ func _save_twin(twin_name: String, thing: Node3D, kind: String) -> void:
 	if not is_instance_valid(twin):
 		return
 	BackgroundTask.start(func() -> void:
+		# Its meshes shared with every other copy that draws them, its pictures
+		# compressed (MenuTwinParts): a copy was its whole body and its raw cover.
+		var light: Dictionary = MenuTwinParts.lighten(twin)
 		var packed := PackedScene.new()
 		var err := packed.pack(twin)
 		twin.free.call_deferred()
@@ -1425,8 +1933,9 @@ func _save_twin(twin_name: String, thing: Node3D, kind: String) -> void:
 		if saved != OK:
 			print("[Thumbs] could not save the copy %s (%s)" % [file, error_string(saved)])
 		else:
-			print("[Thumbs] copied %s: %d parts, %d KB (%.1f ms on the main thread)" % [what, parts,
-				FileAccess.get_size(file) / 1024, main_ms]), false, "menu thing copy write")
+			print("[Thumbs] copied %s: %d parts, %d KB, %d meshes shared and %d pictures packed (%.1f ms on the main thread)"
+				% [what, parts, FileAccess.get_size(file) / 1024, int(light["meshes"]), int(light["pictures"]), main_ms]),
+		false, "menu thing copy write")
 
 
 ## The ship step: `twin` written as the game ships `thing`'s copy, here and
@@ -1529,11 +2038,11 @@ func write_copy_manifest() -> Error:
 	var things := {}
 	for token: String in shipped_rows:
 		var row: Dictionary = shipped_rows[token]
-		var out := {"c": [], "l": [], "s": str(row.get("s", ""))}
+		var out := {"c": [], "l": [], "f": [], "s": str(row.get("s", "")), "d": str(row.get("d", ""))}
 		if bool(row.get("r", false)):
 			out["r"] = 1
-		for key: String in ["c", "l"]:
-			for name: Variant in row[key]:
+		for key: String in ["c", "l", "f"]:
+			for name: Variant in row.get(key, []):
 				if not index.has(str(name)):
 					index[str(name)] = names.size()
 					names.append(str(name))
@@ -1544,6 +2053,46 @@ func write_copy_manifest() -> Error:
 		return ERR_CANT_CREATE
 	print("[Thumbs] ship: manifest of %d things, %d names" % [things.size(), names.size()])
 	return OK
+
+
+## How long a thing's own pictures are waited for, in seconds. It was 180
+## frames, which is 3 s at 60 Hz and 1.5 s at 120: less than a book's first
+## cover takes on a file never read before.
+const LATE_ART_SECONDS := 20.0
+
+
+## A medium decodes the pictures it wears off this thread after it enters the
+## tree (a disc's label, a tape's sleeve, a book's cover): stopped and copied
+## two frames in, it was a blank disc for ever. Waited for here, while it can
+## still run: whatever under it is a MediaLabelLoader that is busy, or says
+## `picture_pending`. Not for ever: a picture that never lands leaves it plain.
+## False when they had not come by then (the thing is still valid).
+func _await_late_art(thing: Node3D) -> bool:
+	var began := Time.get_ticks_msec()
+	var frames := 0
+	while is_instance_valid(thing) and _art_pending(thing):
+		if Time.get_ticks_msec() - began > int(LATE_ART_SECONDS * 1000.0):
+			print("[Thumbs] %s: still waiting for its own pictures after %.0f s" % [thing.name, LATE_ART_SECONDS])
+			return false
+		frames += 1
+		await get_tree().process_frame
+	if frames > 0:
+		print("[Thumbs] %s: its own pictures were in after %d frame(s), %d ms" % [
+			thing.name if is_instance_valid(thing) else "(gone)", frames, Time.get_ticks_msec() - began])
+	return true
+
+
+static func _art_pending(thing: Node3D) -> bool:
+	if thing.has_method("picture_pending") and bool(thing.call("picture_pending")):
+		return true
+	for node: Node in thing.find_children("*", "MediaLabelLoader", true, false):
+		if (node as MediaLabelLoader).is_busy():
+			return true
+	return false
+
+
+## path -> its digest, for the length of a ship step.
+var _source_digests: Dictionary = {}
 
 
 func _ship_copy(thing: Node3D, twin: Node3D) -> void:
@@ -1559,6 +2108,13 @@ func _ship_copy(thing: Node3D, twin: Node3D) -> void:
 	if not ship_dir.is_empty():
 		_shipper.parts = ship_dir.path_join("parts")
 		_shipper.known_parts = PackedStringArray([MenuCopyShipper.PARTS])
+	if repairing:
+		# Its parts alone, the empty ones written again; no copy, no manifest row.
+		_shipper.repair_only = true
+		_shipper.ship(twin, "")
+		twin.free()
+		print("[Thumbs] repair: %s walked, %d part(s) written so far" % [token, _shipper.wrote_parts])
+		return
 	var file := dir.path_join(shipped_name(token).get_basename() + ship_tag + ".scn")
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
 	var err := _shipper.ship(twin, file)
@@ -1567,8 +2123,12 @@ func _ship_copy(thing: Node3D, twin: Node3D) -> void:
 	if err != OK:
 		print("[Thumbs] ship: could not write %s (%s)" % [file, error_string(err)])
 		return
+	# What it was built from, and what was in those files: how it is told stale
+	# once one of them changes (MenuCopySources, menu_copy_fresh_tests).
+	var sources := MenuCopySources.of(thing, -1, true)
 	shipped_rows[token] = {"c": hook_names(thing), "l": (_loads.get("token:" + token, []) as Array).duplicate(),
-		"r": reads_region(thing), "s": sig, "file": file.get_file()}
+		"r": reads_region(thing), "s": sig, "file": file.get_file(),
+		"f": sources, "d": MenuCopySources.digest(sources, _source_digests)}
 	if "--looks" in OS.get_cmdline_user_args():
 		shipped_rows[token]["look"] = _shipper.last_look
 	print("[Thumbs] ship: %s -> %s, %d KB" % [token, file.get_file(),
@@ -1759,40 +2319,13 @@ func _load_ahead(key: String) -> Array:
 
 
 ## Write down what `thing`, built and standing, is made of, the first time.
+## Shipping, every time: what was learned of it in some earlier session is this
+## machine's, with whatever mods ran then, and the game shipped a Wii adapter
+## that "loads" a mod's model.
 func _learn_loads(key: String, thing: Node3D) -> void:
-	if _loads.has(key) or not is_instance_valid(thing):
+	if (_loads.has(key) and not shipping) or not is_instance_valid(thing):
 		return
-	var files := {}
-	var note := func(res: Resource) -> void:
-		if res == null:
-			return
-		var path := res.resource_path.get_slice("::", 0)
-		if path.begins_with("res://") and not path.ends_with(".gd") and files.size() < LOADS_MOST:
-			files[path] = true
-	var nodes: Array[Node] = [thing]
-	nodes.append_array(thing.find_children("*", "", true, false))
-	for node: Node in nodes:
-		if not node.scene_file_path.is_empty() and files.size() < LOADS_MOST:
-			files[node.scene_file_path] = true
-		var drawn := node as MeshInstance3D
-		if drawn == null or drawn.mesh == null:
-			continue
-		note.call(drawn.mesh)
-		var materials: Array = [drawn.material_override]
-		for i in drawn.mesh.get_surface_count():
-			materials.append(drawn.get_surface_override_material(i))
-			materials.append(drawn.mesh.surface_get_material(i))
-		for material: Variant in materials:
-			note.call(material as Resource)
-			var plain := material as BaseMaterial3D
-			if plain != null:
-				for texture: Texture2D in [plain.albedo_texture, plain.normal_texture, plain.orm_texture,
-						plain.roughness_texture, plain.metallic_texture, plain.emission_texture]:
-					note.call(texture)
-			var shaded := material as ShaderMaterial
-			if shaded != null:
-				note.call(shaded.shader)
-	_loads[key] = files.keys()
+	_loads[key] = Array(MenuCopySources.of(thing, LOADS_MOST))
 	_loads_dirty = true
 	_save_loads.call_deferred()
 
@@ -2161,10 +2694,30 @@ static func pose_cable(thing: Node3D) -> bool:
 	# from each part's box before (out of the middle of its longest side), which
 	# put a wire through the foot of a wall adapter and beside a switch box's
 	# own lead.
+	#
+	# A lead that FRAYS at an end (a composite lead: a tail to each of its three
+	# plugs) has no node for that end at all: each tail's is in the rope's
+	# per-tail slots, and where on the plug it is fixed is the plug's own
+	# cable_anchor (CompositeCable hands the rope exactly that). Only the two
+	# single ends were read, so such a lead was pictured as plugs with no cords.
 	for rope: Node3D in ropes:
+		# [the node an end is fixed to, where on it, the way the cord leaves it]
+		var ends: Array = []
 		for end: String in ["start", "end"]:
-			var held: Variant = rope.get(end + "_node")
-			if typeof(held) != TYPE_OBJECT or not is_instance_valid(held) or not (held is Node3D):
+			var single: Variant = rope.get(end + "_node")
+			if typeof(single) == TYPE_OBJECT and is_instance_valid(single):
+				ends.append([single, rope.get(end + "_anchor_offset"), rope.get(end + "_exit_axis")])
+				continue
+			var tails: Variant = rope.get("fray_%s_groups" % end)
+			if not (tails is PackedInt32Array) or not rope.has_method("get_fray_%s_node" % end):
+				continue
+			for tail: int in (tails as PackedInt32Array):
+				var on: Variant = rope.call("get_fray_%s_node" % end, tail)
+				if typeof(on) == TYPE_OBJECT and is_instance_valid(on):
+					ends.append([on, (on as Object).get("cable_anchor"), null])
+		for at_end: Array in ends:
+			var held: Variant = at_end[0]
+			if not (held is Node3D):
 				continue
 			var node := held as Node3D
 			# The part of the thing this end is on.
@@ -2173,8 +2726,8 @@ static func pose_cable(thing: Node3D) -> bool:
 				part = part.get_parent()
 			if part == null or not posed.has(part):
 				continue
-			var offset: Variant = rope.get(end + "_anchor_offset")
-			var axis: Variant = rope.get(end + "_exit_axis")
+			var offset: Variant = at_end[1]
+			var axis: Variant = at_end[2]
 			var from := offset as Vector3 if offset is Vector3 else Vector3.ZERO
 			var way := (axis as Vector3 if axis is Vector3 else Vector3.FORWARD)
 			if way.length() < 0.001:
@@ -2276,6 +2829,26 @@ func _fail(key: String, rom_path: String, why: String) -> void:
 	_busy = false
 
 
+## `thing`, built and not yet in the tree, is going to be looked at and nothing else: it is
+## frozen, taken out of its groups and stripped of its layers the moment it is in (above, and
+## MenuTileStage._strip). So what only a thing in the ROOM needs is not made for it at all:
+## its hover outlines (PickableHighlight.META_PICTURE) and its collision. A shape that is
+## disabled before it enters the tree is never given to the physics server; left on, a console's
+## twelve were 196 ms of the frame it was built in, and its outlines 70 (the N64, measured with
+## game_menu_probe --build-profile; performance.md, 2026-12-05).
+func _as_picture_subject(thing: Node3D) -> void:
+	thing.set_meta(PickableHighlight.META_PICTURE, true)
+	var off := 0
+	for node: Node in thing.find_children("*", "CollisionShape3D", true, false):
+		(node as CollisionShape3D).disabled = true
+		off += 1
+	for node: Node in thing.find_children("*", "CollisionPolygon3D", true, false):
+		(node as CollisionPolygon3D).disabled = true
+		off += 1
+	if off > 12:
+		print("[Thumbs] %s: %d collision shapes left out of its build (it is only looked at)" % [thing.name, off])
+
+
 ## The thing itself, as the menu would spawn it, not yet in the tree.
 func _build(job: Dictionary) -> Node3D:
 	if job.has("token"):
@@ -2300,11 +2873,28 @@ func _build(job: Dictionary) -> Node3D:
 		var unit := (load(EXPANSION_SCENE) as PackedScene).instantiate() as RetroExpansion
 		unit.expansion_id = adapter
 		unit.rom_path = rom_path
-		print("[Thumbs] %s is pictured as the unit it spawns as: %s" % [rom_path.get_file(), adapter])
+		# In the shell of the dump's market, as SpawnMenuController spawns it.
+		var market_shell := ExpansionCatalog.variant_for_rom(adapter, rom_path)
+		if not market_shell.is_empty():
+			SystemModelRegistry.set_variant_of(unit, market_shell)
+		print("[Thumbs] %s is pictured as the unit it spawns as: %s, shell %s" % [rom_path.get_file(), adapter,
+			market_shell if not market_shell.is_empty() else "as it comes"])
 		return unit
+	return await build_medium(systemid, rom_path, label)
+
+
+## A game's cartridge or disc as a press spawns it, built and not placed, in the
+## body and shell `options` ask for (a hold card's: body_region, shell_preset,
+## shell_color, shell_flake), which with none are the ROM's own.
+func build_medium(systemid: String, rom_path: String, label: String, options: Dictionary = {}) -> RetroCartridge:
+	var body_region := str(options.get("body_region", ""))
+	var shell_preset := StringName(str(options.get("shell_preset", "")))
 	# As SpawnMenuController spawns one: its body off the loader threads first.
-	var is_disc := MediaDimensions.is_disc_system(systemid)
-	var body := RetroCartridge.body_model_for(systemid, rom_path, "", &"")
+	# The press's own rule (SpawnForm): an arcade game's CHD and a NAOMI GD-ROM
+	# game are discs too, and a CHD has no cartridge body to read.
+	var is_disc := SpawnForm.is_disc(systemid, rom_path)
+	var body := "" if SpawnForm.is_arcade_disc(systemid, rom_path) \
+		else RetroCartridge.body_model_for(systemid, rom_path, body_region, shell_preset)
 	if not body.is_empty() and ResourceLoader.exists(body):
 		await ModelWarmer.acquire(body)
 	var sticker := SnesCartShell.rear_sticker_file(body, systemid, rom_path)
@@ -2318,6 +2908,12 @@ func _build(job: Dictionary) -> Node3D:
 	cart.rom_path = rom_path
 	cart.game_label = label
 	cart.systemid = systemid
+	cart.body_region = body_region
+	cart.shell_preset = shell_preset
+	cart.shell_color = str(options.get("shell_color", ""))
+	cart.shell_flake = bool(options.get("shell_flake", false))
+	cart.media_kind = MediaForm.kind_for(systemid, rom_path)
+	cart.for_picture = true
 	return cart
 
 
@@ -2330,7 +2926,14 @@ func _prepare_label(systemid: String, rom_path: String) -> void:
 	var paths: Array = MediaDimensions.media_image_paths(systemid, rom_path, "label")
 	if paths.is_empty():
 		return
+	# The game's label already made (its cartridge in the room, another tile): the same texture, nothing decoded.
+	var key := MediaDimensions.media_key(systemid, rom_path, "label")
+	var have := MediaArtCache.find(key, true)
+	if have != null:
+		MediaDimensions.prepared_labels[rom_path] = have
+		return
 	var box: Array = []
+	var size := [Vector2i.ZERO]
 	var lock := Mutex.new()
 	BackgroundTask.start(func() -> void:
 		var img: Image = null
@@ -2339,7 +2942,8 @@ func _prepare_label(systemid: String, rom_path: String) -> void:
 			if img != null:
 				break
 		if img != null:
-			img.generate_mipmaps()
+			# Kept at a tile's size and compressed (MediaArtCache), made here off the main thread.
+			size[0] = MediaArtCache.finish(img, true)
 		lock.lock()
 		box.append(img)
 		lock.unlock(), false, "menu thumbnail label")
@@ -2352,7 +2956,7 @@ func _prepare_label(systemid: String, rom_path: String) -> void:
 		await get_tree().process_frame
 	var decoded := box[0] as Image
 	if decoded != null:
-		MediaDimensions.prepared_labels[rom_path] = ImageTexture.create_from_image(decoded)
+		MediaDimensions.prepared_labels[rom_path] = MediaArtCache.adopt(key, decoded, size[0], true)
 
 
 func _build_case(systemid: String, rom_path: String, label: String) -> Node3D:
@@ -2383,12 +2987,59 @@ func _build_case(systemid: String, rom_path: String, label: String) -> Node3D:
 	c.case_color = str(pick["color"])
 	c.box_image = img
 	c.for_picture = true
+	c.picture_discs = discs
 	return c
 
 
 ## Stand the camera where the whole of `thing` fills the picture. False when it
 ## draws nothing.
 func _frame(thing: Node3D, kind: String) -> bool:
+	return frame_camera(_camera, thing, kind)
+
+
+## What a picture is taken with, put into `viewport`: the light a thing is shown
+## in, the camera and the node things stand under. {env, camera, sun, stage}.
+## One definition, so a picture drawn elsewhere (a hold card's body tiles,
+## CartBodyTile) is lit as a tile's is.
+static func dress_stage(viewport: SubViewport) -> Dictionary:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color.WHITE
+	env.ambient_light_energy = 1.0
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var camera := Camera3D.new()
+	camera.environment = env
+	camera.fov = FOV
+	camera.near = 0.01
+	camera.far = 10.0
+	# Never eased between where it was and where it is: the project smooths
+	# what moves between physics ticks, and a camera put in front of one thing
+	# after another was DRAWN where it had stood for the thing before. Every
+	# picture was taken from its neighbor's camera: a small thing after a big
+	# one came out a speck, a big one after a small one came out cropped.
+	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	viewport.add_child(camera)
+	# The flag: make_current() does not work inside a SubViewport.
+	camera.current = true
+
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = false
+	sun.light_energy = 0.55
+	sun.rotation_degrees = Vector3(-38.0, 28.0, 0.0)
+	viewport.add_child(sun)
+
+	var stage := Node3D.new()
+	stage.name = "Stage"
+	# Not a room prop (PropLighting): a thing is drawn and copied as it is.
+	stage.set_meta(PropLighting.META_SKIP, true)
+	stage.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	viewport.add_child(stage)
+	return {"env": env, "camera": camera, "sun": sun, "stage": stage}
+
+
+## Stand `camera` where `thing` fills its picture, seen as its `kind` is (VIEW_FROM).
+static func frame_camera(camera: Camera3D, thing: Node3D, kind: String) -> bool:
 	var box := visual_box(thing)
 	if box.size.length() <= 0.00001:
 		return false
@@ -2410,9 +3061,37 @@ func _frame(thing: Node3D, kind: String) -> bool:
 		distance = maxf(distance, toward + maxf(x, y) / slope)
 		depth = maxf(depth, absf(toward))
 	distance = maxf(distance, 0.02)
-	_camera.near = maxf(0.005, distance - depth * 1.5 - 0.01)
-	_camera.far = distance + depth * 2.0 + 0.05
-	_camera.global_transform = Transform3D(look, center + from * distance)
+	camera.near = maxf(0.005, distance - depth * 1.5 - 0.01)
+	camera.far = distance + depth * 2.0 + 0.05
+	camera.global_transform = Transform3D(look, center + from * distance)
+	return true
+
+
+## A built thing put on a picture's `stage` as a bake puts one on its own: in no
+## group, frozen, given the frames its label takes to arrive, then stopped.
+## False when it left on the way.
+func stand_for_picture(thing: Node3D, stage: Node3D) -> bool:
+	for group: StringName in thing.get_groups():
+		thing.remove_from_group(group)
+	var body := thing as RigidBody3D
+	if body != null:
+		body.freeze = true
+	stage.add_child(thing)
+	# It joins groups as it enters the tree: out of them again.
+	for group: StringName in thing.get_groups():
+		thing.remove_from_group(group)
+	for i in 2:
+		await get_tree().process_frame
+	if not is_instance_valid(thing):
+		return false
+	if not await _await_late_art(thing):
+		# Its pictures never came: it is not shown as it is.
+		if is_instance_valid(thing):
+			thing.queue_free()
+		return false
+	if not is_instance_valid(thing):
+		return false
+	thing.process_mode = Node.PROCESS_MODE_DISABLED
 	return true
 
 

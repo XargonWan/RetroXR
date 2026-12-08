@@ -99,6 +99,8 @@ must be stored uncompressed, or the pack is refused with a message saying so.
 - **`dependencies`** — other mods yours needs, by id: `"someone.plugs"`, or
   `"someone.plugs>=0.1.0"` for at least that version. Omit for none. See
   [Mods that need other mods](#mods-that-need-other-mods).
+- `members` — optional; makes this a **pack**: the ids of the other mods this one
+  container carries. See [Packs: several mods in one file](#packs-several-mods-in-one-file).
 
 There is no field naming the pack file: the manifest is *inside* it.
 
@@ -135,10 +137,43 @@ needs it. Two mods that need each other never load. Use another mod's files only
 by the paths it documents: they are its, and it may move them in a new major
 version, which is what `>=` in your `dependencies` is for.
 
+### Packs: several mods in one file
+
+A pack is one container carrying several mods, so a platform's console, pads,
+plugs and cartridges are one download. Each member keeps its own folder
+`res://mods/<member>/` with its own `mod.json` and entry script, and loads as the
+mod it is: its ids, paths and per-mod settings are the same as when it was a file of
+its own, so rooms saved with it load unchanged. The pack's own `mod.json` lists
+them:
+
+```json
+{ "id": "someone.consolepack", "name": "My Console Pack", "version": "1.0.0",
+  "api_version": 1, "members": ["someone.pad", "someone.padplug", "someone.cart"] }
+```
+
+- **One switch.** A member has no switch, file or mod.io page of its own: it is on
+  when its pack is, and the Mods page lists the pack with what it carries.
+- **The pack may have code of its own** (`entry`), or none: with members, `entry`
+  may be left out. Its own id can be one of the mods it replaces, so the old page
+  updates into the pack.
+- **Every folder must be listed, and every listed member must be there.** A pack
+  carrying `res://mods/<x>/` it does not list, or listing one it does not carry, is
+  refused, as is a member that is itself a pack. The members' `claims` are the pack's.
+- **Dependencies** between members need nothing: the pack carries both. A member's
+  dependency outside the pack is the pack's (switching the pack on switches it on).
+- **A mod also installed on its own is superseded** by a pack carrying it: its file
+  is not loaded. One from mod.io is deleted; one copied in by hand is listed on the
+  Mods page for the player to delete.
+- **Two packs may carry the same mod.** It loads once, from one copy: the one in a
+  pack switched on, then the newer version, then the pack first by id. That copy's
+  files are the ones read, whichever pack mounted first. A pack switched on for the
+  first time comes up on if any mod it carries was on.
+
 ### The namespace rule
 
-Everything your pack ships lives under `res://mods/<id>/`. A pack containing
-anything else is **refused outright** unless that path is in `claims`.
+Everything your pack ships lives under `res://mods/<id>/` (and, for a pack with
+`members`, under each member's folder). A pack containing anything else is
+**refused outright** unless that path is in `claims`.
 
 This exists because a resource pack can silently replace any file in the game. A
 mod that claims nothing is mounted with replacement switched off and provably
@@ -266,6 +301,22 @@ MAME/FinalBurn family. See `docs/dev/arcade.md`.
 A cabinet you draw yourself **keeps the one form it has**: it names no row of the game's, so it
 cannot take the shape of the game in its bay (no guns, panels or cockpit for the game). To change how
 the game's own cabinet LOOKS and keep that, dress it instead.
+
+A cabinet built for particular games can say which, and the Morphing Arcade Cabinet then **becomes it** when
+one of them goes in: add `"romsets": ["tmnt"]` to its row (parent sets; a clone such as `tmntua` is found
+through its parent). Put that board into the Morphing Arcade Cabinet and the cabinet is rebuilt as yours where
+it stands, with the board, its cash and its leads (`ScenePersistence.rebuild_system`); put in a game no cabinet
+claims and it turns back into the Morphing Arcade Cabinet, or into another mod's cabinet that claims that game.
+A machine that is on changes when it goes off. A cabinet spawned as yours keeps its form whatever goes in. Only
+the player alone or the host of a shared room makes the change; the others receive the new cabinet.
+`SystemModelRegistry.cabinet_for_romset` answers which row claims a set (the first registered wins).
+
+A cabinet whose model draws its own JAMMA board can make that board the game: give its games the board as their
+cartridge body (`api.add_cart_bodies("arcade", {...})`, its `choose` claiming the romset and its clones) and set
+`builtin_board = true` and `board_is_game = true` on the scene's `ArcadeCabinetFromModel`. The cabinet then seats no
+bay unit, hides its drawn `JammaBoard` (and its `DipSw*` levers), and holds the game board in its own slot with its
+middle where the drawn board's middle is, so the board shows in the spawn menu and in a hand, and leaves the wall
+with the game (the Konami TMNT cabinets, `xenu.tmnt` and `xenu.tmnt2`).
 
 ### A cabinet from a model, and arcade boards' looks
 
@@ -430,6 +481,44 @@ Three separate things, and only two are yours.
 `disc_diameter` is what makes a platform a disc system. Without this your carts
 come out a default size and your discs do not exist.
 
+**A system whose games came on several media** picks each game's by its file
+(`MediaForm.kind_for(systemid, rom_path)`), one of `"cart"`, `"tape"`,
+`"floppy525"`, `"floppy"` and `"disc"`. Every system has one medium unless it has
+rows; the game ships the Commodore 64's (`crt` a cartridge, `tap`/`t64` a
+cassette, `d81` a 3.5-inch disk, every other file a 5.25-inch disk; an `.m3u` is
+its first entry's). A mod adds rows with `extensions`, alone or beside the other
+keys; it changes nothing else about the system:
+
+```gdscript
+api.register_media("vic20", {"extensions": {"tap": "tape", "crt": "cart"}})
+```
+
+The piece is spawned as its medium (a tape wears the Compact Cassette, 100.4 x
+63.8 x 12 mm, head edge at -Y), carries it in `media_kind` and keeps it in the
+room's save. **A console model whose slot takes one medium** says which, and the
+others are refused there (they go into the units for them):
+
+```gdscript
+func accepted_media_kinds() -> Array:
+	return ["cart"]      # [] (the default) takes every kind
+```
+
+**One model that loads discs another way** than its platform (the PlayStation 3
+Super Slim's sliding lid on `ps3`, whose other models draw the disc in through a
+slot) says so from its model script, and the platform keeps its own:
+
+```gdscript
+func disc_loader() -> int:
+	return MediaDimensions.LOADER_TRAY   # or LOADER_SLOT; -1 (the default) is the platform's
+```
+
+A lid then works as on every lid console: the OPEN button calls your `play_open()` /
+`play_close()`, or, for a lid the hand moves (`has_eject_button()` false), your
+`VRHinge` / `VRSlider` reports it with `host.request_tray_state(open)`. Save
+`get_lid_angle_deg()` / `set_lid_angle_deg()` and answer `is_lid_open()` so a load
+comes back with the lid where it was. The disc sits where the cartridge slot is put
+(`configure_cartridge_slot`); a cartridge platform ignores the hook.
+
 **A real cart model** is optional — with none, the cart is a procedural box sized
 from `cart_size`. If you ship a GLB, two rules: the body runs **+Y from the
 connector with the label on +Z**, and the swappable label face **must be named
@@ -477,7 +566,12 @@ static func _choose(info: Dictionary) -> Dictionary:
   wrote, `market` is `"us"`, `"eu"`, `"au"`, `"jp"` or `""` (for an N64 ROM the
   header is read when the scraper said nothing). Anything else, a header title
   say, read from `rom_path` yourself. **It must be a `static func`**: your entry
-  object is not kept after `register()`.
+  object is not kept after `register()`. It may also return `"palette"`, the id
+  of one of the **game's** palettes (`"n64"`, `"gb"`, `"gbc"`, `"gba"`, `"snes"`,
+  `"nes"`): `preset` is then a colour from that palette, painted on the body this
+  answer picked (a body the player forces wears your own palette). A branded
+  Game Boy Color shell returns `{"body": ..., "palette": "gbc", "preset": "crystal"}`
+  for Pokemon Crystal. An id the game has no palette for is logged and ignored.
 - **`tint`** names the materials on your bodies that are shell plastic. Those, and
   only those, are what a colour is painted on: labels, contacts and screws keep
   their own. It is what makes your shells colourable at all. With it a held ROM row
@@ -485,9 +579,18 @@ static func _choose(info: Dictionary) -> Dictionary:
   always wear their own materials and no colours are offered for them.
 - **`palette`** is a `CartridgeShellPalette` resource: named colours, shown as
   swatches beside the mixer, and what `preset` names. It needs `tint`.
+- **`mix`**: `false` leaves the color mixer out for your bodies, so the palette's
+  colors are the only ones a player can pick. Use it for a shell that is only
+  right in its own colors (a printed or two-shot shell that a flat color would
+  ruin). It needs `palette`, and is `true` when left out. To offer no colors at
+  all, leave `tint` out instead.
 - **`uv_label`**: your label mesh is UV-mapped as the sticker itself (UV 0-1 is
   the art). Without it the art is laid over the mesh as a quad. Either way the
   mesh is called `Label`.
+- **`kinds`**: the media kinds your bodies are for (see `extensions` above). Left
+  out, every piece of the system wears them. **A computer's cartridge shell passes
+  `"kinds": ["cart"]`**, so its disks and tapes keep the game's 5.25-inch disk and
+  cassette; `add_cart_bodies` rows take it too.
 
 The model is in the game's cartridge frame: connector toward -Y, label on +Z.
 
@@ -501,7 +604,100 @@ Two rules. It **replaces** the game's own shells for that system, all of them: a
 mod for the N64 answers for every N64 cartridge. And **one mod holds a system**;
 a second is told who has it on its page in the MODS tab and is not used. A
 console seats a cartridge by the system's size, so bodies much larger than the
-real cartridge will not sit in the slot.
+real cartridge will not sit in the slot. To add bodies alongside the system
+default, use `add_cart_bodies` from the next section.
+
+### Adding cartridge bodies alongside the system default
+
+`add_cart_bodies` gives a system more bodies and keeps its default bodies. Use it
+for a special edition, or for a new game that a publisher made for an old console
+in a different shell. Several mods can add bodies to the same system. The
+defaults are the game's shells, or the bodies of a mod that holds the system with
+`register_cart_shell`.
+
+```gdscript
+func register(api: ModApi) -> void:
+    api.add_cart_bodies("n64", {
+        "bodies": [
+            {"id": "you.cartmod:special", "label": "Special edition",
+             "model": "res://mods/you.cartmod/special.glb", "size": Vector3(0.116, 0.0754, 0.0186)},
+        ],
+        "tint": ["Shell_Plastic"],
+        "palette": "res://mods/you.cartmod/shells.tres",
+        "choose": _claim,
+    })
+
+static func _claim(info: Dictionary) -> Dictionary:
+    if "(Special Edition)" in info["file"]:
+        return {"body": "you.cartmod:special", "preset": "you.cartmod:gold"}
+    return {}
+```
+
+The row takes the same keys as `register_cart_shell`. Four of them work
+differently here.
+
+- **`bodies`** are your shapes. A ROM gets one only when your `choose` claims it
+  or the player picks it. A ROM that nobody claims keeps its default body.
+- **`choose`** returns one of your bodies for a ROM that came in it, and `{}` for
+  every other ROM. The game ignores an answer that names another mod's body.
+- **`palette`** colours only your bodies.
+- **`tint`** names are looked up on every cartridge. Give your shell materials
+  names that the default bodies do not use, or the game paints those too.
+
+When a player holds a ROM row in the spawn menu, the Body row lists your bodies
+after the defaults, each as a picture of the cartridge in it (or by name where
+3D tiles are off). The colors offered always go with the body that is picked:
+yours with your palette, without the mixer if you said `"mix": false`, and with
+no color choices at all if you named no `tint`. Picking one shows your colours in place of the system's. The
+player can put any ROM in your body this way, and their pick wins over every
+claim. If the system has a single default body, the row also gets a Standard
+button for it. The game saves the player's pick with the cartridge. If your mod
+is removed later, the cartridge goes back to the body the game would choose.
+
+### Toys-to-life figures
+
+The game stands every amiibo, Skylander, Disney Infinity figure and Lego
+Dimensions minifigure as a standee on its line's base. A mod gives one figure
+its real model, by saying WHICH figure:
+
+```gdscript
+# Mario (Super Smash Bros.), by the id amiibo databases list (head + tail).
+api.register_figure_model("amiibo", "0000000000000002", {
+    "scene": "res://mods/you.figures/amiibo/mario.tscn",
+})
+# Spyro, every variant; and Dark Spyro, his variant 1, a model of its own.
+api.register_figure_model("skylanders", "404", {"scene": "res://mods/you.figures/sky/spyro.tscn"})
+api.register_figure_model("skylanders", "404/1", {"scene": "res://mods/you.figures/sky/dark_spyro.tscn"})
+# Lego Dimensions and Infinity are matched by the dump's file name, standing on
+# the game's own toy tag.
+api.register_figure_model("legodimensions", "name:Batman", {
+    "scene": "res://mods/you.figures/dims/batman.tscn",
+    "on_base": true,
+})
+```
+
+**The key is what the tag says the figure is, never a hash of the file.** A dump
+holds its tag's serial number and the game's save (a Skylander's level and gold,
+an amiibo's game data), so two copies of one character hash differently and a
+copy's hash changes as it is played.
+
+- **amiibo**: 16 hex digits, the figure's id (bytes 0x54-0x5B of the dump),
+  which amiibo databases list as `head` then `tail`. Case, `0x` and separators
+  are ignored. An amiibo **card** stays a card.
+- **skylanders**: `"<character id>"` or `"<character id>/<variant id>"`, the
+  little-endian words at 0x10 and 0x1C of the dump, decimal or `0x` hex. A
+  variant's own model wins over its character's.
+- **any line**: `"name:<file name>"`, the dump's name without its extension, any
+  case. Infinity and Dimensions ids are encrypted on the tag, so these lines are
+  matched by name for now. An id key wins over a name key.
+
+The scene is **the whole figure, its base included**: origin at the middle of the
+base's underside (that is where the tag is, and what a portal or touchpoint
+reads), +Y up, front toward +Z, in metres. With `"on_base": true` it stands on
+the game's base for that line instead, its origin on the base's top, and the
+name stays printed round the base. The model is looks only: the figure's
+collision is a box fitted to the model's meshes, and any physics body inside it
+is switched off. One mod holds a key; a second is told who has it.
 
 ### Expansion units' shells, and the covers over their sockets
 
@@ -525,6 +721,30 @@ another depth), `connector`/`seat_yaw` place a unit that goes in a cartridge slo
 mouth, +Y toward the plug's latch, the origin on the mouth's face. The socket then
 draws nothing of its own. One mod holds a unit's shell.
 
+**A unit the set is cabled to** (the CD-ROM² Interface Unit, the Super CD-ROM², the
+AV Booster) has `dock_av`: its A/V OUT sockets, which carry the console docked in or
+on it, and while they do the console's own outputs (its RF OUT) carry nothing.
+The CD-ROM² and the AV Booster both have the three phonos below (a shell names their
+mouths `VideoOutPort`, `AudioLOutPort`, `AudioROutPort`), so a booster is stereo; a mod's
+Super CD-ROM² variant gives its DIN instead.
+
+```gdscript
+"dock_av": {
+    "VideoOut":  {"connector": "composite_plug", "channel": "video"},
+    "AudioLOut": {"connector": "composite_plug", "channel": "audio_l"},
+    "AudioROut": {"connector": "composite_plug", "channel": "audio_r"},
+}
+# or one DIN: {"AvOut": {"connector": "pce_av_plug"}}
+```
+
+`connector` is `composite_plug` (one phono, `channel` `video`, `audio_l` or
+`audio_r`; no `audio_r` means mono) or a multi-way socket (`pce_av_plug`). Each
+socket goes where the shell has an empty named `<name>Port` (`VideoOutPort`,
+`AvOutPort`, on the face of the jack's mouth), else at the spec's `at` (a `Vector3`
+in the shell GLB's frame), else across the back of the box. It faces out of the
+face of the unit's `size` box nearest that point (a DIN stands key up); add
+`"drawn": false` to have the game draw the jack. Set it on
+the row or per variant (`"variants": {"super": {"dock_av": {...}}}`).
 **A card that goes in place of a cover** (a GameCube's Serial Port 1, a fat PS2's
 EXPANSION BAY) is the console mod's business. Its model places the card's socket
 in `configure_unit_socket(socket_id, socket)` and, if the shell has a cover there,
@@ -542,6 +762,61 @@ card; while a card is in, the cover cannot go back. The cover is a plain block
 until a mod dresses it: `api.dress(&"PortCover", socket_id, cb)`, and check
 `cover.socket_id` in `cb`, which is called for every cover. It fits that socket and
 no other. xenu.gamecube and xenu.ps2 are the worked examples.
+
+**A unit on its own cord** stands free and joins its console by a plug
+(`MOUNT_LEAD`): the Commodore 64's `c64_datasette` (plug `cbm_cassette`, the
+12-way cassette edge; takes `tape`) and `c1541` (plug `cbm_serial`, the 6-pin
+DIN; takes `floppy525`). Both are on the C64's card. Plugged in, the unit is the
+console's, as a docked unit is: the machine boots the cartridge in its own port,
+else the disk in the 1541, else the tape; a disk changed in a running 1541 goes
+to the core through disk control. Pulled out, it is not. A shell for one reads
+these empties (names in a row's fields, overridable by the shell):
+
+| Empty | Unit | What it is |
+|---|---|---|
+| `CableAnchor` (`lead_anchor`) | both | where the cord leaves, along its -Z |
+| `CassetteAnchor` (`media_anchor`) | Datasette | the seated cassette's origin and frame: side A +Z up, head edge -Y |
+| `LidPivot` | Datasette | the door; opens `lid_open_deg` (35) about X, front edge up, spring-loaded like a disc lid |
+| `DiskAnchor` (`media_anchor`) | 1541 | the seated disk's origin and frame; it slides in along the unit's -Z |
+| `LeverPivot` (`lever_node`) | 1541 | turned `lever_closed_deg` (-90) about `lever_axis` (+Z) behind a disk |
+| `ActivityLED` (`led_node`) | 1541 | lit by the core's drive LED |
+
+`lead_length`, `lead_plug_model` (a GLB on the plug, with `lead_plug_transform`
+in the plug's frame: in along +Z, cord out along -Z, key +Y; a `CordExit` empty
+in it is where the cord leaves) and the names above are shell fields of
+`override_expansion_shell`. The console grows one `UnitLeadPort` per connector
+(`CbmCassetteLeadSocket`, `CbmSerialLeadSocket`), across its back by default; a
+console model puts them on its own anchors, whose +Z is the way the plug goes in:
+
+```gdscript
+func configure_lead_socket(connector: String, socket: Node3D, index := 0, count := 1) -> void:
+	match connector:
+		"cbm_cassette": place_lead_socket_at(socket, $Shell.find_child("CassetteAnchor"))
+		"cbm_serial": place_lead_socket_at(socket, $Shell.find_child("SerialAnchor"))
+		_: super(connector, socket, index, count)
+```
+
+The unit's save entry keeps its plug: where it lies, or the socket it is in.
+
+**A unit the console has built in.** Any console can have units built in. If your
+console has a unit on its board that the original takes in a socket, return the unit's
+id from your model. This works for any unit that plugs into a socket on that console.
+For example, an N64 clone with the Expansion Pak's memory on its board returns this.
+
+```gdscript
+func builtin_expansions() -> Array[String]:
+    return ["expansion_pak"]
+```
+
+The console then has no socket for that unit, and the core is told the unit is there.
+A fresh console gets nothing in that socket and no cover over it. On an N64 that means
+no Jumper Pak and no bay lid. The game ignores an id that is not a unit with a socket
+on your console's system and logs a warning. When a room saved
+with an older version of your model loads, a unit of the built-in kind in that socket
+is removed when nothing can be in it (a pak). Any other unit there, and a lid or cover
+over that socket, is set down beside the console. In a netplay session every player
+needs the same version of your model: a peer whose console lists different built-in
+units is refused, because its core would be told different hardware.
 
 ## Rooms, props, cabinets and controllers
 
@@ -776,6 +1051,44 @@ rooted at `LightGun`. Persistence already records its scene path and falls back
 to the generic pad if your mod is gone; nothing extra is needed. What it plugs
 into is below.
 
+#### A pad on a lead (the DualShock 3)
+
+A pad whose cord is a separate lead (a DualShock 3, a Move navigation controller,
+a DualShock 4) has a **socket** instead of a cord. Set three exports on the pad's
+root (`RetroController`, so `AnimatedController` too):
+
+| export | what it does |
+|---|---|
+| `lead_socket` | the socket's connector: `"usb_mini_b"`, `"usb_micro_b"` or `"usb_c"`. Set, the pad grows no cord |
+| `lead_socket_anchor` | the node, anywhere under the pad, the game builds that socket on (default `"LeadSocket"`): its origin at the socket's mouth, its +Z out of the shell, its +Y the connector's key (wide) side. A pad whose scene already has a `Port` of that connector uses it instead |
+| `pairable` | pairs with the console, as a DualShock 3 does (below) |
+
+```
+[node name="DualShock3" type="RigidBody3D"]
+script = ExtResource("ds3_pad.gd")    ; extends AnimatedController
+systemid = "ps3"
+connector = "usb_a"                   ; what the lead's far end fits: the card lists the pad on a USB-A console
+lead_socket = "usb_mini_b"
+pairable = true
+
+[node name="LeadSocket" type="Marker3D" parent="Model"]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0.004, -0.032)   ; mouth on the top edge, facing out
+```
+
+The game's USB leads (USB-A to Mini-B, Micro-B, USB-C) carry the pad. With the lead's
+USB-A end in a console controller socket that takes `usb_a` (a model whose
+`get_controller_connector()` returns `"usb_a"`) and its other end in the pad, the pad is
+that socket's pad, exactly as if its own plug were there: its player, its input, rumble.
+Either end pulled lets it go; the order the two ends go in does not matter. A save
+keeps the lead's two ends, and the pad comes back on the lead.
+
+**Pairing.** A `pairable` pad pulled from a console that is ON (either end of the lead)
+stays on that port over the air, as a DualShock 3 does once it has been on the console's
+cable. It keeps the port until the console powers off or another pad is wired into that
+socket. Plugged back in, it is on the lead again. A save keeps the paired port, and a
+load pairs it again only to a console that is on (a loaded room's consoles are off, so
+a pairing does not outlive the session).
+
 ### Doors that open
 
 A room or a prop gets a door that opens with one node: a `Node3D` carrying
@@ -826,6 +1139,16 @@ in a session with nothing more to do. In a spawned PROP it is saved and shared a
 hinge and knob in the prop are. Keep the node's name and path once players have
 saves: the save finds the door by its path. `docs/dev/doors.md` has the details.
 
+A door that slides (a balcony door, a pocket door) is `res://Scripts/Objects/room/vr_sliding_door.gd`
+(`VRSlidingDoor`): one node at the middle of the leaf where it stands shut, with `slide_axis`
+(the way it opens), `travel` (how far, in meters) and `leaf_size`. Give it a child named
+`Leaf` holding the leaf's meshes, or nothing for a plain slab. A hand takes it by its
+handle (`handle_offset`) and runs it along its track; a press from the desktop or a laser
+slides it all the way open or shut. It emits `moved(fraction)`, and in a room it is saved
+and shared like a hinged door. An older game has no such script: check
+`ResourceLoader.exists` before you load it, and leave the leaf shut (or slide it yourself)
+when it is missing.
+
 ### Buttons a fingertip presses
 
 Every button on a pad, handheld, VMU, Nunchuk or light gun can be pressed with a
@@ -858,6 +1181,34 @@ none of the conventions above can override `_poke_targets()` whole instead (the
 --extra=key|handheld|res://mods/<id>/<scene>.tscn` runs the game's checks on a
 staged shell, including the one that drives your animation with each d-pad bit
 and pokes the arm it sank.
+
+### Keys a console has
+
+A console or computer model with keys of its own (a C64's case, the Odyssey 2's
+membrane) gets told every key its core is sent, whatever sent it: the player's
+real keyboard bound from the machine's menu, a RetroKeyboard in its port, a key
+your model presses itself, a menu's tapped keys. Override the hook and move the
+matching key; it only animates (the key is already on its way to the core):
+
+```gdscript
+func builtin_keyboard() -> bool:   # offers Controllers > Physical Keyboard in a headset
+	return true
+
+func on_core_key(retrok: int, down: bool) -> void:   # libretro RETROK_* code
+	var key := _keys_by_code.get(retrok) as Node3D   # your own map, e.g. VICE's positions
+	if key != null:
+		key.position.y = _rest_y[retrok] - (0.002 if down else 0.0)
+```
+
+To press a key from your model (a key the player pokes in VR), call the host's
+`_core_key(retrok, down)`, as `xenu.odyssey2` does; it goes through netplay, and
+your `on_core_key` hears it too, so animate there, in one place. Never call
+`_core_key` from inside `on_core_key` (it would reach the core twice; the host
+does not call the hook again, so it cannot loop). Only state changes arrive, and
+every press gets its release (unbind, power off, focus loss, despawn). A
+SystemInfo `computer` system offers the keyboard row whatever `builtin_keyboard`
+says; a model that has keys forces lockstep netplay. In netplay the hook fires on
+the machine of the peer who typed, not on the others.
 
 ### Rows in the machine's menu
 
@@ -990,9 +1341,11 @@ are `RcaPlug` (an A/V lead) and `LinkPlug` (a link lead).
 |---|---|
 | `composite_plug` | a phono jack or plug (the default) |
 | `coax_plug`, `vga_plug`, `trs_plug` | RF, VGA, 3.5 mm stereo |
+| `toslink_plug` | optical (TOSLINK) audio: put `Scenes/Objects/cables/toslink_port.tscn` on the console with `direction = 0` (OUT) |
 | `n64_av_plug` | Nintendo Multi Out (Super NES, Nintendo 64, GameCube) |
 | `wii_av_plug` | the Wii's AV Multi Out (the same shell, other pins) |
 | `dc_av_plug`, `genesis_av_plug` | Dreamcast AV OUT; Genesis Model 2 A/V OUT (a Saturn mod uses it too) |
+| `pce_av_plug` | the PC Engine's 5-pin DIN AV OUT (SuperGrafx, CoreGrafx, the Super CD-ROM²): NEC's AV cable, `pce_av_cable`, video and stereo to three phonos. Put `Scenes/Objects/cables/pce_av_port.tscn` on the console (see below) |
 | `ps2_av_multi` | PlayStation and PlayStation 2 AV MULTI OUT |
 | `link_plug`, `gg_link_plug`, `ws_link_plug`, `comlynx_plug`, `ngp_link_plug`, `vb_link_plug` | handheld link sockets |
 | `psx_link_plug`, `saturn_link_plug`, `jag_link_plug`, `ilink_plug` | console link sockets |
@@ -1033,7 +1386,16 @@ api.register_model({"id": "xenu.ps2:scph30001r", "platform": "ps2", ...,
 ```
 
 `"composite_plug"` in the list means phono jacks; a row with no `sockets` at all is
-taken to wear them, as the stand-in box does. Its controller port is its
+taken to wear them, as the stand-in box does. A console whose A/V OUT is one
+multi-way socket wears it from its model: `av_ports_are_multi_way()` true,
+`av_multi_port_scene()` the socket's scene (`pce_av_port.tscn` for the PC Engine
+DIN, +Z out of the panel, +Y down), `av_port_channels()` what its cords carry
+(`[VIDEO, AUDIO_L, AUDIO_R]`), and `configure_av_ports(ports)` places `ports[0]` at
+the model's marker; the row lists the connector (`["pce_av_plug"]`), which also
+puts the game's lead on the card. An S-VIDEO OUT beside the phonos (the PC-FX's)
+comes from `svideo_out_jack()`, returning `{"position", "normal"}` (and optionally
+`"up"`, `"proud"`, `"drawn"`) in the model's frame; list `"svideo_plug"` and the
+card offers the S-Video Cable. Its controller port is its
 platform's and is not listed (a model whose ports are not overrides
 `get_controller_connector()`). The first time the console is built, its mod's page
 in the MODS tab says if the list and the console disagree.
@@ -1201,6 +1563,7 @@ card shows each object once.
 | `genesis_av_plug` | A/V Cable |
 | `wii_av_plug` | AV Cable |
 | `dc_av_plug` | Stereo AV Cable |
+| `toslink_plug` | Optical Audio Cable |
 
 If nothing installed fits a console's socket -- no mod's lead and none of the
 game's, its link cables included -- the console mod's page says so (`nothing installed fits its socket
@@ -1608,6 +1971,22 @@ Put every pack your players run beside yours in `--packs`: the copies say which 
 mods they were made with, and a copy made without one that also changes the thing is not
 used. A pack without previews, or with previews from another version of RetroXR, still
 works the old way.
+
+**Check the baked zip before you upload it.** `pack_mod.gd --check=<zip>` refuses a pack that
+is not ready to ship: one with no previews, one whose files have changed since its previews
+were baked (bake again), or with previews of a format this RetroXR would not use (RetroXR
+changed how it stores them: bake again). Your mod's version number plays no part: the previews
+carry a fingerprint of the pack's own files, and a version bump alone leaves them good. Without them every thing the pack adds or
+changes is built on the player's machine the first time its tile shows, a long frame each,
+and again whenever a mod it shares a thing with is updated. The order is build, bake, check:
+
+```powershell
+Godot_v4.8-retroxr_win64_console.exe --headless --path D:\RetroXR-master\RetroXR --script res://DevTools/mods/pack_mod.gd -- --id=you.mymod
+python D:\RetroXR-master\Tools\bake_mod_previews.py --packs D:\folder\of\zips --out D:\baked
+Godot_v4.8-retroxr_win64_console.exe --headless --path D:\RetroXR-master\RetroXR --script res://DevTools/mods/pack_mod.gd -- --check=D:\baked\you.mymod.zip
+```
+
+`--check=<zip> --no-previews` passes a pack with none, for one that is not for players.
 
 ### The preview image
 

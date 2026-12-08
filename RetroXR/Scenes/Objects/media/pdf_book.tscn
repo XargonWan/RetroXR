@@ -1,4 +1,4 @@
-[gd_scene load_steps=15 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://Scripts/Objects/books/pdf_book.gd" id="1_bookscript"]
 [ext_resource type="Script" path="res://Scripts/Objects/highlights/pickable_highlight.gd" id="2_pickhigh"]
@@ -36,19 +36,21 @@ size = Vector2(0.18, 0.25)
 size = Vector3(0.18, 0.25, 0.005)
 
 [sub_resource type="BoxMesh" id="BoxMesh_spine"]
-size = Vector3(0.01, 0.25, 0.02)
+size = Vector3(0.01, 0.25, 0.022)
+
+[sub_resource type="BoxMesh" id="BoxMesh_unread"]
+size = Vector3(0.174, 0.244, 0.02)
 
 [sub_resource type="PhysicsMaterial" id="PhysMat_book"]
-bounce = 0.0
-friction = 0.8
+bounce = 0.05
+friction = 0.5
 
 [node name="PDFBook" type="RigidBody3D" groups=["book"]]
 collision_layer = 4
 collision_mask = 196613
 physics_material_override = SubResource("PhysMat_book")
-linear_damp = 5.0
-angular_damp = 8.0
 freeze_mode = 1
+continuous_cd = true
 script = ExtResource("1_bookscript")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="."]
@@ -70,6 +72,11 @@ surface_material_override/0 = SubResource("Mat_cover")
 transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0.09, 0, -0.011)
 mesh = SubResource("QuadMesh_cover")
 surface_material_override/0 = SubResource("Mat_backcover")
+
+[node name="UnreadBlock" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.092, 0, 0)
+mesh = SubResource("BoxMesh_unread")
+surface_material_override/0 = SubResource("Mat_page")
 
 [node name="LeftStack" type="MeshInstance3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.09, 0, 0)

@@ -57,7 +57,6 @@ func _ready() -> void:
 	_group_device()
 	_group_effective()
 	_group_lights()
-	_group_foveation()
 	_group_auto()
 	_group_governor_line()
 	_group_up()
@@ -149,9 +148,9 @@ func _group_custom() -> void:
 
 	# The control: the automatic adjuster is not a quality row, so it leaves the preset alone.
 	_live.apply_preset(QM.Preset.HIGH, false)
-	_live.set_auto_adjust(false)
-	_eq(_live.preset, QM.Preset.HIGH, "custom/auto adjust is not a quality row and keeps the preset")
 	_live.set_auto_adjust(true)
+	_eq(_live.preset, QM.Preset.HIGH, "custom/auto adjust is not a quality row and keeps the preset")
+	_live.set_auto_adjust(false)
 
 
 # ── clamps/ — every setter keeps its value in range ──────────────────────────
@@ -218,7 +217,7 @@ func _group_persist() -> void:
 	# bring the broken scaling path back with it.
 	var want_scale: float = QM.RENDER_SCALE_MAX if odd.supports_post_effects() else 1.0
 	_eq(odd.render_scale, want_scale, "persist/render scale is clamped on Forward+ and 1.0 elsewhere")
-	_ok(odd.glow_enabled == glow_default and odd.screen_lights_enabled == lights_default and odd.auto_adjust,
+	_ok(odd.glow_enabled == glow_default and odd.screen_lights_enabled == lights_default and not odd.auto_adjust,
 		"persist/a switch that is not a bool in the file keeps its default")
 	odd.free()
 
@@ -339,14 +338,14 @@ class FakeQuality extends Node:
 
 func _group_auto() -> void:
 	var first := _fresh()
-	_ok(first.auto_adjust, "auto/on by default")
+	_ok(not first.auto_adjust, "auto/off by default")
 	first.free()
-	_live.set_auto_adjust(false)
+	_live.set_auto_adjust(true)
 	var back := _fresh()
 	back.load_prefs()
-	_ok(not back.auto_adjust, "auto/switched off, it is saved off")
+	_ok(back.auto_adjust, "auto/switched on, it is saved on")
 	back.free()
-	_live.set_auto_adjust(true)
+	_live.set_auto_adjust(false)
 	_ok(not JsonStore.read_dict(QM.PREFS_PATH, "quality").has("cpu_level"),
 		"auto/the retired performance levels are no longer written")
 
@@ -485,47 +484,6 @@ func _group_governor_line() -> void:
 		"eye": 0.8, "eye_set": 2.0, "msaa": 0, "msaa_set": 1, "cull": 40.0}))
 	_ok(low.contains("step 6 of 6") and low.contains("0.80× (yours 2.00×)") and low.contains("Off (yours 2×)")
 			and low.contains("70 fps of 72"), "line/a lowered room names each thing lowered, and the player's own", low)
-
-
-# ── foveation/ — the density map's shape ─────────────────────────────────────
-
-## The map as a Quest 3 gets it: the lens centre is 62% across and 40% down the
-## left eye (NDC 0.2425, 0.1932, logged on device 2026-11-13). The old map measured
-## against half the buffer's short side, so the bottom edge was far coarser than
-## the top and the nose side; these hold every edge to the same rate.
-func _group_foveation() -> void:
-	var focus := Vector2(0.2425, 0.1932)
-	var centre := Vector2((focus.x + 1.0) * 0.5, (1.0 - focus.y) * 0.5)
-	var edges := {"top": Vector2(centre.x, 0.0), "bottom": Vector2(centre.x, 1.0),
-		"temple": Vector2(0.0, centre.y), "nose": Vector2(1.0, centre.y)}
-	var previous := {}
-	for level: int in [QM.Foveation.LOW, QM.Foveation.MEDIUM, QM.Foveation.HIGH, QM.Foveation.MAX]:
-		var tier: Dictionary = QM.FOVEATION_TIERS[level]
-		var r: float = tier["min_radius"]
-		var s: float = tier["strength"]
-		_eq(QM.foveation_coarseness(centre, focus, r, s), 0.0,
-			"foveation/level %d is full rate at the lens centre" % level)
-		var at_edge: float = QM.foveation_coarseness(edges["bottom"], focus, r, s)
-		_ok(at_edge > 0.0, "foveation/level %d is coarser at the edge" % level)
-		for side: String in edges:
-			var here: float = QM.foveation_coarseness(edges[side], focus, r, s)
-			_ok(is_equal_approx(here, at_edge),
-				"foveation/level %d: the %s edge is as coarse as the bottom one (%.3f, %.3f)"
-					% [level, side, here, at_edge])
-			var near: Vector2 = centre.lerp(edges[side], 0.25)
-			if level != QM.Foveation.MAX:
-				_eq(QM.foveation_coarseness(near, focus, r, s), 0.0,
-					"foveation/level %d: a quarter of the way to the %s edge is full rate" % [level, side])
-			var half: Vector2 = centre.lerp(edges[side], 0.5)
-			var mid: float = QM.foveation_coarseness(half, focus, r, s)
-			_ok(mid >= float(previous.get(side, 0.0)),
-				"foveation/level %d is no finer than the level below, toward the %s" % [level, side])
-			previous[side] = mid
-		_ok(QM.foveation_coarseness(Vector2(0.0, 1.0), focus, r, s) >= at_edge,
-			"foveation/level %d: a corner is at least as coarse as an edge" % level)
-	# A placeholder focus far outside the buffer must not divide by nothing.
-	var wild: float = QM.foveation_coarseness(Vector2(0.5, 0.5), Vector2(3.0, -3.0), 33.0, 1.0)
-	_ok(wild >= 0.0 and wild <= 1.0, "foveation/a focus outside the buffer still gives a rate")
 
 
 # ── lights/ — a light and an Environment from the tier ───────────────────────

@@ -42,6 +42,18 @@ static var COLOR_TITLE: Color:
 ## whichever is in it has a close().
 static var _open_dropdown: Control = null
 
+
+## Is an open dropdown's list drawn IN the panel it was opened from, over whatever the panel
+## shows there (a flat scene, or no Viewport2Din3D to pop out of)? One opened as its own quad
+## in front of the panel (DropdownPanel) is not: it hides what is behind it by standing there,
+## and nothing under it needs to be put away. The spawn menu asked only "is one open", and
+## every 3D tile on the page went flat for as long as a filter's list was (2026-12-05).
+static func open_in_panel() -> bool:
+	var open := _open_dropdown
+	if open == null or not is_instance_valid(open):
+		return false
+	return not (open.has_method(&"lists_in_popout") and bool(open.call(&"lists_in_popout")))
+
 var _label: Label
 var _icon: TextureRect = null
 var _toggle: Button
@@ -62,6 +74,8 @@ var _floated_to: Control = null
 var _panel: PanelContainer
 var _list: GridContainer
 var _opt_btns: Array[Button] = []
+## The options changed since the in-panel list's buttons were last made (_build_inline).
+var _inline_stale := false
 var _ids: Array = []
 var _options: Array = []
 var _current_id: Variant = null
@@ -123,15 +137,10 @@ func _build(label_text: String, toggle_min_size: Vector2) -> void:
 
 	_panel = PanelContainer.new()
 	_panel.visible = false
-	var ps := StyleBoxFlat.new()
-	ps.bg_color = Color(0.10, 0.10, 0.22, 0.97)
-	ps.border_color = Color(0.35, 0.35, 0.65)
-	for side in ["border_width_left", "border_width_right",
-			"border_width_top", "border_width_bottom"]:
-		ps.set(side, 2)
-	for corner in ["corner_radius_top_left", "corner_radius_top_right",
-			"corner_radius_bottom_left", "corner_radius_bottom_right"]:
-		ps.set(corner, 6)
+	# The in-panel list wears what the popout's card does (DropdownOptions2D).
+	var ps := MenuStyle.rounded(MenuTheme.color(&"popout"), MenuTheme.metric(&"radius"))
+	ps.border_color = MenuTheme.color(&"popout_border")
+	ps.set_border_width_all(1)
 	_panel.add_theme_stylebox_override("panel", ps)
 	add_child(_panel)
 
@@ -167,11 +176,26 @@ func set_options(options: Array, current_id: Variant) -> void:
 	for c in _list.get_children():
 		c.queue_free()
 		_list.remove_child(c)
-
 	for entry: Array in _options:
+		_ids.append(entry[1])
+	# The in-panel list's buttons are made when that list is first OPENED, not here: on a 3D
+	# panel the list is the popout's (DropdownPanel draws its own), and these were built for
+	# every dropdown on every page and never shown. A games page's region filter alone was
+	# 33 ms of the frame its page opened in (40 regions; performance.md, 2026-12-05).
+	_inline_stale = true
+	_refresh_labels()
+	close()
+
+
+## The in-panel list's buttons, for the options as they stand.
+func _build_inline() -> void:
+	if not _inline_stale:
+		return
+	_inline_stale = false
+	for i in _options.size():
+		var entry: Array = _options[i]
 		var opt_label := entry[0] as String
 		var opt_id: Variant = entry[1]
-		_ids.append(opt_id)
 
 		var btn := Button.new()
 		btn.add_theme_font_override("font", MenuIcons.symbols())
@@ -201,8 +225,6 @@ func set_options(options: Array, current_id: Variant) -> void:
 		_opt_btns.append(btn)
 
 	_apply_disabled()
-	_refresh_labels()
-	close()
 
 
 ## Gray these ids out and refuse them. Does not change the selection.
@@ -291,6 +313,21 @@ func is_open() -> bool:
 	return _is_open
 
 
+## Its list is showing as a quad of its own in front of the panel, not in the panel.
+func lists_in_popout() -> bool:
+	return _is_open and is_instance_valid(_popout) and _popout.visible
+
+
+## A list left open closes when its dropdown goes out of sight: the page it is on is left for
+## another, its tab is switched away from, a card over it is put away. The popout hangs off the
+## host panel, not this control, so hiding the page did not hide it: it stayed, over whatever
+## page came next, still offering this page's choices (2026-12-05).
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _is_open and not is_visible_in_tree():
+		print("[Dropdown] '%s' went out of sight with its list open: closed" % (_label.text if _label != null else name))
+		close()
+
+
 # ── Internals ──────────────────────────────────────────────────────────────────
 
 func _tick(id: Variant) -> String:
@@ -364,6 +401,7 @@ func _open_panel() -> void:
 	_is_open = true
 	if popout_3d and _open_popout():
 		return
+	_build_inline()
 	if not float_panel:
 		_panel.visible = true
 		return
@@ -429,9 +467,20 @@ func _open_popout() -> bool:
 	if _ensure_popout() == null:
 		return false
 
-	var rect := Rect2(_toggle.global_position, _toggle.size)
+	# The toggle in the host's own pixels: origin AND size through its transform. The spawn menu
+	# is drawn at twice its logical size, and a rect of the scaled origin with the unscaled size
+	# was half the toggle, so the list opened over the toggle's lower half and a quarter of its
+	# width to the left.
+	var at := _toggle.get_global_transform()
+	var density := maxf(at.get_scale().x, 0.01)
+	var rect := Rect2(at.origin, _toggle.size * at.get_scale())
+	# On a panel drawn larger than its logical size the list is its toggle carried on: the same
+	# text size, rows as tall as the toggle. Elsewhere it keeps the size it always had.
+	var scaled := density > 1.01
 	_popout.show_for(host, rect, _options, _current_id,
-		_label.get_theme_font("font"), _grid_cols, _disabled)
+		_label.get_theme_font("font"), _grid_cols, _disabled, density,
+		_font_size if scaled else 22,
+		int(_toggle.size.y) if scaled else DropdownOptions2D.ROW_H)
 	_panel.visible = false
 	return true
 

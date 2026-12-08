@@ -118,11 +118,12 @@ claims them: flycast without nvmem died on its first write to a protected RAM pa
   every frame empty (`OpenXR: No viewport was marked with use_xr, there is no rendered
   output!` each frame, the app alive at 72 fps): the 2026-10-21 "freeze when passthrough
   was the last environment". `scene_tests boot/` walks every room's root.
-- **The room scenes at the `Scenes/` root are PascalCase on purpose** (`MainScene`,
+- **The room scenes at the `Scenes/` root are PascalCase on purpose** (`StarlightArcadeScene`,
   `BedroomScene`, `PassthroughScene`, and `BootScene`), unlike
   every other `.tscn`. `RoomCatalog` names them by path and mods and probes load them by
-  path (the mod repo's `menu_probe.gd` loads `MainScene.tscn`), so a rename is a break, not
-  a tidy-up. New scenes are snake_case.
+  path (the mod repo's `menu_probe.gd` loads `StarlightArcadeScene.tscn`), so a rename is a break, not
+  a tidy-up: the arcade's was `MainScene.tscn` until the Starlight Arcade replaced it (2026-12-01), and every probe
+  that loaded it was rewritten. New scenes are snake_case.
 - `RetroXR/Scripts/Objects/systems/system.gd` (`RetroSystem`) — the per-machine controller every console, handheld and arcade cabinet runs on, one per machine in the room. Has `@onready var _libretro: Libretro = $Libretro` wired to a child `Libretro` node in the scene tree.
   Its concerns live in child components built in `_init` (so a bare `RetroSystem.new()` in a
   suite still answers): `SaveStateController`, `MemoryCardController`, `SystemAudio`,
@@ -195,6 +196,42 @@ the screens, so it works by pointer and with "Press by Touch" off): on by defaul
 it overrides `screen_self_lit()` and offers no "Self-Lit Screen". Saved per object as
 `screen_light: false` (absent = on); cosmetic, not on the wire. `system_tests screen_lit/`.
 
+### Loose objects fall and fly as real ones do (2026-12-02)
+
+Every loose body used to carry `linear_damp = 5` / `angular_damp = 8` (from the initial commit):
+a terminal speed of g/5 = 2 m/s, a throw dead in 0.2 s, spin gone in 90 ms, `bounce = 0` and every
+cart and disc at Godot's default 1 kg. That is what made tossing anything feel rigid. Now the media,
+controllers and paks, hand-held peripherals, consoles, expansions, covers, stands and cells carry:
+
+- **No air drag**: `linear_damp` 0, `angular_damp` 0, except things that ROLL (discs, LPs, cells:
+  `angular_damp` 0.4, because Jolt has no rolling resistance and a disc on its edge rolls for ever).
+  Sleep (0.15 / 0.1 in `project.godot`) is what settles a thing at rest, not drag.
+- **Plastic surfaces**: friction 0.4, bounce 0.25 (discs 0.35 / 0.3); rubber feet 0.9 / 0.1 (console
+  stand, GamePad cradle, sensor bar), consoles and the keyboard 0.6 / 0.1, a book 0.5 / 0.05, cells
+  their own 0.7 / 0.1. **Godot's Jolt takes the LOWER friction and ADDS the bounces** (clamped to 1,
+  `modules/jolt_physics/spaces/jolt_space_3d.cpp`), not Jolt's own sqrt/max: every room surface is
+  bounce 0, so the object's own value is the whole bounce, and its friction is what it gets on any
+  surface of 0.4 or more.
+- **Real mass**: a cart is its `MediaDimensions` box at 500 kg/m³ (`RetroCartridge.SHELL_DENSITY`,
+  a hollow shell with a board: NES 137 g, 32X 70 g, GBA 9 g), a game disc 1.2 mm of polycarbonate
+  over its diameter (`RetroDisc._apply_system_size`), fixed ones in their scenes. A light thing no
+  longer counts as a `HeldObjectPhysics` lift-out SUPPORT (`LIFT_SUPPORT_KG` 1.0): every cart did.
+- **`continuous_cd`** on all of them: at 90 Hz a 10 m/s throw moves 11 cm a tick.
+- **Throws**: the headset hand averages 7 physics ticks (xr-tools `velocity_samples`, a local patch;
+  was 5), the desktop hand now throws too (`DesktopPickup._throw_averager`: under 0.4 m/s is a
+  set-down, capped 6 m/s / 12 rad/s; a floor placement, a snap zone or the companion slot still
+  release at rest).
+
+Left damped on purpose: cords and plugs (their damping is part of the rope tuning, `rope.md`), the
+poster and printer paper (paper does fall slowly), furniture, appliances, a power brick's plugs that
+hang on its cords (the ADAPTER itself, whichever body its form makes it -- a brick's Body, a wall
+wart's WallPlug, the N64 module's DcPlug -- is loose: `PowerBrick._loosen`, 0.6 / 0.1, `power_tests`
+`brick/`; it was missed because the scene's root is a Node3D, 2026-12-07), the TV, the
+arcade bays and the captive arcade gear (its cradles and `_wake_if_hung` are tuned around it).
+`DevTools`/mod scenes set their own. `loose_physics_tests` holds the line: a real cartridge dropped
+1 m lands at gravity's speed, clacks, sleeps, and a 3 m/s throw carries 1.27 m (with the old drag:
+1.87 m/s, 0.54 m).
+
 ## Dependencies
 
 - **Copy All Errors 1.0.1** — MIT editor plugin in `RetroXR/addons/copy_all_errors/`,
@@ -216,6 +253,17 @@ it overrides `screen_self_lit()` and offers no "Self-Lit Screen". Saved per obje
   **Dropping a fresh upstream copy over this silently reverts all of it**, and the
   symptoms are grabs and teardown, which no headless suite covers. Diff before
   upgrading: `git log --oneline -- RetroXR/addons/godot-xr-tools`.
+  **The player body stands its feet where the VIEW's height puts them, never lower**
+  (2026-12-07): the capsule's `player_height_min` (0.4 m on the rig) used to set the
+  feet too, so a head under it — a headset taken off and set down, or reporting a
+  pose at the floor while off — stood the feet up to 0.4 m under the floor and the
+  player fell for ever once it went back on. A capsule still growing on open ground
+  is seated by the height it is growing to (it hung, dropped and dipped the view
+  30 cm); under a ceiling it hangs as upstream does. A body that falls
+  `FELL_OUT_DISTANCE` (30 m) below its last floor anyway is put back there, logged
+  `[PlayerBody] fell …`. The Height Offset still works by standing the feet under
+  the floor (the floor lifts the view), capped by `player_height_max` (2.5 m: +1.0
+  gives a 1.6 m head +0.8). `player_body_tests`.
 - **vlc-godot** (libVLC) — the `VlcPlayer` GDExtension; single video backend for both the DVD
   player and the VHS/VCR. Replaced `eirteam.ffmpeg` (dropped 2026-07-14; libVLC also does x265).
 - **godot-pdfium** (PDFium) — the `PDFRenderer` GDExtension for rendering PDF pages (books) to

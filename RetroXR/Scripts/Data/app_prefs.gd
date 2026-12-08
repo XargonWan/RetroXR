@@ -27,6 +27,9 @@ signal cases_in_objects_changed(on: bool)
 ## Another menu theme was chosen (set_menu_theme). The menu is BUILT from its
 ## theme, so whoever hears this rebuilds it.
 signal menu_theme_changed(theme_id: String)
+## "Outline Held Objects" was switched (set_held_outline): every PickableHighlight
+## shows or hides the outline of what a hand holds.
+signal held_outline_changed(on: bool)
 
 const PREFS_PATH := "user://app_prefs.json"
 
@@ -58,13 +61,17 @@ var turn_smooth: bool = false
 ## until it was saved nothing applied it, and the rig turned by xr-tools' own 20.
 var snap_turn_angle: float = 45.0
 const SNAP_TURN_ANGLES: Array[float] = [30.0, 45.0, 60.0]
+## Walking Speed (both), m/s for the stick and the desktop keys; 1.4 is the rig's own.
+var walk_speed: float = 1.4
+const WALK_SPEED_MIN := 0.5
+const WALK_SPEED_MAX := 3.0
 ## Field of View (desktop), before Zoom (QualityManager.zoom) brings it in.
 var desktop_fov: float = 75.0
 const DESKTOP_FOV_MIN := 60.0
 const DESKTOP_FOV_MAX := 110.0
 ## Height Offset (both), metres added to the player's eye height.
 var height_offset: float = 0.0
-const HEIGHT_OFFSET_MIN := -1.6
+const HEIGHT_OFFSET_MIN := -1.7
 const HEIGHT_OFFSET_MAX := 1.0
 ## World Scale (headset); passthrough still pins 1.0 while it is up.
 var world_scale: float = 0.85
@@ -104,12 +111,22 @@ var core_language: String = ""
 ## Whether a fingertip presses the buttons on pads, handhelds and the like
 ## (ControlPoke). On by default; read every frame, so a change takes at once.
 var poke_controls:    bool = true
+## "Outline Held Objects": whether an object held in a VR hand wears the blue
+## PickableHighlight outline. Off by default; hover, ray-hold and the warnings
+## (trash, snap, remote, locate) outline either way.
+var held_outline:     bool = false
 ## "Enable Power Simulation" (MainsPower, PowerInput): on, a console, a set or a deck
 ## switches on only when a live supply reaches it -- a mains cord into a wall outlet,
 ## a strip in the wall, an AC adapter, cells in every bay. Off by default, which is how
 ## the room behaved before anything consumed power: everything powers whatever its
 ## cords do. A room with no wall outlet at all powers everything either way.
 var power_simulation: bool = false
+## Debug > "Load Objects in Background" (ScenePersistence.start_scene_mode): off, every object
+## scene ScenePersistence names is loaded at boot and held for the whole run, as its old preloads
+## were; on, none is held and each loads on a loader thread the first time a spawn or a restore
+## needs it. Read ONCE at boot, so a change takes at the next launch. An A/B for memory (desktop
+## and Quest) against a first spawn's wait (performance.md "Memory census").
+var background_object_load: bool = false
 ## Whether a held TV remote floats its button grid (TVRemote). Off, the thumbstick lights the
 ## handset's own keys and a stick click presses the lit one. Until the player picks on the
 ## remote's own menu it is automatic: ON at a desk (the mouse hand has no stick to light keys
@@ -242,18 +259,47 @@ var group_by_maker: bool = true
 var collapsed_makers: PackedStringArray = []
 ## A system's games as tiles (a picture a game) rather than a list of rows.
 var game_tiles: bool = true
-## A disc game's tile spawns the game in its CASE when pressed, and the bare
-## disc from the small button, rather than the other way about.
-var tile_spawns_case: bool = false
+## A disc game's tile spawns the bare DISC when pressed, and the game in its
+## case from the small button. Off, the default (2026-12-01), it is the other
+## way about: the tile shows the case, and the press gives what the tile shows.
+## It was `tile_spawns_case`, off by default, which a saved file may still hold;
+## that key is not read, so everyone starts from the new default.
+var tile_spawns_disc: bool = false
 ## The thing itself stands in front of each game's tile, in the room
 ## (MenuTileStage), with a baked picture of it where it cannot (MenuThumbBaker).
 ## Off: a tile shows its flat art, the label or the cover, and nothing is built.
 var menu_live_3d: bool = true
+## A little world stands behind the thing in each tile's box, in layers at their
+## own depths, moving (Tools/art/gen_tile_scenes.py, MenuTileStage): a park in
+## spring, a farm, a lighthouse. Off: the box is the plain one, the menu's gray.
+var menu_tile_scenery: bool = true
+## A headset builds a thing that has no saved 3D copy the moment its tile comes
+## on screen, as a desk does, and not behind the next loading screen
+## (MenuThumbBaker.headset_rules). On by default (2026-12-01, the player's call:
+## a tile seen flat until a later loading screen read as missing); the cost is a
+## late frame or several in a headset for each one built. GRAPHICS > Build 3D
+## Tiles Right Away.
+var tiles_build_now: bool = true
+## How many 3D copies of things this device keeps for the menu's tiles
+## (MenuThumbBaker.twins_most): past it the oldest are deleted. OPTIONS >
+## Storage > 3D tiles kept.
+const TILE_COPIES_DEFAULT := 1500
+const TILE_COPIES_LEAST := 50
+const TILE_COPIES_MOST := 50000
+var tile_copies_kept: int = TILE_COPIES_DEFAULT
 ## The menu theme chosen (a MenuThemeCatalog id), or "" for the game's default.
 ## Kept as chosen even when nothing by that name is registered: prefs load
 ## before any mod has, and a theme's mod may be switched off for a while. The
 ## menu draws the default in its place and leaves this alone.
 var menu_theme: String = ""
+## Which side of the Books tab was shown last: BOOKS_LOCAL (the books folder) or
+## BOOKS_KAVITA. Only read while Kavita is set up.
+const BOOKS_LOCAL := "local"
+const BOOKS_KAVITA := "kavita"
+var books_source: String = BOOKS_LOCAL
+## Kavita's series and books as tiles (in a theme that has them), or as rows:
+## the button in its header, as the games' toolbar has for games.
+var book_tiles: bool = true
 ## Whether a mod downloaded from the mod.io browser installs and switches on as
 ## soon as it lands. Off, each one waits for its review (what it replaces, what
 ## it needs) and lands switched off, as every download used to. The switch is on
@@ -322,6 +368,22 @@ func set_system_hidden(systemid: String, hidden: bool) -> void:
 
 ## Show the cases in SPAWN > Objects or not, save it, and say so. False when the save did not land.
 ## Choose a menu theme. True when it was saved.
+func set_book_tiles(on: bool) -> void:
+	if on == book_tiles:
+		return
+	book_tiles = on
+	var saved := save_prefs()
+	print("[Prefs] Kavita's books shown as %s%s" % ["tiles" if on else "a list", "" if saved else " (NOT saved)"])
+
+
+func set_books_source(source: String) -> void:
+	if source == books_source or source not in [BOOKS_LOCAL, BOOKS_KAVITA]:
+		return
+	books_source = source
+	var saved := save_prefs()
+	print("[Prefs] Books tab shows %s%s" % [source, "" if saved else " (NOT saved)"])
+
+
 func set_menu_theme(theme_id: String) -> bool:
 	if theme_id == menu_theme:
 		return true
@@ -346,6 +408,16 @@ func set_cases_in_objects(on: bool) -> bool:
 ## Switch the welcome page at start on or off, save it, and say so. False when the
 ## save did not land: the switch holds for this launch and is back as it was at the
 ## next.
+func set_held_outline(on: bool) -> bool:
+	if on == held_outline:
+		return true
+	held_outline = on
+	var saved := save_prefs()
+	print("[Prefs] held object outline -> %s%s" % [on, "" if saved else " (NOT saved)"])
+	held_outline_changed.emit(on)
+	return saved
+
+
 func set_show_welcome(on: bool) -> bool:
 	if on == show_welcome:
 		return true
@@ -613,6 +685,8 @@ func load_prefs() -> void:
 	turn_smooth = JsonStore.get_bool(data, "turn_smooth", turn_smooth)
 	var snap := JsonStore.get_float(data, "snap_turn_angle", snap_turn_angle)
 	snap_turn_angle = snap if snap in SNAP_TURN_ANGLES else 45.0
+	walk_speed = clampf(JsonStore.get_float(data, "walk_speed", walk_speed),
+		WALK_SPEED_MIN, WALK_SPEED_MAX)
 	desktop_fov = clampf(JsonStore.get_float(data, "desktop_fov", desktop_fov),
 		DESKTOP_FOV_MIN, DESKTOP_FOV_MAX)
 	height_offset = clampf(JsonStore.get_float(data, "height_offset", height_offset),
@@ -622,7 +696,9 @@ func load_prefs() -> void:
 	xr_display_mode = _prefs_xr_display_mode(data, "xr_display_mode", xr_display_mode)
 	controller_hands = JsonStore.get_bool(data, "controller_hands", controller_hands)
 	poke_controls    = JsonStore.get_bool(data, "poke_controls",    poke_controls)
+	held_outline     = JsonStore.get_bool(data, "held_outline",     held_outline)
 	power_simulation = JsonStore.get_bool(data, "power_simulation", power_simulation)
+	background_object_load = JsonStore.get_bool(data, "background_object_load", background_object_load)
 	# A new key: the old "remote_button_menu" was written on every save whether chosen or not, so a
 	# false in it is the old default, not the player's pick, and would keep a desk's grid off.
 	if data.has("remote_button_menu_choice"):
@@ -667,9 +743,15 @@ func load_prefs() -> void:
 	group_by_maker      = JsonStore.get_bool(data, "group_by_maker",      group_by_maker)
 	collapsed_makers    = PackedStringArray(JsonStore.get_strings(data, "collapsed_makers"))
 	game_tiles          = JsonStore.get_bool(data, "game_tiles",          game_tiles)
-	tile_spawns_case    = JsonStore.get_bool(data, "tile_spawns_case",    tile_spawns_case)
+	tile_spawns_disc    = JsonStore.get_bool(data, "tile_spawns_disc",    tile_spawns_disc)
 	menu_live_3d        = JsonStore.get_bool(data, "menu_live_3d",        menu_live_3d)
+	menu_tile_scenery   = JsonStore.get_bool(data, "menu_tile_scenery",   menu_tile_scenery)
+	tiles_build_now     = JsonStore.get_bool(data, "tiles_build_now",     tiles_build_now)
+	tile_copies_kept    = clampi(int(data.get("tile_copies_kept", tile_copies_kept)), TILE_COPIES_LEAST, TILE_COPIES_MOST)
 	menu_theme          = str(data.get("menu_theme", menu_theme))
+	book_tiles          = JsonStore.get_bool(data, "book_tiles", book_tiles)
+	var books := JsonStore.get_string(data, "books_source", books_source)
+	books_source = books if books in [BOOKS_LOCAL, BOOKS_KAVITA] else BOOKS_LOCAL
 	mods_auto_install   = JsonStore.get_bool(data, "mods_auto_install",   mods_auto_install)
 	bedroom_time_of_day = clampf(JsonStore.get_float(data, "bedroom_time_of_day",
 		bedroom_time_of_day), 0.0, 1.0)
@@ -695,13 +777,16 @@ func _prefs_dict() -> Dictionary:
 		"left_drag_turn":   left_drag_turn,
 		"turn_smooth":      turn_smooth,
 		"snap_turn_angle":  snap_turn_angle,
+		"walk_speed":       walk_speed,
 		"desktop_fov":      desktop_fov,
 		"height_offset":    height_offset,
 		"world_scale":      world_scale,
 		"xr_display_mode":  xr_display_mode,
 		"controller_hands": controller_hands,
 		"poke_controls":    poke_controls,
+		"held_outline":     held_outline,
 		"power_simulation": power_simulation,
+		"background_object_load": background_object_load,
 		"system_filter":    system_filter,
 		"bios_boot_override": bios_boot_override,
 		"arcade_attract_mode": arcade_attract_mode,
@@ -731,9 +816,14 @@ func _prefs_dict() -> Dictionary:
 		"group_by_maker":    group_by_maker,
 		"collapsed_makers":  collapsed_makers,
 		"game_tiles":        game_tiles,
-		"tile_spawns_case":  tile_spawns_case,
+		"tile_spawns_disc":  tile_spawns_disc,
 		"menu_live_3d":      menu_live_3d,
+		"menu_tile_scenery": menu_tile_scenery,
+		"tiles_build_now":   tiles_build_now,
+		"tile_copies_kept":  tile_copies_kept,
 		"menu_theme":        menu_theme,
+		"books_source":      books_source,
+		"book_tiles":        book_tiles,
 		"mods_auto_install": mods_auto_install,
 		"bedroom_time_of_day": bedroom_time_of_day,
 		"hw_render_overrides": hw_render_overrides,

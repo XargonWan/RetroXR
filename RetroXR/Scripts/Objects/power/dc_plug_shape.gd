@@ -22,6 +22,7 @@ const BARRELS := {
 	"barrel_3_5x1_35": [3.5, 1.35, 9.0],
 	"barrel_5_5x2_1": [5.5, 2.1, 9.5],
 	"barrel_5_5x2_5": [5.5, 2.5, 9.5],
+	"barrel_6_3x3_0": [6.3, 3.0, 9.5],
 	"eiaj_01": [2.35, 0.7, 9.5],
 	"eiaj_02": [4.0, 1.7, 9.5],
 	"eiaj_03": [4.75, 1.7, 9.5],
@@ -49,6 +50,12 @@ const TONGUES := {
 	"atari7800_dc_plug": [6.4, 5.6, 5.5],
 	# The 55416's keyed four-contact block (coleco/colecovision/psu).
 	"colecovision_dc_plug": [20.0, 14.5, 11.0],
+	# The POWCD-J's keystone nose, its lower corners cut, over the console's three pins (snk/neo-geo/cd/psu).
+	"neogeocd_dc_plug": [9.8, 8.5, 10.5],
+	# The CD32 adapter's DIN: the round skirt 13.2 across, 9.5 long (common/din.py).
+	"amiga_din4_dc_plug": [13.2, 13.2, 9.5],
+	# The PS Vita's multi-use plug: its metal shell 13.3 x 3.6, 6.3 out of the boot (sony/vita/common/vita_ports.py PLUG).
+	"psvita_multi_plug": [13.3, 3.6, 6.3],
 	# The Channel F's cord in its grommet (fairchild/channel-f/console): a short stub.
 	"channelf_cord": [5.0, 5.0, 3.0],
 }

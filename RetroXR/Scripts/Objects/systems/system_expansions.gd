@@ -41,6 +41,13 @@ var _host: RetroSystem = null
 ## order they were attached in, so a stack reads the same however it was built.
 var _units: Array[RetroExpansion] = []
 
+## builtin_ids() fills these from the model the first time it is asked.
+var _builtin: Array[String] = []
+var _builtin_read := false
+## How far along the console's +X side the next thing set aside goes past its
+## edge (_set_down_beside), so two set down in one restore do not start inside each other.
+var _aside_along := 0.0
+
 
 func setup(host: RetroSystem) -> void:
 	_host = host
@@ -68,7 +75,8 @@ func build_hardware() -> XRToolsGrabPointSnap:
 	var model := _host.get_model()
 	var restoring := _host.is_restoring_from_save()
 
-	if ExpansionCatalog.host_takes_top_unit(sysid) \
+	# A unit built into the shell fills the shared socket, so none is built.
+	if ExpansionCatalog.host_takes_top_unit(sysid) and not filled_by_builtin("") \
 			and _host.get_node_or_null("ExpansionSocket") == null:
 		var socket := ExpansionPort.build_socket(_host, aabb.end.y, span,
 			ExpansionPort.GROUP_EXPANSION, _accepts_expansion)
@@ -86,6 +94,7 @@ func build_hardware() -> XRToolsGrabPointSnap:
 
 	_build_unit_sockets(aabb, span)
 	_build_cover_sockets()
+	build_lead_sockets()
 
 	if ExpansionCatalog.host_stands_on_unit(sysid) \
 			and _host.get_node_or_null("ExpansionFoot") == null:
@@ -107,9 +116,10 @@ func build_hardware() -> XRToolsGrabPointSnap:
 ## Expansion Pak the player installed, or nothing; seeding on top of that would
 ## leave a second Jumper Pak with nowhere to go, since the socket holds one
 ## object and the save's own restore_expansion call would simply evict this one
-## un-tracked.
-func _seed_default_occupant(socket: XRToolsSnapZone) -> void:
-	var default_id := ExpansionCatalog.default_occupant_for(_host.systemid)
+## un-tracked. `socket_id` is the unit socket's id ("" the shared one): the
+## Dreamcast's Modem Adapter comes in its own bay.
+func _seed_default_occupant(socket: XRToolsSnapZone, socket_id := "") -> void:
+	var default_id := ExpansionCatalog.default_occupant_for(_host.systemid, socket_id)
 	if default_id.is_empty():
 		return
 	var unit := EXPANSION_SCENE.instantiate() as RetroExpansion
@@ -138,7 +148,11 @@ func _seed_expansion_cover() -> void:
 ## row's `socket`: "mpeg_card" is MpegCardSocket.
 func _build_unit_sockets(aabb: AABB, span: Vector2) -> void:
 	for socket_id: String in ExpansionCatalog.unit_sockets_for_host(_host.systemid):
-		if unit_socket(socket_id) != null:
+		if unit_socket(socket_id) != null or filled_by_builtin(socket_id):
+			continue
+		# A console of this platform without that connector (a TurboGrafx-16 has no
+		# PC Engine EXT BUS) grows no socket for it, and the unit fits nothing.
+		if not _host.get_model().has_unit_socket(socket_id):
 			continue
 		var socket := ExpansionPort.build_socket(_host, aabb.end.y, span,
 			ExpansionPort.GROUP_EXPANSION, accepts_unit.bind(socket_id))
@@ -150,6 +164,35 @@ func _build_unit_sockets(aabb: AABB, span: Vector2) -> void:
 		# must not put a fresh one back. A restore's covers are the save's.
 		if not _host.is_restoring_from_save():
 			_seed_port_cover(socket_id)
+			if _host.get_model().seeds_unit_occupant(socket_id):
+				_seed_default_occupant(socket, socket_id)
+
+
+## The sockets the cords of units on a lead plug into (ExpansionCatalog
+## MOUNT_LEAD): one per connector this console's units' plugs are (the C64's
+## cassette edge, its serial DIN), named UnitLeadPort.node_name_for(connector) and
+## placed by the model (RetroSystemModel.configure_lead_socket). Idempotent, and
+## safe before the model has meshes (a restore landing first): the model is asked
+## again only for a socket not built yet.
+func build_lead_sockets() -> void:
+	var model := _host.get_model()
+	if model == null:
+		return
+	var connectors := ExpansionCatalog.lead_connectors_for_host(_host.systemid)
+	for i in connectors.size():
+		var connector: String = connectors[i]
+		if lead_socket(connector) != null:
+			continue
+		var port := UnitLeadPort.make(connector)
+		_host.add_child(port)
+		model.configure_lead_socket(connector, port, i, connectors.size())
+		print("[Expansion] %s: %s for %s at %s" % [_host.name, port.name,
+			Connectors.label_of(connector), port.position])
+
+
+## The console's lead socket for `connector`, or null.
+func lead_socket(connector: String) -> UnitLeadPort:
+	return _host.get_node_or_null(UnitLeadPort.node_name_for(connector)) as UnitLeadPort
 
 
 ## The covered openings in the console's floor that a unit it stands on fills
@@ -192,13 +235,28 @@ func accepts_unit(obj: Node3D, socket_id: String) -> bool:
 	var unit := obj as RetroExpansion
 	if unit == null:
 		return false
-	var model := _host.get_model()
-	if model != null and model.builtin_ethernet_port() >= 0 \
+	if _host.builtin_ethernet_link_port() >= 0 \
 			and ExpansionCatalog.ethernet_port_of(unit.expansion_id) >= 0:
+		return false
+	# The built-in unit already fills this socket.
+	if filled_by_builtin(socket_id):
 		return false
 	return ExpansionCatalog.host_of(unit.expansion_id) == _host.systemid \
 		and ExpansionCatalog.mount_of(unit.expansion_id) == ExpansionCatalog.MOUNT_ABOVE \
-		and ExpansionCatalog.socket_of(unit.expansion_id) == socket_id
+		and ExpansionCatalog.socket_of(unit.expansion_id) == socket_id \
+		and not bus_taken(ExpansionCatalog.bus_of(unit.expansion_id), unit)
+
+
+## Whether a unit other than `by` already takes this console's `bus` connector (the
+## row's `bus`): the PC Engine's EXT BUS takes the CD-ROM² or the AV Booster, never
+## both. False for "".
+func bus_taken(bus: String, by: Node3D) -> bool:
+	if bus.is_empty():
+		return false
+	for unit: RetroExpansion in _units:
+		if is_instance_valid(unit) and unit != by and ExpansionCatalog.bus_of(unit.expansion_id) == bus:
+			return true
+	return false
 
 
 # --- Covers -----------------------------------------------------------------------
@@ -214,11 +272,20 @@ func expansion_cover() -> Node3D:
 
 
 ## Put a saved lid back on. The host builds the bay first (restore_expansion_cover).
+## A room saved before the model listed a built-in unit for the bay has a lid on a
+## bay this console no longer has: it is set down beside the console, not left
+## hanging where the bay was.
 func restore_expansion_cover(cover: Node3D) -> void:
+	if cover == null:
+		return
 	var model := _host.get_model()
 	var zone := model.expansion_cover_slot() if model != null else null
-	if zone != null and cover != null:
+	if zone != null:
 		zone.pick_up_object(cover)
+	elif filled_by_builtin(""):
+		print("[RetroSystem] the saved bay lid has no bay on model %s (%s is built in). It is set down beside the console."
+			% [_model_name(), ", ".join(_read_builtin())])
+		_set_down_beside(cover)
 
 
 ## True while the cover over `socket_id` is in its slot on this console. False
@@ -289,12 +356,19 @@ func port_covers() -> Dictionary:
 
 
 ## Put a saved cover back over `socket_id`. The host builds the sockets first
-## (restore_port_cover).
+## (restore_port_cover). A cover saved over a socket a built-in unit fills now is
+## set down beside the console, as the bay lid is.
 func restore_port_cover(socket_id: String, cover: Node3D) -> void:
+	if cover == null:
+		return
 	var model := _host.get_model()
 	var zone := model.port_cover_slot(socket_id) if model != null else null
-	if zone != null and cover != null:
+	if zone != null:
 		zone.pick_up_object(cover)
+	elif not socket_id.is_empty() and filled_by_builtin(socket_id):
+		print("[RetroSystem] the saved cover over '%s' has no socket on model %s (%s is built in). It is set down beside the console."
+			% [socket_id, _model_name(), ", ".join(_read_builtin())])
+		_set_down_beside(cover)
 
 
 # --- The units ------------------------------------------------------------------
@@ -363,15 +437,101 @@ func ids() -> Array[String]:
 ## What the hardware pins are worked out from: the units seated, and the network
 ## adapter a shell has built in (a slim PS2's) as if it were the card. Not ids()
 ## itself, which also names what is SEATED for boot recipes and saves, and a
-## built-in socket is neither.
+## built-in socket is neither. The units the model has built in count here too.
 func hardware_ids() -> Array[String]:
 	var out := ids()
-	var model := _host.get_model()
-	if model != null and model.builtin_ethernet_port() >= 0:
+	if _host.builtin_ethernet_link_port() >= 0:
 		var card := ExpansionCatalog.network_adapter_for(_host.systemid)
 		if not card.is_empty() and not out.has(card):
 			out.append(card)
+	for id in _read_builtin():
+		if not out.has(id):
+			out.append(id)
 	return out
+
+
+## The model's built-in units (RetroSystemModel.builtin_expansions), a copy. Only
+## this system's MOUNT_ABOVE units are kept, because only they have a socket to
+## fill, and only for a socket this model has (has_unit_socket): a TurboGrafx-16
+## model listing a PC Engine EXT BUS unit would otherwise pin hardware that
+## console cannot have.
+func builtin_ids() -> Array[String]:
+	return _read_builtin().duplicate()
+
+
+## builtin_ids' cache itself, for the callers here that only read it.
+func _read_builtin() -> Array[String]:
+	if _builtin_read:
+		return _builtin
+	var model := _host.get_model()
+	if model == null:
+		return _builtin
+	_builtin_read = true
+	for entry: Variant in model.builtin_expansions():
+		var id := str(entry)
+		if not ExpansionCatalog.has(id) or ExpansionCatalog.host_of(id) != _host.systemid \
+				or ExpansionCatalog.mount_of(id) != ExpansionCatalog.MOUNT_ABOVE:
+			push_warning("[RetroSystem] model %s lists '%s' as built in, but that is no unit with a socket on a %s console. The id is ignored."
+				% [_model_name(), id, _host.systemid])
+			continue
+		var socket_id := ExpansionCatalog.socket_of(id)
+		if not socket_id.is_empty() and not model.has_unit_socket(socket_id):
+			push_warning("[RetroSystem] model %s lists '%s' as built in, but it has no '%s' connector for that unit. The id is ignored."
+				% [_model_name(), id, socket_id])
+			continue
+		if not _builtin.has(id):
+			_builtin.append(id)
+	if not _builtin.is_empty():
+		print("[RetroSystem] model %s has %s built in. The console builds no socket for it."
+			% [_model_name(), ", ".join(_builtin)])
+	return _builtin
+
+
+## True when a built-in unit goes into `socket_id` ("" is the shared ExpansionSocket).
+func filled_by_builtin(socket_id: String) -> bool:
+	for id in _read_builtin():
+		if ExpansionCatalog.socket_of(id) == socket_id:
+			return true
+	return false
+
+
+## A room saved before the model listed its built-in units can hold a unit for a
+## socket that one of them fills. A unit of a built-in kind that can hold nothing
+## (a pak) is freed. Any other unit is set down beside the console, a built-in kind
+## that has a bay, an accessory mount or a socket included, so a game, an
+## accessory or a lead in it is never freed with it. Only the save restore comes
+## here (RetroSystem.restore_expansion refuses a live join instead).
+func set_aside_restored(unit: RetroExpansion) -> void:
+	if _read_builtin().has(unit.expansion_id) and not unit.can_hold_things():
+		print("[RetroSystem] the saved %s is built into model %s now, so it is taken out of the room"
+			% [unit.expansion_id, _model_name()])
+		unit.queue_free()
+		return
+	_set_down_beside(unit)
+	print("[RetroSystem] the saved %s has no socket on model %s, because %s is built in there. It is set down beside the console."
+		% [unit.expansion_id, _model_name(), ", ".join(_read_builtin())])
+
+
+## Stand `thing` on the console's floor level just past its +X side, square with
+## the console, clear of the shell by its own half width and of whatever was set
+## down before it. Its own half height above the floor so its middle is not under
+## the surface the console stands on; gravity settles the rest.
+func _set_down_beside(thing: Node3D) -> void:
+	var aside := _host.body_aabb()
+	var half := Vector3(0.03, 0.02, 0.03)
+	if thing.has_method("size"):
+		var s: Variant = thing.call("size")
+		if s is Vector3 and (s as Vector3).x > 0.0:
+			half = (s as Vector3) * 0.5
+	var x := aside.end.x + 0.02 + _aside_along + half.x
+	_aside_along += half.x * 2.0 + 0.02
+	thing.global_transform = Transform3D(_host.global_basis.orthonormalized(),
+		_host.global_transform * Vector3(x, aside.position.y + half.y + 0.005, aside.get_center().z))
+
+
+## The model's id for a log line.
+func _model_name() -> String:
+	return "'%s'" % _host.model_id if not _host.model_id.is_empty() else "(the %s default)" % _host.systemid
 
 
 ## The units themselves, for whoever needs the objects rather than the names.

@@ -28,8 +28,17 @@ const PHONO := "composite_plug"
 ## A connector with no row here is "a plug", which is honest if unhelpful.
 const LABELS := {
 	"composite_plug": "a phono plug",
+	# The Commodore 64's units on a lead (ExpansionDefs.MOUNT_LEAD): the Datasette's
+	# plug onto the cassette port's 12-way edge, the 1541's into the serial port.
+	"cbm_cassette": "a Commodore cassette (12-way edge) plug",
+	"cbm_serial": "a 6-pin DIN serial plug",
+	# The Commodore 64's own (mods: xenu.c64): its power supply's 7-pin DIN and its
+	# 8-pin AUDIO/VIDEO DIN.
+	"c64_power_plug": "a Commodore 64 power plug (7-pin DIN)",
+	"c64_av_plug": "a Commodore 64 A/V plug (8-pin DIN)",
 	"coax_plug": "an F-type coax plug",
 	"trs_plug": "a 3.5 mm stereo plug",
+	"toslink_plug": "an optical (TOSLINK) plug",
 	"vga_plug": "a VGA plug",
 	"hdmi_plug": "an HDMI plug",
 	"svideo_plug": "an S-Video plug",
@@ -57,6 +66,11 @@ const LABELS := {
 	# Conversion Cable (600-6412) are the plugs that fit it.
 	"genesis1_av_plug": "a Sega Model 1 A/V OUT plug (8-pin DIN)",
 	"ps2_av_multi": "a PlayStation 2 AV MULTI plug",
+	# NEC's A/V OUT on the PC Engine CoreGrafx, the SuperGrafx, the Super CD-ROM² and
+	# the Duo: a 5-pin DIN (180 degrees) carrying composite video and left and right
+	# audio (with +5 V and ground), which NEC's AV cable takes to a yellow, a white and a
+	# red phono. pce_av_port.tscn is the socket, pce_av_cable.tscn the lead.
+	"pce_av_plug": "a PC Engine AV plug (5-pin DIN)",
 	"link_plug": "a Game Boy Color link plug",
 	"agb_link_plug": "a Game Boy Advance link plug",
 	"dmg_link_plug": "an original Game Boy link plug",
@@ -77,6 +91,8 @@ const LABELS := {
 	"barrel_3_5x1_35": "a 3.5 x 1.35 mm barrel plug",
 	"barrel_5_5x2_1": "a 5.5 x 2.1 mm barrel plug",
 	"barrel_5_5x2_5": "a 5.5 x 2.5 mm barrel plug",
+	# The TurboDuo's DC IN 10V and its HES-ACA-05 (RetroXR-models nec/pc-engine/psu-duo).
+	"barrel_6_3x3_0": "a 6.3 x 3.0 mm barrel plug",
 	"eiaj_01": "a 2.35 x 0.7 mm (EIAJ-01) barrel plug",
 	"eiaj_02": "a 4.0 x 1.7 mm (EIAJ-02) barrel plug",
 	"eiaj_03": "a 4.75 x 1.7 mm (EIAJ-03) barrel plug",
@@ -93,6 +109,12 @@ const LABELS := {
 	# The Atari 2600's CO10472: a 3.5 mm mono phone plug into POWER ADAPTER (atari/2600/psu).
 	"ts_3_5_plug": "a 3.5 mm mono phone plug",
 	"colecovision_dc_plug": "a ColecoVision power supply plug",
+	# The Neo Geo CD's POWCD-J: a keyed nose with three socket tubes, two over one (snk/neo-geo/cd/psu).
+	"neogeocd_dc_plug": "a Neo Geo CD AC adapter plug",
+	# The Amiga CD32's adapter: a 4-pin 216-degree DIN (commodore/cd32/psu); the 1541-II drives' too.
+	"amiga_din4_dc_plug": "an Amiga 4-pin DIN power plug",
+	# The PS Vita PCH-1000's multi-use connector: the PCH-ZUC1 cable's plug, its shell 13.3 x 3.6 (sony/vita/common).
+	"psvita_multi_plug": "a PS Vita multi-use connector plug",
 	# The Channel F's: its transformer's cord runs into a grommet in the back, no plug.
 	"channelf_cord": "a Channel F power cord",
 	"n64_psu_dock": "a Nintendo 64 power supply",
@@ -137,6 +159,7 @@ const BARRELS := {
 	"3.5x1.35": "barrel_3_5x1_35",
 	"5.5x2.1": "barrel_5_5x2_1",
 	"5.5x2.5": "barrel_5_5x2_5",
+	"6.3x3.0": "barrel_6_3x3_0",
 	"EIAJ-01": "eiaj_01",
 	"EIAJ-02": "eiaj_02",
 	"EIAJ-03": "eiaj_03",
@@ -235,6 +258,10 @@ const CONTROLLER_PORTS := {
 	"atari2600": "de9_controller",
 	"mastersystem": "de9_controller",
 	"genesis": "de9_controller",
+	# The Commodore 64 took the Atari joystick port as it was: an Atari stick or paddle
+	# works in it, a Sega pad for the stick and its first button, and the 64's own
+	# joysticks in an Atari.
+	"c64": "de9_controller",
 }
 
 ## The connectors every room has a socket for, on the television, the wall and
@@ -265,7 +292,13 @@ const GAME_LEADS := {
 	# The Model 1's own lead for a mod's Model 1 (the game has no model of it).
 	"genesis1_av_plug": {"spawn": "genesis1_av_cable", "label": "Video Monitor Cable (Model 1)"},
 	"wii_av_plug": {"spawn": "wii_av_cable", "label": "AV Cable"},
+	# NEC's AV cable, for a mod's SuperGrafx or CoreGrafx and the Super CD-ROM²'s AV OUT
+	# (the game has no model of any of them).
+	"pce_av_plug": {"spawn": "pce_av_cable", "label": "PC Engine AV Cable"},
 	"dc_av_plug": {"spawn": "dc_av_cable", "label": "Stereo AV Cable"},
+	# A console's DIGITAL OUT (OPTICAL) to the amplifier's OPTICAL IN. Not ROOM: only
+	# the amplifier has the socket, so a console naming it is offered the lead.
+	"toslink_plug": {"spawn": "toslink_cable", "label": "Optical Audio Cable"},
 }
 
 ## The game's better-picture leads for a console's own socket, offered BESIDE its
@@ -273,15 +306,17 @@ const GAME_LEADS := {
 ## or a component lead is a different cable, not a stand-in for a composite one. Off
 ## the same Multi Out, as Nintendo's and Sony's own were: S-Video for the Super NES,
 ## N64 and GameCube (SNS-009-style) and the PlayStation 2 (SCPH-10060), component for
-## the Wii (RVL-011) and the PlayStation 2 (SCPH-10100). A Wii has no S-Video outside
-## Japan's and Europe's leads, and none is offered. And an RGB SCART lead (Europe's
+## the Wii (RVL-011) and the PlayStation 2 (SCPH-10100), and the Wii's own S-Video lead
+## (RVL-010, sold in Japan; Nintendo lists it, the component and the composite leads as
+## working on the Wii U, which kept the socket). And an RGB SCART lead (Europe's
 ## best picture) off every Multi Out the game knows: Nintendo's, the Wii's, a PS2's, the
 ## Dreamcast's and the Genesis Model 2's (each console's own PAL RGB SCART lead).
 const BETTER_LEADS := {
 	"n64_av_plug": [{"spawn": "n64_svideo_cable", "label": "S-Video Cable"},
 		{"spawn": "n64_scart_cable", "label": "RGB SCART Cable"},
 		{"spawn": "n64_jp21_cable", "label": "RGB21 Cable (Japan)"}],
-	"wii_av_plug": [{"spawn": "wii_component_cable", "label": "Component Cable"},
+	"wii_av_plug": [{"spawn": "wii_svideo_cable", "label": "S-Video Cable (RVL-010)"},
+		{"spawn": "wii_component_cable", "label": "Component Cable"},
 		{"spawn": "wii_scart_cable", "label": "RGB SCART Cable"},
 		{"spawn": "wii_dterminal_cable", "label": "D-Terminal Cable (Japan)"}],
 	"ps2_av_multi": [{"spawn": "ps2_svideo_cable", "label": "S-Video Cable"},

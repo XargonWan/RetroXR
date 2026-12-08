@@ -23,6 +23,21 @@ func _ready() -> void:
 	_ok(replacement.get_shader_parameter("uv1_offset") == src.uv1_offset,
 		"texture offset preserved")
 
+	# A double-sided normal-mapped prop: the back-face flip has to survive the normal
+	# map. Rebuilt from v_world_normal it did not, and the open closet door went gray.
+	var two_sided := lighting._double_sided().code
+	var flip := two_sided.find("if (!FRONT_FACING)")
+	var mapped_n := two_sided.find("mat3(v_world_tangent, v_world_binormal, n) * tn")
+	_ok(flip >= 0 and mapped_n > flip and not two_sided.contains("v_world_binormal, v_world_normal) * tn"),
+		"double-sided/the normal map bends the flipped normal, not the varying")
+
+	# A surface turned away from the volume's one direction is still shaded: with the rest of its light one
+	# constant, the far side of the closet door drew as a blank slab. Both variants carry it, and it leaves a
+	# surface that faces the light alone (its term is 1 where dot(n, -l) is 0).
+	for code: String in [(load(PropLighting.PROP_SHADER) as Shader).code, two_sided]:
+		_ok(code.contains("float nb = clamp(dot(n, -l), 0.0, 1.0);") and code.contains("mix(far_side, ndl, dr.a)")
+			and not code.contains("mix(1.0, ndl, dr.a)"), "far-side/the far hemisphere is shaded, not one constant")
+
 	# A metal keeps its metal: the closet knob (albedo 0.95, metallic 1) was
 	# drawn as white paint on a headset because only the maps were carried.
 	var knob_src := StandardMaterial3D.new()
@@ -57,6 +72,36 @@ func _ready() -> void:
 	var orm_mat := orm.get_surface_override_material(0) as ShaderMaterial
 	_ok(orm_mat != null and is_zero_approx(float(orm_mat.get_shader_parameter("metallic"))),
 		"metal/orm: an ORM-packed material is not flattened into all-metal")
+
+	# Plastic keeps a sheen: with diffuse light alone the Genesis (black, its
+	# roughness in a MAP the shader never samples, the glTF scalar 1.0 beside it)
+	# drew as a featureless black blob on a Quest. A mapped non-metal is given the
+	# map's typical level; a metal keeps its scalar; both variants draw the term.
+	var black_src := StandardMaterial3D.new()
+	black_src.albedo_color = Color(0.06, 0.06, 0.06)
+	black_src.roughness_texture = PlaceholderTexture2D.new()
+	var black := _mesh(black_src)
+	room.add_child(black)
+	var shiny_metal_src := StandardMaterial3D.new()
+	shiny_metal_src.metallic = 1.0
+	shiny_metal_src.roughness = 0.4
+	shiny_metal_src.roughness_texture = PlaceholderTexture2D.new()
+	var shiny_metal := _mesh(shiny_metal_src)
+	room.add_child(shiny_metal)
+	await get_tree().process_frame
+	var black_mat := black.get_surface_override_material(0) as ShaderMaterial
+	_ok(black_mat != null and is_equal_approx(float(black_mat.get_shader_parameter("roughness")),
+		PropLighting.MAPPED_ROUGHNESS), "sheen/a mapped plastic's roughness is the map's level, not the 1.0 scalar")
+	var shiny_mat := shiny_metal.get_surface_override_material(0) as ShaderMaterial
+	_ok(shiny_mat != null and is_equal_approx(float(shiny_mat.get_shader_parameter("roughness")), 0.4),
+		"sheen/a metal keeps its scalar roughness")
+	_ok(plain_mat != null and is_equal_approx(float(plain_mat.get_shader_parameter("roughness")), plain_src.roughness),
+		"sheen/an unmapped plastic keeps its scalar roughness")
+	for code: String in [(load(PropLighting.PROP_SHADER) as Shader).code, two_sided]:
+		_ok(code.contains("if (dielectric_specular > 0.0 && metallic < 1.0)")
+			and code.contains("colour = mix(colour, spec, f * dielectric_specular);")
+			and code.contains("uniform float dielectric_specular : hint_range(0.0, 1.0) = 1.0;"),
+			"sheen/a non-metal mirrors the room (dielectric specular on by default)")
 
 	# The spawn menu's tile stages are, by the tree, inside the room: what stands
 	# there is not a prop (META_SKIP), arriving after the start or there before it.

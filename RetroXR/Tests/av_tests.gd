@@ -19,6 +19,7 @@ const SYSTEM_SCENE := preload("res://Scenes/Objects/system.tscn")
 const VGA_CABLE := preload("res://Scenes/Objects/cables/vga_cable.tscn")
 const HDMI_CABLE := preload("res://Scenes/Objects/cables/hdmi_cable.tscn")
 const WII_COMPONENT_CABLE := preload("res://Scenes/Objects/system_models/wii/wii_component_cable.tscn")
+const WII_SVIDEO_CABLE := preload("res://Scenes/Objects/system_models/wii/wii_svideo_cable.tscn")
 const WII_SCART_CABLE := preload("res://Scenes/Objects/system_models/wii/wii_scart_cable.tscn")
 const N64_AV_CABLE := preload("res://Scenes/Objects/system_models/nintendo_64/n64_av_cable.tscn")
 const WII_AV_CABLE := preload("res://Scenes/Objects/system_models/wii/wii_av_cable.tscn")
@@ -26,10 +27,15 @@ const GENESIS_AV_CABLE := preload("res://Scenes/Objects/system_models/genesis/ge
 const VIDEO_LINK_CABLE := preload("res://Scenes/Objects/system_models/genesis/sega32x_video_link_cable.tscn")
 const GENESIS1_AV_CABLE := preload("res://Scenes/Objects/system_models/genesis/genesis1_av_cable.tscn")
 const CONVERSION_CABLE := preload("res://Scenes/Objects/system_models/genesis/sega32x_conversion_cable.tscn")
+const PCE_AV_CABLE := preload("res://Scenes/Objects/cables/pce_av_cable.tscn")
+const SVIDEO_CABLE := preload("res://Scenes/Objects/cables/svideo_cable.tscn")
 const EXPANSION_SCENE := preload("res://Scenes/Objects/expansion.tscn")
 const OUTLET := preload("res://Scenes/Objects/room/wall_outlet.tscn")
 const DC_AV_CABLE := preload("res://Scenes/Objects/system_models/dreamcast/dc_av_cable.tscn")
 const TRS_CABLE := preload("res://Scenes/Objects/cables/trs_cable.tscn")
+const TOSLINK_CABLE := preload("res://Scenes/Objects/cables/toslink_cable.tscn")
+const TOSLINK_PORT := preload("res://Scenes/Objects/cables/toslink_port.tscn")
+const SURROUND_AMP := preload("res://Scenes/Objects/appliances/surround_amp.tscn")
 const SPEAKERS := preload("res://Scenes/Objects/appliances/speaker_pair.tscn")
 const RF_SWITCH := preload("res://Scenes/Objects/appliances/rf_switch.tscn")
 const N64_RF_MODULATOR := preload("res://Scenes/Objects/system_models/nintendo_64/n64_rf_modulator.tscn")
@@ -155,6 +161,8 @@ func _run() -> void:
 		["display/component and S-Video are inputs of the stock set, off a shell without their seats", _d_better_inputs],
 		["routing/a Wii on its component lead: Y Pb Pr in color, crossed, and one pulled", _r_component],
 		["routing/a yellow composite cord in the green Y jack is black and white", _r_yellow_in_y],
+		["routing/a Wii on its S-Video lead (RVL-010) is filed and drawn as S-Video", _r_wii_svideo],
+		["cards/each Multi Out console's card offers its S-Video, component and RGB leads", _c_better_leads],
 		["display/each input's kind scales the set's composite artifacts", _d_signal_scale],
 		["display/SCART is an input of the stock set, picture and sound on one socket", _d_scart_input],
 		["routing/a Wii on an RGB SCART lead: picture and stereo sound down one plug", _r_scart],
@@ -168,6 +176,9 @@ func _run() -> void:
 		["keys/a keyed plug seats the right way up in its socket", _k_keyed_plugs],
 		["routing/DVI, HDMI and DisplayPort variants: what fits what, and where it lands", _r_variants],
 		["routing/USB leads: each end fits its own socket only, and seats right way up", _r_usb],
+		["optical/the TOSLINK connector is registered, with the game's lead for it", _t_registered],
+		["optical/the lead's plugs fit only an optical socket, capless, right way up", _t_lead_seats],
+		["optical/a lead in the amplifier's OPTICAL IN survives a save and a load", _t_round_trip],
 		["routing/a Wii on its D-Terminal lead: component, full color, stereo", _r_dterminal],
 		["routing/an aerial through the balun or the Belling-Lee adapter is the set's", _r_aerial_adaptors],
 		["routing/an N64 wears ONE multi-out, not a phono row", _r_n64_multi_out],
@@ -186,6 +197,14 @@ func _run() -> void:
 		["routing/the Model 1 lead carries the picture and its one sound channel", _r_genesis1_lead],
 		["routing/a Model 1 reaches the set through the Conversion Cable and the 32X", _r_genesis1_32x],
 		["routing/the Conversion Cable's socket takes the Model 2 lead to a set", _r_genesis1_adapter_direct],
+		["routing/the PC Engine AV cable is the 5-pin DIN to three phonos, and fits only the DIN", _r_pce_av_keying],
+		["routing/a console wearing the PC Engine DIN reaches the set in stereo", _r_pce_av_lead],
+		["routing/a PC Engine docked in the CD-ROM² is seen through the unit's jacks, not its own", _r_pce_cd_dock],
+		["routing/the Super CD-ROM²'s DIN AV OUT carries the docked console", _r_pce_cd_super_din],
+		["routing/a mod's dock sockets are checked when its shell is registered", _r_pce_cd_dock_fields],
+		["routing/the AV Booster's jacks carry the PC Engine it is in, in stereo", _r_pce_av_booster],
+		["routing/the AV Booster and the CD-ROM² share the EXT BUS, and a console without one takes no booster", _r_pce_ext_bus],
+		["routing/an S-VIDEO OUT on a console takes the S-Video Cable to the set's S-VIDEO IN", _r_console_svideo_out],
 		["routing/the primitive Genesis box wears the mini-DIN and takes both 32X leads", _r_genesis_box_minidin],
 		["routing/a mini-DIN draws its own jack only on a face that moulds none (32X)", _r_minidin_jack_drawn_only_on_a_bare_face],
 		["routing/a Dreamcast wears ONE AV OUT, on its own marker", _r_dc_av_out],
@@ -810,6 +829,48 @@ func _r_component() -> void:
 		"and the display materials carry it")
 
 
+func _r_wii_svideo() -> void:
+	var tv := _tv()
+	var sys := await _wii()
+	var sv := tv.svideo_port()
+	var lr := tv.audio_ports(RetroTV.Source.SVIDEO)
+	if sv == null or lr.size() != 2:
+		_ok(false, "the stock set has a whole S-Video input")
+		return
+	var lead := WII_SVIDEO_CABLE.instantiate()
+	_ok((lead.get_node("PlugA0") as RcaPlug).connector == "wii_av_plug"
+		and (lead.get_node("PlugB0") as RcaPlug).connector == "svideo_plug",
+		"a Wii Multi Out at one end, an S-Video plug at the other")
+	lead.free()
+	await _multi_lead(WII_SVIDEO_CABLE, sys, [sv, lr[0], lr[1]])
+	_check_eq(_which_input(tv, sys), RetroTV.Source.SVIDEO, "the Wii is filed on the S-Video input")
+	tv.set_source(RetroTV.Source.SVIDEO)
+	_check_eq(tv.panel().selected_system(), sys, "and the set shows it there")
+	_check_eq(tv.display().signal_kind(), TvSignal.Kind.SVIDEO, "drawn as an S-Video signal")
+	var route: Dictionary = sys.audio_speakers()
+	_check_eq(route.get("left"), 0, "its L lands on the left speaker")
+	_check_eq(route.get("right"), 1, "and its R on the right")
+
+
+## Every console the game ships with a Multi Out offers that socket's better leads on its
+## card, not only one a mod's row names: the stock rows listed no sockets, so a Wii's card
+## had its composite lead and nothing else.
+func _c_better_leads() -> void:
+	var want := {
+		"wii": ["wii_av_cable", "wii_svideo_cable", "wii_component_cable", "wii_scart_cable", "wii_dterminal_cable"],
+		"wiiu": ["wii_av_cable", "wii_svideo_cable", "wii_component_cable", "hdmi_cable"],
+		"n64": ["n64_av_cable", "n64_svideo_cable", "n64_scart_cable", "n64_jp21_cable"],
+		"snes": ["n64_av_cable", "n64_svideo_cable", "n64_scart_cable"],
+		"genesis": ["genesis_av_cable", "genesis_scart_cable", "genesis_jp21_cable"],
+	}
+	for systemid: String in want:
+		var spawns: Array = SpawnCatalog.items_for(systemid).map(
+			func(i: Dictionary) -> String: return str(i.get("spawn", "")))
+		for spawn: String in want[systemid]:
+			_check_eq(spawns.count(spawn), 1, "the %s card offers %s once" % [systemid, spawn])
+		_ok(not spawns.has("composite_cable"), "and not the phono lead, which fits nothing on a %s" % systemid)
+
+
 func _r_yellow_in_y() -> void:
 	var tv := _tv()
 	var sys := await _wii()
@@ -1133,6 +1194,7 @@ func _k_keyed_plugs() -> void:
 	var rows := [
 		["res://Scenes/Objects/cables/hdmi_cable.tscn", "PlugB0", "HdmiPort", "HdmiSocket"],
 		["res://Scenes/Objects/cables/svideo_cable.tscn", "PlugB0", "SvideoIn", "SvideoSocket"],
+		["res://Scenes/Objects/system_models/wii/wii_svideo_cable.tscn", "PlugB0", "SvideoIn", "SvideoSocket"],
 		["res://Scenes/Objects/system_models/wii/wii_scart_cable.tscn", "PlugB0", "ScartIn", "ScartSocket"],
 		["res://Scenes/Objects/cables/dvi_cable.tscn", "PlugB0", "DviIn", "DviISocket"],
 		["res://Scenes/Objects/cables/displayport_cable.tscn", "PlugB0", "DisplayPortIn", "DisplayPortSocket"],
@@ -1302,6 +1364,113 @@ func _r_usb() -> void:
 				"%s's %s plug seats right way up and into it" % [row[0], key])
 			socket.drop_object()
 			await _wait(6)
+
+
+# ── optical/ ─────────────────────────────────────────────────────────────────
+# TOSLINK: a console's DIGITAL OUT (OPTICAL) to the amplifier's OPTICAL IN. The
+# amplifier hearing it is speaker_tests' amp/optical case.
+
+func _t_registered() -> void:
+	_check_eq(Connectors.label_of("toslink_plug"), "an optical (TOSLINK) plug", "the plug has its name")
+	var lead := Connectors.game_lead("toslink_plug")
+	_check_eq(str(lead.get("spawn", "")), "toslink_cable", "the game ships a lead for the socket")
+	_check_eq(str(lead.get("label", "")), "Optical Audio Cable", "named for the card")
+	_ok(not Connectors.is_room("toslink_plug"), "not a room socket, so a console's card offers the lead")
+	_ok(ScenePersistence.LEAD_SCENES.has("toslink_cable"), "a save can name the lead")
+	_ok(SpawnCatalog.game_lead_connectors().has("toslink_plug"), "its plug is one the game's leads have")
+	_ok(SpawnCatalog.ELECTRONICS.any(func(row: Array) -> bool: return row[1] == "toslink_cable"),
+		"and it is on the Electronics tab")
+
+
+func _t_lead_seats() -> void:
+	var lead := await _variant_lead(TOSLINK_CABLE.resource_path)
+	var socket := TOSLINK_PORT.instantiate() as ToslinkPort
+	socket.position = Vector3(_spawned.size() * 2.0, 1.5, -1.0)
+	add_child(socket)
+	_spawned.append(socket)
+	var trs := TRS_CABLE.instantiate() as Node3D
+	trs.position = Vector3(_spawned.size() * 2.0, 1.0, -1.0)
+	add_child(trs)
+	_spawned.append(trs)
+	var trs_port := (load("res://Scenes/Objects/cables/trs_port.tscn") as PackedScene).instantiate() as XRToolsSnapZone
+	trs_port.position = Vector3(_spawned.size() * 2.0, 1.5, -1.0)
+	add_child(trs_port)
+	_spawned.append(trs_port)
+	await _wait(8)
+	_check_eq(socket.snap_require, "toslink_plug", "the socket takes an optical plug")
+	_check_eq(socket.channel, RcaPort.Channel.AUDIO_STEREO, "and carries both channels")
+	var jack := socket.get_node_or_null("ToslinkJack") as Node3D
+	_ok(jack != null and jack.get_node_or_null("Bezel") != null and jack.get_node_or_null("Mouth") != null,
+		"it draws its bezel and mouth")
+	for end: String in ["PlugA0", "PlugB0"]:
+		var plug := lead.get_node(end) as RcaPlug
+		_check_eq(Connectors.of(plug), "toslink_plug", "%s is an optical plug" % end)
+		_ok(plug.is_in_group(socket.snap_require), "%s fits the optical socket" % end)
+		_ok(not plug.is_in_group(trs_port.snap_require), "and not a 3.5 mm one")
+		var cap := plug.find_child("DustCap", true, false) as Node3D
+		_ok(cap != null and not cap.visible, "%s has its dust cap off" % end)
+	_ok(not (trs.get_node("PlugB0") as Node).is_in_group(socket.snap_require),
+		"a 3.5 mm plug does not fit the optical socket")
+	var b := lead.get_node("PlugB0") as RcaPlug
+	socket.pick_up_object(b)
+	await _wait(6)
+	_check_eq(socket.seated_plug(), b, "the plug seats")
+	_ok(b.global_position.distance_to(socket.global_position) < 0.001, "its body face on the bezel")
+	# The plug's flat side (+Y) with the socket's, its chamfered corners (-Y) on the mouth's.
+	_ok(b.global_basis.y.dot(socket.global_basis.y) > 0.99, "the flat side up with the socket's")
+	_ok(b.global_basis.z.dot(-socket.global_basis.z) > 0.99, "pointing into the socket")
+	socket.drop_object()
+	await _wait(4)
+
+
+func _t_round_trip() -> void:
+	var amp := SURROUND_AMP.instantiate() as SurroundAmp
+	amp.freeze = true
+	amp.position = Vector3(40.0, 0.0, 0.0)
+	add_child(amp)
+	_spawned.append(amp)
+	var lead := TOSLINK_CABLE.instantiate() as Node3D
+	lead.position = Vector3(40.0, 0.5, -0.8)
+	add_child(lead)
+	_spawned.append(lead)
+	await _wait(10)
+	var optical := amp.get_node("OpticalIn") as ToslinkPort
+	_check_eq(optical.direction, RcaPort.Direction.IN, "OPTICAL IN is an input")
+	optical.pick_up_object(lead.get_node("PlugB0") as RcaPlug)
+	await _wait(6)
+	_check_eq(optical.seated_plug(), lead.get_node("PlugB0"), "the lead is in OPTICAL IN")
+
+	var persistence := ScenePersistence.new()
+	var objects: Array = persistence._collect_objects(self)
+	var entry := {}
+	for o: Dictionary in objects:
+		if str(o.get("kind", "")) == "toslink_cable":
+			entry = o
+	_ok(not entry.is_empty(), "the lead saves as a toslink_cable")
+	_check_eq(ScenePersistence._objects_validation_error(objects), "", "and the save validates")
+
+	await _teardown()
+	await _wait(10)
+	var spawned: Dictionary = persistence.instantiate_objects(self, objects)
+	var amp2: SurroundAmp = null
+	var lead2: CompositeCable = null
+	for node: Variant in spawned.values():
+		_spawned.append(node)
+		if node is SurroundAmp:
+			amp2 = node
+		elif node is CompositeCable and (node as Node).scene_file_path == TOSLINK_CABLE.resource_path:
+			lead2 = node
+		for body: Node in (node as Node).find_children("*", "RigidBody3D", true, false) + [node]:
+			if body is RigidBody3D:
+				(body as RigidBody3D).freeze = true
+	_ok(amp2 != null and lead2 != null, "an amplifier and an optical lead come back")
+	if amp2 == null or lead2 == null:
+		return
+	await _wait(45)
+	var seated := (amp2.get_node("OpticalIn") as ToslinkPort).seated_plug()
+	_ok(seated != null and seated.get_parent() == lead2, "the lead is in OPTICAL IN again")
+	var cap := lead2.get_node("PlugB0").find_child("DustCap", true, false) as Node3D
+	_ok(cap != null and not cap.visible, "with its cap still off")
 
 
 ## A console with one hole in the back, and what the room does with it.
@@ -4464,7 +4633,7 @@ func _p_handheld_phones_over_tv() -> void:
 ## and the machines without one get none.
 func _p_jacks_on_shells() -> void:
 	var with: Array = [["gb", ""], ["gbc", ""], ["gba", ""],
-		["gamegear", ""], ["atarilynx", ""], ["psp", ""], ["nds", ""], ["n3ds", ""],
+		["gamegear", ""], ["atarilynx", ""], ["psp", ""], ["psvita", ""], ["nds", ""], ["n3ds", ""],
 		["virtualboy", ""], ["ngp", ""], ["ngpc", ""], ["supervision", ""]]
 	var without: Array = [["gba", "game_boy_advance_sp_primitive"], ["wonderswan", ""],
 		["pokemini", ""]]
@@ -4842,3 +5011,287 @@ func _r_genesis1_adapter_direct() -> void:
 	await _wait(30)
 	_check_eq(_which_input(tv, md), RetroTV.Source.COMPOSITE_4,
 		"the Model 2's lead from the Conversion Cable's socket brings the Model 1 to the set")
+
+
+# -- NEC: the PC Engine's 5-pin DIN, its CD-ROM²'s own jacks, the AV Booster, S-Video ------
+
+## A tg16 console: the stand-in box, phono VIDEO / AUDIO L / AUDIO R OUT on its back.
+func _tg16(model_id := "") -> RetroSystem:
+	var sys := SYSTEM_SCENE.instantiate() as RetroSystem
+	sys.systemid = "tg16" if model_id.is_empty() else str(SystemModelRegistry.row_for(model_id).get("platform", "tg16"))
+	if not model_id.is_empty():
+		sys.model_id = model_id
+	sys.freeze = true
+	sys.position = Vector3(_spawned.size() * 3.0 + 2.0, 1, 0)
+	add_child(sys)
+	sys.add_to_group("spawned")
+	_spawned.append(sys)
+	await _wait(60)
+	return sys
+
+
+func _nec_unit(id: String, near: Node3D, variant := "") -> RetroExpansion:
+	var unit := EXPANSION_SCENE.instantiate() as RetroExpansion
+	unit.expansion_id = id
+	SystemModelRegistry.set_variant_of(unit, variant)
+	unit.freeze = true
+	unit.position = near.position + Vector3(0.0, -0.3, 0.0)
+	add_child(unit)
+	unit.add_to_group("spawned")
+	_spawned.append(unit)
+	await _wait(10)
+	return unit
+
+
+## Seat each of a lead's far-end phonos in a set's input, in cord order.
+func _phonos_to(lead: Node3D, tv: RetroTV, input: int, cords: int) -> void:
+	var ins := _input_ports(tv, input)
+	for c in cords:
+		(ins[c] as RcaPort).pick_up_object(lead.get_node("PlugB%d" % c) as RcaPlug)
+		await _wait(6)
+
+
+## A Genesis whose one-hole A/V OUT is turned into the PC Engine's DIN: the same
+## MultiAvPort, keyed to "pce_av_plug" (a mod's SuperGrafx wears pce_av_port.tscn).
+func _din_console() -> RetroSystem:
+	var md := await _genesis() as RetroSystem
+	var multi := md.find_child("AvMultiOut", true, false) as RcaPort
+	if multi != null:
+		multi.connector = "pce_av_plug"
+		multi.snap_require = "pce_av_plug"
+	return md
+
+
+func _r_pce_av_keying() -> void:
+	var lead := await _spawn_lead(PCE_AV_CABLE, Vector3(-2.0, 1.0, 0.0)) as CompositeCable
+	var g1 := await _spawn_lead(GENESIS1_AV_CABLE, Vector3(-2.5, 1.0, 0.0))
+	var din := lead.get_node("PlugA0") as RcaPlug
+	_ok(din.is_in_group("pce_av_plug") and not din.is_in_group("genesis1_av_plug")
+		and not din.is_in_group("genesis_av_plug"), "its console plug is the PC Engine DIN and nothing else")
+	_check_eq(lead.cord_count(), 3, "three cords: picture, left, right")
+	for c in 3:
+		_ok((lead.get_node("PlugB%d" % c) as RcaPlug).is_in_group("composite_plug"), "far plug %d is a phono" % c)
+	_ok(not (g1.get_node("PlugA0") as RcaPlug).is_in_group("pce_av_plug"), "the Model 1's DIN does not fit it")
+	var port := (load("res://Scenes/Objects/cables/pce_av_port.tscn") as PackedScene).instantiate() as MultiAvPort
+	add_child(port)
+	_check_eq(port.snap_require, "pce_av_plug", "the console socket takes it")
+	_check_eq(port.direction, RcaPort.Direction.OUT, "and is an output")
+	port.free()
+	_check_eq(str(Connectors.game_lead("pce_av_plug").get("spawn", "")), "pce_av_cable",
+		"a console listing the DIN is offered NEC's AV cable")
+	_ok(ScenePersistence.LEAD_SCENES.has("pce_av_cable"), "and it spawns and saves as a lead")
+
+
+func _r_pce_av_lead() -> void:
+	var tv := _tv()
+	var sys := await _din_console()
+	var multi := sys.find_child("AvMultiOut", true, false) as RcaPort
+	var lead := await _spawn_lead(PCE_AV_CABLE, sys.position + Vector3(0.3, 0.3, -0.4))
+	multi.pick_up_object(lead.get_node("PlugA0") as RcaPlug)
+	await _wait(6)
+	await _phonos_to(lead, tv, RetroTV.Source.COMPOSITE_4, 3)
+	await _wait(30)
+	_check_eq(_which_input(tv, sys), RetroTV.Source.COMPOSITE_4, "the set files the console on the input its lead reaches")
+	_check_eq(sys.audio_speakers().get("left"), 0, "left on the left speaker")
+	_check_eq(sys.audio_speakers().get("right"), 1, "right on the right")
+
+
+func _r_pce_cd_dock() -> void:
+	var tv := _tv()
+	var pce := await _tg16()
+	var cd := await _nec_unit("pc_engine_cd", pce)
+	var own := _out_ports(pce)
+	var jacks := _out_ports(cd)
+	_ok(own[0] != null and jacks[0] != null and jacks[1] != null and jacks[2] != null,
+		"the console has its own phono OUTs and the CD-ROM² VIDEO, AUDIO L and AUDIO R")
+	if own[0] == null or jacks[0] == null:
+		return
+	for i in 3:
+		_ok(jacks[i] is DockAvPort and jacks[i].direction == RcaPort.Direction.OUT, "%s is a dock's OUT" % jacks[i].name)
+	_check_eq(jacks[1].channel, RcaPort.Channel.AUDIO_L, "the white is the left")
+	_check_eq(jacks[2].channel, RcaPort.Channel.AUDIO_R, "the red the right")
+	_ok(jacks[0].get_device() == null, "with no console docked, its jacks carry nothing")
+	_ok((jacks[0] as DockAvPort).save_owner() == cd, "and a lead in one is saved under the unit")
+	var local := cd.global_transform.affine_inverse() * jacks[0].global_transform
+	_ok(local.origin.z < -cd.size().z * 0.5 + 0.02 and local.basis.z.z < -0.99,
+		"the plain box wears them on its back, facing out (%s)" % local.origin)
+	# The console's own lead to COMPOSITE 1, the unit's to COMPOSITE 4.
+	var own_lead := await _lead([[0, own[0], _input_ports(tv, RetroTV.Source.COMPOSITE_1)[0]],
+		[1, own[1], _input_ports(tv, RetroTV.Source.COMPOSITE_1)[1]]])
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_1, "control: undocked, the console's own lead reaches the set")
+	var ins := _input_ports(tv, RetroTV.Source.COMPOSITE_4)
+	var unit_lead := await _lead([[0, jacks[0], ins[0]], [1, jacks[1], ins[1]], [2, jacks[2], ins[2]]])
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_1, "and the unit's lead, with nothing docked, adds nothing")
+
+	cd.get_socket().pick_up_object(pce)
+	await _wait(40)
+	_ok(pce.get_expansions().has(cd), "the console docks in the CD-ROM²")
+	_ok(pce.av_out_unit() == cd and ExpansionDockAv.carrier(cd) == pce, "and the unit carries its picture")
+	_ok(jacks[0].get_device() == pce, "its jacks are the console's now")
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_4,
+		"the set files the console on the input the UNIT's lead reaches, not its own lead's")
+	_ok(pce.connected_tv == tv, "and the console feeds that set")
+	_ok(pce.av_is_stereo(), "heard in stereo from the unit's L and R")
+	_check_eq(pce.audio_speakers().get("left"), 0, "left on the left speaker")
+	_check_eq(pce.audio_speakers().get("right"), 1, "right on the right")
+	var seat := (unit_lead as CompositeCable)._seat_of(unit_lead.get_node("PlugA0") as RcaPlug)
+	_ok(seat.get("owner") == cd and str(seat.get("port", "")) == "VideoOut", "a save names the unit's VideoOut", str(seat))
+	_ok(CompositeCable.port_named(cd, "VideoOut") == jacks[0], "and the name finds it again")
+
+	# The unit's lead pulled: the console's own lead still carries nothing while docked.
+	for c in 3:
+		await _unplug(unit_lead.get_node("PlugA%d" % c) as RcaPlug)
+	_check_eq(_which_input(tv, pce), -1, "docked, the console's own lead does not bring it back")
+
+	cd.get_socket().forget_object(pce)
+	cd.get_socket().drop_object()
+	await _wait(40)
+	_ok(pce.av_out_unit() == null and jacks[0].get_device() == null, "lifted off, the unit carries nothing")
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_1, "and the console's own lead reaches the set again")
+	_ok(own_lead != null, "the console's own lead stayed in")
+
+
+func _r_pce_cd_super_din() -> void:
+	# A mod's shell with a variant of its own sockets, as xenu.pcecd's "super" is.
+	var shell := "res://imported-assets/consoles/sega_32x/sega32x.glb"
+	ExpansionCatalog.drop_mod("test.pcecd")
+	var err := ExpansionCatalog.register_mod_shell("pc_engine_cd", {"shell": shell,
+		"size": Vector3(0.26, 0.09, 0.22),
+		"variants": {"super": {"dock_av": {"AvOut": {"connector": "pce_av_plug", "at": Vector3(0.05, 0.03, -0.11)}}}}},
+		"test.pcecd")
+	_check_eq(err, "", "a shell with a variant's own DIN registers")
+	var tv := _tv()
+	var pce := await _tg16()
+	var cd := await _nec_unit("pc_engine_cd", pce, "super")
+	var din := cd.get_node_or_null("AvOut") as RcaPort
+	_ok(din is DockMultiAvPort and din.connector == "pce_av_plug", "the super variant wears the DIN AV OUT")
+	_ok(cd.get_node_or_null("VideoOut") == null, "and not the Interface Unit's phonos")
+	var plain := await _nec_unit("pc_engine_cd", pce, "jp")
+	_ok(plain.get_node_or_null("VideoOut") is DockAvPort and plain.get_node_or_null("AvOut") == null,
+		"the jp unit keeps the row's phonos")
+	if din == null:
+		ExpansionCatalog.drop_mod("test.pcecd")
+		return
+	var local := cd.global_transform.affine_inverse() * din.global_transform
+	var sh := cd.get_node("Shell") as Node3D
+	_ok(local.origin.distance_to(sh.transform * Vector3(0.05, 0.03, -0.11)) < 0.0005, "at the shell's point")
+	var lead := await _spawn_lead(PCE_AV_CABLE, cd.position + Vector3(0.3, 0.3, -0.4))
+	din.pick_up_object(lead.get_node("PlugA0") as RcaPlug)
+	await _wait(6)
+	await _phonos_to(lead, tv, RetroTV.Source.COMPOSITE_4, 3)
+	await _wait(20)
+	_check_eq(_which_input(tv, pce), -1, "control: undocked, the DIN carries nothing")
+	cd.get_socket().pick_up_object(pce)
+	await _wait(40)
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_4, "docked, NEC's AV cable from the DIN brings the console")
+	_ok(pce.av_is_stereo(), "in stereo")
+	ExpansionCatalog.drop_mod("test.pcecd")
+
+
+func _r_pce_cd_dock_fields() -> void:
+	var shell := "res://imported-assets/consoles/sega_32x/sega32x.glb"
+	ExpansionCatalog.drop_mod("test.pcecd")
+	for bad: Variant in [{"X": {"connector": "genesis_av_plug"}}, {"X": {"connector": "composite_plug"}},
+			{"X": {"connector": "composite_plug", "channel": "video", "at": 3}}, ["X"]]:
+		var err := ExpansionCatalog.register_mod_shell("pc_engine_cd",
+			{"shell": shell, "size": Vector3(0.2, 0.1, 0.2), "dock_av": bad}, "test.pcecd")
+		_ok(not err.is_empty(), "refused: %s (%s)" % [bad, err])
+	_check_eq(ExpansionCatalog.shell_owner_of("pc_engine_cd"), "", "and nothing was registered")
+	_check_eq(ExpansionCatalog.dock_av_of("sega_32x"), {}, "the 32X has no dock sockets")
+	ExpansionCatalog.drop_mod("test.pcecd")
+
+
+## The AV Booster in a stand-in PC Engine's EXT BUS: VIDEO, AUDIO L and AUDIO R (the EXT
+## BUS carries the CPU's Audio-L and Audio-R).
+func _r_pce_av_booster() -> void:
+	var tv := _tv()
+	var pce := await _tg16()
+	await _wait(10)
+	var socket := pce.get_node_or_null(SystemExpansions.unit_socket_name("pce_ext_bus")) as XRToolsSnapZone
+	_ok(socket != null, "a PC Engine grows its EXT BUS socket")
+	var booster := await _nec_unit("pce_av_booster", pce)
+	var v := booster.get_node_or_null("VideoOut") as DockAvPort
+	var a := booster.get_node_or_null("AudioLOut") as DockAvPort
+	var r := booster.get_node_or_null("AudioROut") as DockAvPort
+	_ok(v != null and a != null and r != null and a.channel == RcaPort.Channel.AUDIO_L
+		and r.channel == RcaPort.Channel.AUDIO_R, "the booster has VIDEO, AUDIO L and AUDIO R")
+	_ok(booster.get_node_or_null("AudioOut") == null, "and no lone AUDIO")
+	if socket == null or v == null or r == null:
+		return
+	_ok(ExpansionDockAv.stereo(booster), "and is stereo")
+	var own := _out_ports(pce)
+	var own_lead := await _lead([[0, own[0], _input_ports(tv, RetroTV.Source.COMPOSITE_1)[0]]])
+	var ins := _input_ports(tv, RetroTV.Source.COMPOSITE_4)
+	var lead := await _lead([[0, v, ins[0]], [1, a, ins[1]], [2, r, ins[2]]])
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_1, "control: loose, the booster carries nothing")
+	_ok(socket.snap_filter.call(booster), "the EXT BUS takes the booster")
+	socket.pick_up_object(booster)
+	await _wait(40)
+	_ok(pce.get_expansions().has(booster) and pce.av_out_unit() == booster, "in, it carries the console")
+	_check_eq(_which_input(tv, pce), RetroTV.Source.COMPOSITE_4, "the set files the console on the booster's input")
+	_ok(pce.av_is_stereo(), "heard in stereo")
+	_check_eq(pce.audio_speakers().get("left"), 0, "left on the left speaker")
+	_check_eq(pce.audio_speakers().get("right"), 1, "right on the right")
+	_ok(own_lead != null and lead != null, "both leads stayed in")
+
+
+func _r_pce_ext_bus() -> void:
+	var pce := await _tg16()
+	await _wait(10)
+	var socket := pce.get_node_or_null(SystemExpansions.unit_socket_name("pce_ext_bus")) as XRToolsSnapZone
+	var booster := await _nec_unit("pce_av_booster", pce)
+	var cd := await _nec_unit("pc_engine_cd", pce)
+	if socket == null:
+		_ok(false, "the PC Engine has its EXT BUS socket")
+		return
+	socket.pick_up_object(booster)
+	await _wait(20)
+	_ok(not cd.get_socket().snap_filter.call(pce), "with a booster in its EXT BUS, the console does not dock in a CD-ROM²")
+	socket.forget_object(booster)
+	socket.drop_object()
+	await _wait(20)
+	_ok(cd.get_socket().snap_filter.call(pce), "the booster out, it docks")
+	cd.get_socket().pick_up_object(pce)
+	await _wait(20)
+	_ok(not socket.snap_filter.call(booster), "docked in a CD-ROM², its EXT BUS takes no booster")
+	cd.get_socket().forget_object(pce)
+	cd.get_socket().drop_object()
+	await _wait(20)
+	# A model without the connector grows no socket for it (a TurboGrafx-16's).
+	var model := pce.get_model()
+	_ok(model.has_unit_socket("pce_ext_bus"), "the stand-in box has the EXT BUS")
+	var items := SpawnCatalog.items_for("tg16")
+	_ok(items.any(func(i: Dictionary) -> bool: return str(i.get("spawn", "")).contains("pce_av_booster")),
+		"the PC Engine's card offers the AV Booster")
+	var cd_items := SpawnCatalog.items_for("tg-cd")
+	_ok(cd_items.any(func(i: Dictionary) -> bool: return str(i.get("spawn", "")) == "pce_av_cable"),
+		"the CD-ROM²'s card offers NEC's AV cable (the Super CD-ROM²'s DIN)")
+
+
+func _r_console_svideo_out() -> void:
+	const ID := "test.av:svideo_box"
+	SystemModelRegistry.drop_mod("test.av")
+	var err := SystemModelRegistry.register_mod_row(ID, {"platform": "pcfx", "label": "S-Video test",
+		"script": "res://Tests/fixtures/svideo_box_model.gd", "sockets": ["composite_plug", "svideo_plug"]}, "test.av")
+	_check_eq(err, "", "a console row with an S-VIDEO OUT registers")
+	var tv := _tv()
+	var sys := await _tg16(ID)
+	var sv := sys.get_node_or_null("SvideoOut") as SvideoPort
+	_ok(sv != null and sv.direction == RcaPort.Direction.OUT, "the console builds an S-VIDEO OUT")
+	var items := SpawnCatalog.items_for("pcfx")
+	_ok(items.any(func(i: Dictionary) -> bool: return str(i.get("spawn", "")) == "svideo_cable"),
+		"its card offers the S-Video Cable")
+	if sv == null or tv.svideo_port() == null:
+		SystemModelRegistry.drop_mod("test.av")
+		return
+	var video := sys.get_node("VideoOut") as Node3D
+	_ok(sv.global_transform.basis.z.normalized().dot(video.global_transform.basis.z.normalized()) > 0.99,
+		"on the phono row's face, facing out")
+	var lead := await _spawn_lead(SVIDEO_CABLE, sys.position + Vector3(0.3, 0.3, -0.4))
+	sv.pick_up_object(lead.get_node("PlugA0") as RcaPlug)
+	await _wait(6)
+	tv.svideo_port().pick_up_object(lead.get_node("PlugB0") as RcaPlug)
+	await _wait(30)
+	_check_eq(_which_input(tv, sys), RetroTV.Source.SVIDEO, "the set files the console on its S-Video input")
+	_ok(sys.connected_tv == tv, "and the console feeds that set")
+	SystemModelRegistry.drop_mod("test.av")

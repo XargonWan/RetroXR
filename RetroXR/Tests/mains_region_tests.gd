@@ -113,7 +113,7 @@ func _test_plug_meshes() -> void:
 	var room := Node3D.new()
 	add_child(room)
 	for token: String in MainsRegions.CORDS:
-		var cord := (ScenePersistence.LEAD_SCENES[token] as PackedScene).instantiate() as PowerCord
+		var cord := ScenePersistence.load_scene(ScenePersistence.LEAD_SCENES[token]).instantiate() as PowerCord
 		room.add_child(cord)
 		var plug := cord.wall_plug as PowerPlug
 		var socket_id := ""
@@ -130,13 +130,15 @@ func _test_plug_meshes() -> void:
 		var stray := 0
 		var checked := 0
 		var holes: Array = SPECS.SOCKETS[socket_id]["holes"]
-		for v: Vector3 in tip.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]:
-			if v.z <= 0.0005:
-				continue
-			var at := seat * (tip.transform * v)
-			checked += 1
-			if not _in_holes(Vector2(at.x, at.y) * 1000.0, holes):
-				stray += 1
+		# Every surface: a plug model's pins are a surface of their own.
+		for i in tip.mesh.get_surface_count():
+			for v: Vector3 in tip.mesh.surface_get_arrays(i)[Mesh.ARRAY_VERTEX]:
+				if v.z <= 0.0005:
+					continue
+				var at := seat * (tip.transform * v)
+				checked += 1
+				if not _in_holes(Vector2(at.x, at.y) * 1000.0, holes):
+					stray += 1
 		_ok(checked > 0 and stray == 0, "mesh/%s's pins land in %s's holes (%d of %d out)"
 			% [token, socket_id, stray, checked])
 		port.queue_free()
@@ -163,7 +165,7 @@ func _in_holes(p: Vector2, holes: Array) -> bool:
 
 ## The connector at a cord's wall end, from its scene.
 func _cord_plug(token: String) -> String:
-	var cord := (ScenePersistence.LEAD_SCENES[token] as PackedScene).instantiate()
+	var cord := ScenePersistence.load_scene(ScenePersistence.LEAD_SCENES[token]).instantiate()
 	var plug := str(cord.get_node("WallPlug").get("connector"))
 	cord.free()
 	return plug

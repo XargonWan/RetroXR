@@ -133,6 +133,27 @@ func on_power_off() -> void:
 		_power_slider.set_value_no_signal(0.0)
 
 
+## A key reached this machine's core: `retrok` is libretro's RETROK_* code, `down` true for the press
+## and false for the release. Called from RetroSystem._core_key, which EVERY key to the core passes
+## through, whatever sent it -- the player's real keyboard bound to this machine (PhysicalKeyboard), a
+## RetroKeyboard or KeyboardReceiver in its port, a menu's tapped keys, or this model pressing one of
+## its own keys by calling the host's `_core_key(code, down)`. Only state changes arrive (a held key's
+## auto-repeat does not), and every press is followed by its release, even on unbind, focus loss,
+## power off and despawn. A model with keys of its own moves the matching key here; it must only
+## animate, never call `_core_key` back (the host ignores such a call's echo, so it cannot loop, but the
+## key would reach the core twice). Netplay: it fires on the machine whose keyboard typed it, not on the
+## other peers'.
+func on_core_key(_retrok: int, _down: bool) -> void:
+	pass
+
+
+## True for hardware with a keyboard of its own (the Odyssey 2's membrane, a home computer's
+## case): the machine's menu then offers "Physical Keyboard", to type on it with the player's real
+## one. A SystemInfo `computer` system offers it whatever its model says.
+func builtin_keyboard() -> bool:
+	return false
+
+
 # --- power SLIDE switches ----------------------------------------------------
 #
 # Several consoles power on with a slide, not a push: the Genesis rocker travels
@@ -346,6 +367,13 @@ func captive_controller_rests() -> Array[Transform3D]:
 	return []
 
 
+## Whether each rest is also a well the pad snaps back into when let go. False for a
+## console with no place to keep its pads (a Channel F's lie beside it): they start at
+## their rests and fall where they are dropped.
+func captive_controller_wells() -> bool:
+	return true
+
+
 ## The path each of those cords takes while its pad is at rest, in this model's
 ## own frame, as a PackedVector3Array running from the pad's cable boss to the
 ## console's cord exit. One entry per captive controller; [] leaves every cord to
@@ -426,6 +454,18 @@ func get_video_channels() -> Array:
 ## repositioned by configure_buttons() is the discoverable way to power them.
 func has_start_stop_button() -> bool:
 	return not is_handheld()
+
+
+## How THIS model loads discs, when it is not how its platform does: a
+## MediaDimensions.LOADER_TRAY for a top-loading lid on a slot-loading platform
+## (the PlayStation 3 Super Slim, CECH-4000, on `ps3`), LOADER_SLOT for the
+## reverse. -1 (the default) keeps the platform's (MediaDimensions.disc_loader).
+## Read once, as the console builds its drive; a cartridge platform ignores it.
+## A lid model then drives its lid as any lid console does: play_open/play_close
+## from the OPEN button, or a VRHinge/VRSlider of its own reporting through
+## RetroSystem.request_tray_state (has_eject_button false for one with no button).
+func disc_loader() -> int:
+	return -1
 
 
 ## Whether the cabinet's generic OPEN/EJECT button should appear on a system that
@@ -621,6 +661,22 @@ func headphone_jack() -> Dictionary:
 ## unless this says otherwise. Asked once the shell is in.
 func phones_with_av_ports() -> bool:
 	return false
+
+
+## Where this shell's S-VIDEO OUT is, or {} for hardware without one (the default).
+##
+## `{"position": Vector3, "normal": Vector3}` in THIS node's frame: the middle of the
+## socket's mouth on the shell's face and that face's outward normal, as
+## headphone_jack(). Optional: `up` (the key's side, default +Y), `proud` (how far off
+## the face the zone stands, where the S-Video plug's nose stops; default 0) and `drawn`
+## (whether the shell moulds the socket; default has_baked_shell(): the socket's own
+## model is drawn only on a stand-in). SystemAvPorts.build_svideo builds an SvideoPort
+## OUT named "SvideoOut" there, on hardware that wears A/V sockets
+## (av_port_channels): the game's S-Video Cable from it to a set's S-VIDEO IN carries
+## the picture, the machine's phono AUDIO L / R the sound. List "svideo_plug" in the
+## row's `sockets`. The PC-FX's.
+func svideo_out_jack() -> Dictionary:
+	return {}
 
 
 ## Where this shell's EXT.2 accessory socket is, or {} for hardware without one.
@@ -901,6 +957,15 @@ func place_builtin_ethernet_port(port: Node3D) -> void:
 	port.rotation = Vector3(PI, 0.0, 0.0)
 
 
+## The ExpansionCatalog ids of the units this shell has built in. Any console model can
+## list them, for any unit that plugs into a socket on that console. For example, an N64
+## clone with the Expansion Pak's memory on its board returns ["expansion_pak"]. The
+## console builds no socket for these units, and the core options count them as
+## installed. The default list is empty.
+func builtin_expansions() -> Array[String]:
+	return []
+
+
 func build_disc_slit(_host: Node3D, _systemid: String) -> void:
 	pass
 
@@ -989,6 +1054,22 @@ func expansion_foot(aabb: AABB) -> Vector3:
 	return Vector3(0.0, aabb.position.y, 0.0)
 
 
+## Whether this console has the connector a unit's own socket stands for
+## (ExpansionCatalog's row `socket`). True by default: every console of the platform
+## grows it. A model of a console without it says false, and grows no socket: the
+## TurboGrafx-16 has no PC Engine EXT BUS ("pce_ext_bus", the AV Booster's).
+func has_unit_socket(_socket_id: String) -> bool:
+	return true
+
+
+## Whether a fresh console of this model comes with the default occupant of a unit
+## socket in it (ExpansionCatalog.default_occupant_for). True by default. A model
+## whose shell already draws that unit as part of its case says false: the game's
+## own Dreamcast, whose case has the modem molded on (dreamcast_model.gd).
+func seeds_unit_occupant(_socket_id: String) -> bool:
+	return true
+
+
 ## Place a socket of a unit's own (ExpansionCatalog's row `socket`), which RetroSystem
 ## builds on the roof like the shared one. A model whose shell has the real opening
 ## puts it there (a Saturn's Video CD Card goes in behind its battery door); one
@@ -1007,6 +1088,53 @@ func configure_unit_socket(socket_id: String, socket: Node3D) -> void:
 	ExpansionPort.seat_through_back(zone,
 		ExpansionCatalog.socket_size(str(host.get("systemid")), socket_id),
 		Vector3(center.x, center.y, box.position.z))
+
+
+# ── media kinds and the sockets of units on a lead ─────────────────────────────
+
+## The media kinds (MediaForm.KIND_*) this console's OWN slot takes, for a machine
+## whose games came on several media and whose slot is for one of them: a
+## Commodore 64 model's cartridge port is ["cart"], and its tapes and disks go
+## into a Datasette and a 1541 on their leads. Empty, the default, takes every
+## kind, as every console did before (the PC tower stand-in seats any C64 piece in
+## its 5.25-inch drive, so a bare C64 plays every game). Read by
+## RetroSystem.accepts_media.
+func accepted_media_kinds() -> Array:
+	return []
+
+
+## Place the socket a unit on a lead (ExpansionCatalog MOUNT_LEAD, its row's
+## `lead_connector`) plugs into: the Datasette's cassette edge, the 1541's serial
+## DIN. `socket` is a UnitLeadPort, a child of the console, whose +Z points out of
+## the socket's mouth (the way a plug arrives from) and +Y to the plug's key. A
+## model whose shell has the socket puts it there, most simply with
+## place_lead_socket_at(socket, its anchor empty). The default spreads them along
+## the middle of the back panel, one per connector, `index` of `count` from the left
+## as the console is seen from behind.
+func configure_lead_socket(_connector: String, socket: Node3D, index: int = 0, count: int = 1) -> void:
+	var host := socket.get_parent()
+	if host == null or not host.has_method("body_aabb"):
+		return
+	var box: AABB = host.call("body_aabb")
+	if box.size.x <= 0.0:
+		return
+	var c := box.get_center()
+	var pitch := minf(0.05, box.size.x / float(count + 1))
+	var x := c.x + (float(index) - float(count - 1) * 0.5) * pitch
+	# +Z out of the back: the plug arrives from behind and goes in toward the front.
+	socket.transform = Transform3D(Basis(Vector3.UP, PI), Vector3(x, c.y, box.position.z))
+
+
+## Put a lead socket on an anchor empty of this model's shell whose +Z is the way
+## the plug goes IN (RetroXR-models' convention: the C64's CassetteAnchor and
+## SerialAnchor, "the plug goes in along +Z, its key up"). The socket faces the
+## other way, out of the mouth, with the same up.
+func place_lead_socket_at(socket: Node3D, anchor: Node3D) -> void:
+	var host := socket.get_parent() as Node3D
+	if host == null or anchor == null or not anchor.is_inside_tree():
+		return
+	var rel := host.global_transform.affine_inverse() * anchor.global_transform
+	socket.transform = Transform3D(rel.basis.orthonormalized() * Basis(Vector3.UP, PI), rel.origin)
 
 
 ## The slot this model's expansion-bay cover goes into, or null on a model with

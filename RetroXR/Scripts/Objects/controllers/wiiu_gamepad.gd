@@ -16,6 +16,8 @@
 ## and right voices posed at the two slots by the bottom corners.
 ## And its NFC touchpoint below the D-pad (NfcZone): an amiibo set on it is the
 ## console's tag.
+## And its stylus, in its silo in the top edge: taken out (Stylus), its tip works
+## the touch screen as a fingertip does, and let go near the silo it goes back in.
 class_name WiiUGamePad
 extends WiiUWirelessPad
 
@@ -39,6 +41,21 @@ const CHARGE_OFF := Color(0.12, 0.1, 0.08)
 ## (-85, 24) mm (RetroXR-models params.py "nfc"); this box's D-pad sits lower, so
 ## its mark does too, and a model's dressing moves it.
 const NFC_AT := Vector3(-0.085, BODY.y * 0.5, 0.045)
+## The stylus in its silo, as the scan has it (RetroXR-models nintendo/wiiu/gamepad
+## params `stylus`: the mouth at x 83 mm in the top edge, 6 mm behind the middle,
+## 95 mm long, r 2.6): it goes in along +Z. The scan's mod model carries its own
+## (`Stylus` and `StylusBay`) at the same place.
+const STYLUS_X := 0.083
+const STYLUS_Y := -0.006
+const STYLUS_LEN := 0.095
+const STYLUS_R := 0.0026
+## How far its head stands out of the top edge, to be seen and taken (as the DS
+## stand-in's does).
+const STYLUS_OUT := 0.002
+const STYLUS_COLOR := Color(0.90, 0.906, 0.894)
+## On the stand-in's own stylus and silo mouth: a model dressed over it that
+## brings its own (a mod's shell) has them taken away, or the dock could find ours.
+const STAND_IN_STYLUS := &"_stand_in_stylus"
 ## The two speakers' slots on the face, left and right (RetroXR-models
 ## nintendo/wiiu/gamepad params `smalls`: x +-84.4, 54.1 below the middle, the scan).
 const SPEAKER_X := 0.0844
@@ -61,6 +78,8 @@ var _axes_android := false
 var _speakers: Array[Marker3D] = []
 var _speaker_voices: Array[int] = [-1, -1]
 var _speaker_gains: Array[float] = [-1.0, -1.0]
+## Without Meta XR Audio: the player the GamePad's sound plays on, between the slots.
+var _fallback_speaker: DeviceSpeaker = null
 ## The Libretro node asked for stereo, so it is asked once.
 var _stereo_lib: Node = null
 var _mx: Object = null
@@ -145,6 +164,33 @@ func _build_model() -> void:
 	_nfc = NfcTouchZone.new()
 	_nfc.position = NFC_AT
 	add_child(_nfc)
+	# The stylus in its silo, tip first along +Z: Stylus.dock takes the mesh
+	# named Stylus out as a pickable, and the tip is its end farthest from
+	# StylusBay, the silo's mouth.
+	var stylus := MeshInstance3D.new()
+	stylus.name = "Stylus"
+	var rod := CylinderMesh.new()
+	rod.top_radius = STYLUS_R * 0.45
+	rod.bottom_radius = STYLUS_R
+	rod.height = STYLUS_LEN
+	rod.radial_segments = 12
+	rod.rings = 1
+	# Its origin at the HEAD, as the scan's stylus has it: the dock seats the
+	# stylus's cradle at the mesh's origin and a hand takes it within 4 cm of
+	# there (Stylus.WELL_REACH). From the cylinder's middle that ball sat 2 cm
+	# inside the top edge, over the right stick, and never reached the silo.
+	stylus.mesh = _from_its_base(rod, _mk_mat(STYLUS_COLOR, 0.35))
+	# The cylinder's +Y (its narrow top, the tip) turned to +Z, into the body;
+	# the head 2 mm out of the top edge.
+	stylus.transform = Transform3D(Basis(Vector3.RIGHT, PI * 0.5),
+		Vector3(STYLUS_X, STYLUS_Y, -BODY.z * 0.5 - STYLUS_OUT))
+	stylus.set_meta(STAND_IN_STYLUS, true)
+	model.add_child(stylus)
+	var bay := Node3D.new()
+	bay.name = "StylusBay"
+	bay.position = Vector3(STYLUS_X, STYLUS_Y, -BODY.z * 0.5)
+	bay.set_meta(STAND_IN_STYLUS, true)
+	model.add_child(bay)
 	var label := Label3D.new()
 	label.name = "SyncLabel"
 	label.text = "SYNC"
@@ -176,6 +222,66 @@ func _ready() -> void:
 	_off_mat.roughness = 0.08
 	_off_mat.metallic_specular = 0.8
 	_screen.set_surface_override_material(0, _off_mat)
+	# Deferred: a mod dresses the model as the pad enters the tree, and the
+	# stylus taken out must be the dressed model's.
+	_dock_stylus.call_deferred()
+
+
+var _stylus: Stylus = null
+
+
+## `shape` as one surface of `mat`, moved up so its base (its -Y end) is the origin.
+static func _from_its_base(shape: PrimitiveMesh, mat: Material) -> ArrayMesh:
+	var arrays := shape.get_mesh_arrays()
+	var verts := arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+	var lift := Vector3(0.0, shape.get_aabb().size.y * 0.5, 0.0)
+	for i in verts.size():
+		verts[i] += lift
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var out := ArrayMesh.new()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	out.surface_set_material(0, mat)
+	return out
+
+
+## Take the stylus out of the model's silo as a pickable (Stylus.dock), or
+## build it again. The stand-in's own goes when a dressing brought its own.
+func _dock_stylus() -> void:
+	if not is_inside_tree():
+		return
+	var model := get_node_or_null("Model") as Node3D
+	if model == null:
+		return
+	var dressed := false
+	for node: Node in model.find_children("Stylus", "MeshInstance3D", true, false):
+		if not node.has_meta(STAND_IN_STYLUS):
+			dressed = true
+	if dressed:
+		for part: String in ["Stylus", "StylusBay"]:
+			var mine := model.get_node_or_null(part)
+			if mine != null and mine.has_meta(STAND_IN_STYLUS):
+				model.remove_child(mine)
+				mine.free()
+	Stylus.undock(_stylus)
+	_stylus = Stylus.dock(self, model)
+	if _stylus == null:
+		print("[WiiU] %s: no stylus in its model" % name)
+	else:
+		print("[WiiU] %s: stylus from the %s model" % [name, "dressed" if dressed else "stand-in"])
+
+
+func stylus() -> Stylus:
+	return _stylus if is_instance_valid(_stylus) else null
+
+
+func _notification(what: int) -> void:
+	# Here and not in _exit_tree, which the pads above this class have.
+	if what == NOTIFICATION_EXIT_TREE:
+		Stylus.undock(_stylus)
+		_stylus = null
+	elif what == NOTIFICATION_ENTER_TREE and is_node_ready():
+		# Back in the tree (it is never only moved): its stylus with it.
+		_dock_stylus.call_deferred()
 
 
 func on_plugged_in(system: RetroSystem, port_index: int) -> void:
@@ -196,6 +302,8 @@ func on_unplugged() -> void:
 	if _touch != null:
 		_touch.queue_free()
 		_touch = null
+	if _fallback_speaker != null:
+		_fallback_speaker.release()
 	_show_off()
 
 
@@ -358,6 +466,16 @@ func touch_feel_system() -> Node:
 func _update_speaker(libretro: Node) -> void:
 	if not libretro.has_method("GetControllerAudioVoiceId"):
 		return
+	# Without Meta XR Audio the GamePad's sound plays on a player of its own between
+	# the two slots: still the GamePad's, never the television's, so it plays on
+	# with the set switched to another input, as the console's separate GamePad
+	# stream does. With the SDK the voices below carry it and this stays silent.
+	if _fallback_speaker == null and _speakers.size() == 2:
+		_fallback_speaker = DeviceSpeaker.ensure(self, "SpeakerFallback",
+			(_speakers[0].position + _speakers[1].position) * 0.5)
+	if _fallback_speaker != null:
+		_fallback_speaker.claim(libretro, DeviceSpeaker.LOCATION_CONTROLLER, _port_index, 0,
+			_connected_system, "Wii U GamePad (port %d)" % _port_index)
 	var stereo := libretro.has_method("SetControllerAudioStereo")
 	if stereo:
 		libretro.SetControllerAudioStereo(_port_index, 0, true)

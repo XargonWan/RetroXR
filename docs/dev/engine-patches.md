@@ -2,6 +2,74 @@
 
 Moved verbatim out of `CLAUDE.md` on 2026-09-18; `CLAUDE.md` keeps the summary and links here.
 
+### Godot 4.8 (2026-12-04): the engine every build ships now
+
+The project moved to 4.8 on 2026-12-04. The engine is upstream 4.8 RC 2 (`5ba7e0ac41`, 2026-12-04;
+merged into the branch, not rebased, so every `ENGINE_COMMIT` an older RetroXR names stays reachable) plus the 25 commits in `docs/patches/godot-4.8/series`, on
+branch `retroxr-4.8` of RetroXR/godot; `Tools/engine/ENGINE_COMMIT` pins its head (`f7b1e4315d`). Everything
+below about the 4.7.2 patches still describes what each one does; how the 4.8 set differs:
+
+- **Carried over unchanged** (12): the discardable scene buffers and their subsampled twins, every clear
+  attachment, the pipeline-cache size, the shader group saved from its last variant, the RD handed back at
+  `finish()`, `tick()`/`pre_draw()` queued to the render thread, the pool releasing callables before the
+  languages finish, the inline shader compile on a pool thread, the pump thread, opaque near first, the
+  shadow atlas, and the GDScript null native call.
+- **Adapted** (4): **VRS** keeps upstream's every-frame refresh for an XR map (upstream `e27f952ac4`) and
+  re-arms only `VRS_TEXTURE`, RetroXR's "Godot" foveation (Meta's map is the runtime's own and never copied;
+  the game has used only Meta's since 2026-12-05, so the patch no longer has a caller in RetroXR);
+  **the direct render target** moved its shader flag to a free bit and clears in linear, as 4.8 converts the
+  clear color earlier; **the sky pass** follows it; **the shader cache save** merged with 4.8's parallel
+  cache loading.
+- **New** (8): `shader-cache-load-inline-on-pool-thread` (4.8 loads shader caches as pool tasks, which would
+  bring the boot deadlock back); the two **quit hangs** found on 4.8 and present in 4.7.2 too
+  (`worker-pool-languages-exit`: a render-thread pipeline compile posted while the script languages exit;
+  `resource-loader-abandoned-load`: a dangling "current load" after a load abandoned at cleanup), 40/40
+  clean quits after 3 hangs in ~25; **64 MiB VMA blocks** (`vma-64mib-blocks`, Android `Graphics`
+  1,374 -> ~1,020 MB on a Quest 3); **the XR viewport's own color buffer freed** while the swapchain image
+  overrides it (`xr-viewport-color-release`, two 2940x3080 layers, -70 to -140 MB); and
+  `etcpak-android-default`, which replaces `etc2-encoder-android` with upstream's own
+  `etcpak_export_templates` option, defaulted on for Android (`performance.md`, "The three engine changes");
+  and `worker-pool-pre-exit-wake`, a THIRD quit hang: `_switch_runlevel()` wakes each worker once, so one
+  that woke while a task was still queued did not count itself idle and, the task taken by another, slept
+  uncounted for ever (`exit_languages_threads()` waiting with both queues empty, 6 of 20 counted, read in
+  cdb). The thread that counts itself with the queues empty now wakes every uncounted one. Texture
+  streaming made it common (`seat_tests` hung 1 run in ~6 at six at a time); 72/72 clean quits after.
+  And `staging-block-rows` (2026-12-05, the 24th): `_texture_initialize` reserved `pitch * height` of upload
+  staging for a block-compressed level, `block_h` times its data (four times for BC7 / ETC2 RGBA8 / ASTC 4x4;
+  upstream has the same line), so a 2048 x 2048 texture's transfer worker kept a 32 MiB staging buffer where
+  8 MiB holds it. On a desk with Windows' free page lists empty that was one or two frames of 85-125 ms as a
+  menu page filled (`performance.md`, "Hitches as a game list opens with Live 3D tiles"); on any platform it
+  is host memory held for nothing. Measured on the desktop only.
+- **Dropped**, upstream has them: the four backported fixes, `safe-numeric-constexpr`, the Perfetto script
+  tracer.
+  And `xr-swapchain-size-sync` (2026-12-07, the 25th): upstream `e27f952ac4` keeps the main swapchain when the
+  recommended size shrinks, and `OpenXRAPI::process()` mirrors that by only GROWING the main thread's copy of its size
+  (`main_swapchain_size`, what `get_render_target_size()` answers off the render thread). But `pre_draw_viewport()`
+  also remakes the swapchain when subsampled images switch on or off, at the recommended size of the moment, which can
+  be SMALLER: an eye buffer below 1x (RetroXR's Eye Buffer 85%) applied as Meta foveation starts. The main thread went
+  on sizing the XR viewport at the old size and `draw_viewports()` skipped every frame for good (`XR viewport has not
+  been resized to the XR render target size yet`, 2,527 times in a player's log): a black headset at 72 fps with the
+  game running behind it, from v0.17.0 (the move to 4.8). 4.7.2 remade the swapchain whenever the size changed and both
+  threads used the recommended size, so they never parted. `create_main_swapchains()` now records the size it made under
+  a mutex and `process()` adopts a newly made size before its grow check. A player stuck on it gets in once with
+  `vrsprobe.cfg` `{"boot_eye_buffer": 1.0}` in the data folder (read once, deleted) and sets Eye Buffer to 100%.
+
+**Versions.** Our builds say `4.8.rc.custom_build.<hash>`, so the editor's export templates live in
+`%APPDATA%/Godot/export_templates/4.8.rc/` (copy `~/godot/bin/android_source.zip` and the two APKs there after
+`target=template_release generate_apk=yes`) and `android/.build_version` reads `4.8.rc`. CI uses the official
+RC 2 editor and templates (`4.8.rc2`, from `godotengine/godot-builds`: only stable releases are on
+`godotengine/godot`) and lays our engine over them as before. That pairing holds because the formats an
+export writes are RC 2's own: the pack format is still 4, scripts tokenize the same,
+and exports convert text scenes to binary. One thing did: RC 1 saves a text scene with metadata as
+`format=5` and upstream reverted that after RC 1, so a scene saved by the OFFICIAL RC 1 editor can be
+unreadable to ours (RC 2 has the revert). Edit the project only with ours (CLAUDE.md, "Godot binary"). When 4.8 is stable, merge the stable
+release into `retroxr-4.8` (as RC 2 was) so CI and the engine are one version again.
+
+The engine was tested before the move on the desktop (145/147 suites, the bedroom identical to 4.7.2 under
+Forward+ and Mobile) and on a Quest 3 in the player's own Chicago room (four boots with streaming off and on;
+the frame drawn as before). Texture streaming is ON since 2026-12-04, the model textures imported with the
+streamed importer (`performance.md`, "Texture streaming").
+
 ### Desktop releases ship it too (2026-11-18)
 
 Until then only the Quest ran the patched engine; Windows, Linux and macOS exported with the stock 4.7.2

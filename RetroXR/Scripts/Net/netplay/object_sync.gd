@@ -426,6 +426,13 @@ func _capture_room_state(root: Node) -> Array:
 			continue
 		out.append({"path": str(root.get_path_to(door)), "kind": "door",
 			"value": door.get_angle_deg(), "latched": door.is_latched()})
+	# ...and the ones that slide: the same record, its value how far open (0..1).
+	for node: Node in get_tree().get_nodes_in_group(VRSlidingDoor.GROUP):
+		var slider := node as VRSlidingDoor
+		if slider == null or not root.is_ancestor_of(slider) or not slider.is_room_door():
+			continue
+		out.append({"path": str(root.get_path_to(slider)), "kind": "door",
+			"value": slider.get_open_fraction(), "latched": not slider.is_open()})
 	return out
 
 
@@ -1057,6 +1064,7 @@ const EV_NODE_KEYS := {
 	NetEvents.Event.EV_BOOK_PAGE:       ["book"],
 	NetEvents.Event.EV_BOOK_SIZE:       ["book"],
 	NetEvents.Event.EV_BOOK_HALF:       ["book"],
+	NetEvents.Event.EV_BOOK_DIRECTION:  ["book"],
 	NetEvents.Event.EV_MEMCARD_INSERT:  ["sys", "card"],
 	NetEvents.Event.EV_MEMCARD_REMOVE:  ["sys"],
 	NetEvents.Event.EV_TRAY:            ["sys"],
@@ -1291,6 +1299,8 @@ func _dispatch_event(kind: NetEvents.Event, args: Dictionary) -> void:
 			args["book"].set("size_scale", float(args.get("scale", 1.0)))
 		NetEvents.Event.EV_BOOK_HALF:
 			args["book"].set("half_page_mode", bool(args.get("on", false)))
+		NetEvents.Event.EV_BOOK_DIRECTION:
+			args["book"].set("reading_direction", clampi(int(args.get("direction", 0)), 0, 1))
 		NetEvents.Event.EV_MEMCARD_INSERT:
 			args["sys"].restore_memory_card(args["card"], _memcard_slot_of(args))
 		NetEvents.Event.EV_MEMCARD_REMOVE:

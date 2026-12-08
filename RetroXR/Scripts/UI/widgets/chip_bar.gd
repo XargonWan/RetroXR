@@ -145,6 +145,18 @@ func _with_arrows(scroll: ScrollContainer, height: int) -> HBoxContainer:
 
 
 func _chip(key: String, text: String, icon: Texture2D, sub: bool, on_press: Callable) -> Button:
+	var btn := plain_chip(text, icon, sub)
+	# Release mode, and the bar sets which chip is on: a Viewport2Din3D click can
+	# arrive as two presses, which would toggle a self-toggling chip back off.
+	btn.pressed.connect(func() -> void: on_press.call())
+	_chips[("sub:" if sub else "") + key] = btn
+	return btn
+
+
+## One chip as the bar draws it, for a row of them that is not a TabContainer's
+## (the Books tab's two sources). Whoever makes it says which is on
+## (`set_pressed_no_signal`), as the bar does for its own.
+static func plain_chip(text: String, icon: Texture2D = null, sub := false) -> Button:
 	var btn := Button.new()
 	btn.theme_type_variation = &"Chip"
 	btn.text = text
@@ -155,13 +167,13 @@ func _chip(key: String, text: String, icon: Texture2D, sub: bool, on_press: Call
 	if sub:
 		btn.add_theme_font_size_override("font_size", SUB_FONT)
 	if icon != null:
+		# NOT expand_icon: an expanded icon is left out of the button's minimum
+		# size, and a chip is only as wide as its word, so the RomM and Kavita
+		# logos were drawn zero pixels wide. icon_max_width alone scales the logo
+		# to the chip's height, and the chip grows to hold it.
 		btn.icon = icon
-		btn.expand_icon = true
 		btn.add_theme_constant_override("icon_max_width", height - 12)
-	# Release mode, and the bar sets which chip is on: a Viewport2Din3D click can
-	# arrive as two presses, which would toggle a self-toggling chip back off.
-	btn.pressed.connect(func() -> void: on_press.call())
-	_chips[("sub:" if sub else "") + key] = btn
+		btn.add_theme_constant_override("h_separation", 8)
 	return btn
 
 

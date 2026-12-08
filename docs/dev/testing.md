@@ -107,6 +107,7 @@ debug build, 2026-08-27 — all passing):
 |---|---|---|---|
 | `netplay_tests` | 685 | 32 s | the whole lockstep stack, two NetworkManagers deep (§2f) |
 | `romm_tests` | 312 | 17 s | the pure-logic half of the RomM stack |
+| `keyboard_binding_tests` | 54 | 12 s | the real keyboard bound to a machine or a RetroKeyboard (`PhysicalKeyboard`, gamepad-desktop.md): offered only for computers/keyed models in XR, a key reaches only that machine's core (`core_key_sink`) and its model's `on_core_key`, echoes and double presses send nothing, every key released on unbind / power off / focus loss / pause / leaving the tree / unplug, one keyboard one target, the model's own keys heard without a loop, the board's caps sink, the capture path heard too, saved and restored |
 | `binding_tests` | 254 | 12 s | which control map a platform resolves to, and the keys a scope is said to have without the InputMap being touched (`DesktopBindings.display_name_for_system`, the same layers as `apply_for_system`) |
 | `object_sync_tests` | 127 | 8 s | the shared-room network layer, 2–3 real ENet peers |
 | `scene_tests` | 247 | 20 s | SceneManager and the save gates around it. `cartbody/`: a restored cartridge's body GLB comes in through `ModelWarmer.acquire` before the cartridge is built (it loads synchronously in `_ready`; cold, an N64 cart was a 625 ms frozen frame on a Quest). Mutation-tested: drop the restore's cartridge branch and it fails. `curtain/`: a slot loaded into the room already standing goes up under the loading screen (owner `slot_load`), stays covered until the load hands back, shares one screen between two overlapping loads, and raises nothing for Clean Room or a slot that will not read. Mutation-tested, 3 breaks. `multitap/`: a real SNES with the multitap in its second port and pads in sockets 1 and 3, saved, cleared and loaded: the tap comes back plugged in, at its SELECT setting, each pad in its socket and players 2 and 4 again, the console's first port still empty. A tap's entry (`retro_multitap`) owns its sockets, so a pad in one saves NO console port: the console files that pad under the port the tap fans out to, which is also one of its own sockets, and it came back plugged into the console (into its FIRST port, the tap's being taken). The tap's port is found by its PLUG (`cabinet_port_of_plug`), because at 5P the port's holder is the pad in socket 1. Mutation-tested, 4 breaks. |
@@ -163,6 +164,7 @@ debug build, 2026-08-27 — all passing):
 | `speaker_tests` | 130 | 38 s | the surround rig (§2r): both cabinets' facing, the cabinet's own socket, a lead on each of the set's six outputs, the fold-down and its gains, the AUDIO OUTPUT key, the 1.2 m and 1 m stands, and the save round trip |
 | `xbox_tests` | 176 | 13 s | the Xbox (§2u): every table that makes `xbox` a machine (descriptor, disc/tray, ScreenScraper id, the Systematic art, the overlay `.info` and its BARE firmware paths), a core with a branch and no release, and lifting one game's saves off the shared hard disk — `Qcow2Image`, `FatxVolume`, `XboxDisc`, the deterministic archive. Builds every fixture itself (a sparse 8 GB qcow2, fragmented FATX chains, an XISO whose tree makes `default.xbe` a left turn). `unit/` is the Memory Unit's FATX, read AND written — the round trip is the oracle (a save put in comes out byte for byte), a 40-file save GROWS its folder past a 2 KB cluster's 32 entries, a delete gives all its room back, and a hard-disk lift inserts into a unit. `slots/` spawns a real pad and console: both of a pad's slots, which pads take a unit, staging into `memory_unit_port<N>[b].img`, every empty slot switched OFF, a drain that goes to the unit that FILLED the file and refuses one cut off inside a save. It writes two images into the REAL `save/memcards/xbox_mu/` under `__xbox_selftest_*` and removes exactly those. `torn/` is the point: each corruption must fail the WHOLE lift, and its unbroken-disk control is what proves the fixture lifts at all — a `PackedByteArray` read from a `Dictionary` is a copy, and poking one silently does nothing |
 | `seventh_gen_tests` | 71 | 4 s | the PlayStation 3 and the Xbox 360 (§2u′): every table that makes `ps3` and `xbox360` machines (descriptor, slot / front tray, Blu-ray vs DVD pitch, ScreenScraper 59/33, the Systematic art, RA unsupported, RomM slugs, the recommended core), the hand-copied `.info` files renamed to our ids, the PUP's BARE path. `folders/` builds a shelf of PS3 dumps under `user://__seventh_gen_selftest`: one row per folder, `PS3_DISC.SFB` preferred over an update `.pkg` named to sort first (a first-match scan goes red), and `index_by_basename` keying by `content_stem` (the old file-stem key folds four games into three) |
+| `psvita_tests` | 56 | 3 s | the PlayStation Vita (§2u‴): every table that makes `psvita` a machine, the overlay `.info` (systemid, extensions, the three `.pup` paths in `system/vita3k/vita3k/`), our `vita3k` row REPLACING the buildbot's, the rear-touch pin. `touch/` drives the stand-in's two `HandheldTouchPad`s and its trigger-on-the-back through a recording host and real `XRController3D`s (`trigger_override` the seam): each surface touched off-centre (a mirrored pad reads wrong: 5 red), both trigger fingers at once on their own indices (one index for both: 3 red), hysteresis, the swipe off the unclamped tip, letting go, power off. `folders/`: a folder dump is one game named for its folder |
 | `pointer_fit_tests` | 323 | 9 s | a plug's and a memory card's pointer target is what it DRAWS (`PointerFit`, Scripts/Interaction): `scene/` every plug and card the game ships (the PointerArea box is the meshes shown, and no body box on a layer the desktop ray stops on stands proud of them); `swap/` `set_plug_mesh` to a PlayStation and a PS/2 connector and back to the molding, whose authored body box comes back, and a real pad's plug; `dress/` a mod's shell hung on a plug or a card with the stand-in hidden, a model put on a frame late, and a body box a mod sets at run time, which is left as it set it; `resolver/` `InteractionResolver.resolve_desktop` aimed 5 and 10 mm off what is drawn does not take the thing, aimed at it does, and the padded target it had, put back, would have (the control); `seated/` a Controller Pak in an N64 pad: down through the pad over the pak's tongue is the pad, up at the pak is the pak. Mutation-tested: without the body trim, a plug dressed smaller than its molding is taken 5 mm beside it |
 | `pointer_hover_tests` | 42 | 2 s | two lasers, two hovers. A panel's viewport has one mouse and Godot never hovers on touch, so a second laser lit nothing: `PointerHover` (Scripts/UI/widgets) hovers the other pointers and the local edits in `viewport_2d_in_3d_body.gd` drive it. `hit/` pins `PointerHover.find_control` to the engine's own answer (the mouse hover after a real motion) over a caption that ignores the mouse, a clipped scroller, a top-level control and a hidden tile. `panel/` drives the REAL addon body over a bare SubViewport (no Viewport2Din3D, which hangs headless): both lasers' tiles lit, a tile stays lit until the LAST pointer leaves (either order, mouse or not), the mouse laser leaving the panel darkens its tile (upstream left it lit), `mouse_entered`/`mouse_exited` balance, and a laser that presses and takes the mouse presses once while the one it took it from stays lit. `widgets/` is VRButton, VRSlider, VRKnob, VRHinge, VRLever and PageGrab staying hovered while the other laser is still on them. Mutation-tested 2026-10-24, 7 breaks |
 
@@ -331,7 +333,7 @@ movable furniture, the video decks' teardown contract, and slot-manifest CRUD.
 "$godot" --headless --path RetroXR res://Tests/scene_tests.tscn
 "$godot" --headless --path RetroXR res://Tests/scene_tests.tscn -- --only=autosave
 ```
-It deliberately does **not** drive a real transition: `change_scene()` loads MainScene.tscn,
+It deliberately does **not** drive a real transition: `change_scene()` loads the arcade room (`StarlightArcadeScene.tscn`),
 whose SubViewports render every frame, and a headless run has no GPU to service them — that
 hangs rather than fails (see the SubViewport gotcha below). The cases drive `_transitioning`
 and `_pending_scene_id` directly and assert the decisions made from them.
@@ -447,23 +449,21 @@ short recording and surface it inline — don't just report that the headless im
 passed. To encode mp4 from probe PNG frames: `imageio` + `imageio-ffmpeg` are pip-installed
 (`imageio.get_writer("out.mp4", fps=15, codec="libx264", pixelformat="yuv420p")`).
 
-Godot binary (Windows) — use **Godot 4.7.2** (the project targets 4.7):
+Godot binary (Windows) — use **RetroXR's own Godot 4.8 editor** (the project is on 4.8 since 2026-12-04):
 ```
-C:\Program Files\Godot\Godot_v4.7.2-stable_win64.exe\Godot_v4.7.2-stable_win64_console.exe
+%LOCALAPPDATA%\Programs\Godot\Godot_v4.8-retroxr_win64\Godot_v4.8-retroxr_win64_console.exe
 ```
-**The doubled name is real** — the 4.7.2 download unpacked into a FOLDER called
-`Godot_v4.7.2-stable_win64.exe` holding the exe and its `_console.exe`. The old
-`Godot_v4.7-stable_win64\` folder is still installed beside it and is NOT the one to
-use: `android/build` is stamped 4.7.2 (`android/.build_version`), so a 4.7 binary
-fails every Quest export with `Android build version mismatch: Template installed:
-4.7.2.stable / Requested version: 4.7.stable` — and that error names the template,
+It is the engine's editor build at `Tools/engine/ENGINE_COMMIT` (CLAUDE.md, "Godot binary"); `run_tests.py`
+looks there first. NOT the 4.7.2 one still in `C:\Program Files\Godot\` (it converts the project back),
+and not a stock 4.8 (engine-patches.md, "Versions"). `android/build` is stamped with the editor's version
+(`android/.build_version`, `4.8.rc`), so any other binary fails every Quest export with `Android build
+version mismatch: Template installed: ... / Requested version: ...` — and that error names the template,
 not the editor, so it reads as a broken template rather than the wrong exe.
 Use the `_console.exe` variant so stdout/stderr is captured. `$proj` below is the
 `RetroXR/` folder inside your checkout.
 
-Godot binary (Linux): `~/Godot/Godot_v4.7.2-stable_linux.x86_64`
-(the project targets Godot 4.7 — see `project.godot config/features`; `Godot_v4.6.3` also
-sits in that dir). `$proj` on Linux is `<checkout>/RetroXR`. Note Godot
+Godot binary (Linux): `~/Godot/Godot_v4.8-retroxr_linux.x86_64`, built from `ENGINE_COMMIT` the same way
+(the project targets Godot 4.8 — see `project.godot config/features`). `$proj` on Linux is `<checkout>/RetroXR`. Note Godot
 4.7 promoted "Not all code paths return a value" to a hard parse error for `Variant`-returning
 virtual overrides (bit two `_property_get_revert` overrides in godot-xr-tools — fixed with a
 trailing `return null`).
@@ -623,7 +623,7 @@ can never hang the run.
   loop the suite the runner's way (`subprocess`, piped output, 4 at a time): it was 4 in
   60 before the fix and 0 in 40 after.
 - **Debugging one of these: `Godot_..._console.exe` is only a WRAPPER.** It starts
-  `Godot_v4.7.2-stable_win64.exe` as a child and returns its exit code, so a debugger on
+  the editor exe beside it as a child and returns its exit code, so a debugger on
   the console exe sees a clean `exit` and nothing else (WinDbg's `cdbX64` showed 72
   "clean" runs that way). Give it `-o` to debug the child too, e.g.
   `cdbX64 -G -o -c "sxd -c2 \".echo AV; kn 60; lm; q\" av; g" <console exe> --headless ...`.

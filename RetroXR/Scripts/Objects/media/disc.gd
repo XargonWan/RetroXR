@@ -83,6 +83,12 @@ func _platter_for(d: float) -> ArrayMesh:
 ## instance in the room.
 func _apply_system_size() -> void:
 	var d := MediaDimensions.disc_diameter(systemid)
+	# Polycarbonate, 1.2 mm thick, less the 15 mm hole: a 120 mm CD is 16 g, an
+	# 80 mm GameCube disc 7 g. The scene sets none, so a disc weighed Godot's 1 kg.
+	var kg := maxf(0.002, PI * (d * d - 0.015 * 0.015) / 4.0 * 0.0012 * 1200.0)
+	if not is_equal_approx(mass, kg):
+		mass = kg
+		print_verbose("[Disc] %s (%s): mass %.3f kg from %.0f mm" % [name, systemid, kg, d * 1000.0])
 
 	var body := get_node_or_null("DiscMesh") as MeshInstance3D
 	if body != null:
@@ -143,7 +149,7 @@ func _apply_system_size() -> void:
 func _apply_label_art() -> void:
 	# An arcade board's disc sticker is composed from two pictures, as its cartridge's is.
 	if ArcadeProfiles.is_cabinet_system(systemid):
-		_show_label_art(MediaDimensions.load_label_texture(systemid, rom_path))
+		_show_label_art(MediaDimensions.load_label_texture(systemid, rom_path, for_picture))
 		return
 	var paths := MediaDimensions.media_image_paths(systemid, rom_path, "label")
 	if paths.is_empty():
@@ -156,14 +162,15 @@ func _apply_label_art() -> void:
 	if _label_loader == null:
 		_label_loader = MediaLabelLoader.new()
 		_label_loader.name = "LabelLoader"
+		_label_loader.picture = for_picture
+		_label_loader.kind = "media:label"
 		_label_loader.art_ready.connect(func(_slot: StringName, tex: Texture2D) -> void: _show_label_art(tex))
 		add_child(_label_loader)
 	_label_loader.request({&"label": paths[0]})
 
 
-var _label_loader: MediaLabelLoader = null
-## The title was hidden for a scan still decoding: shown again if the scan does not decode.
-var _title_waits := false
+# _label_loader and _title_waits are RetroCartridge's (a cartridge's label decodes the same way): the title is hidden
+# while the scan decodes and shown again if the scan does not decode.
 
 
 func _show_label_art(tex: Texture2D) -> void:

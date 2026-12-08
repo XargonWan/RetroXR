@@ -174,7 +174,7 @@ const SOURCES := {
 	# hidden as well.
 	"pcsx2": {
 		"repo":  "RetroXR/ps2",
-		"known_tag": "retroxr-pcsx2-libretro-v7",
+		"known_tag": "retroxr-pcsx2-libretro-v8",
 		"label": "LRPS2 (retroXR build)",
 		"hidden_on": ["Android"],
 		"assets": {
@@ -517,10 +517,17 @@ const SOURCES := {
 	# dynarec's fastmem had nothing behind it, and the core died one frame in.
 	# Measured on a Quest 3: dead at frame 1 before, 1375 frames at 60 fps after.
 	#
+	# v12 cables the Broadband Adapter to the link bus (reicast_bba_link, link
+	# port 4, the "ethernet" wire; ethernet-lan.md) and lets two copies of the
+	# core share a process on Windows (each copy's fault handler used to kill the
+	# process over the other's fastmem faults). v13 fixes a Vulkan device loss
+	# whenever a game blanks the screen: a 1x1 frame was published while 640x480
+	# was announced (Quake III's intro-to-menu cut, every time).
+	#
 	# flycast is GPLv2, so the source for these binaries sits on the tag.
 	"flycast": {
 		"repo":  "RetroXR/flycast",
-		"known_tag": "retroxr-flycast-libretro-v11",
+		"known_tag": "retroxr-flycast-libretro-v13",
 		"label": "Flycast (retroXR build)",
 		"assets": {
 			"Windows": "flycast_libretro.dll.zip",
@@ -693,7 +700,7 @@ const SOURCES := {
 	"xemu": {
 		"repo":  "RetroXR/xemu",
 		"branch": "retroxr",
-		"known_tag": "retroxr-xemu-libretro-v3",
+		"known_tag": "retroxr-xemu-libretro-v4",
 		"label": "xemu (retroXR build)",
 		# No macOS: the OpenGL renderer makes its context through an SDL window on
 		# the core's own thread, and Cocoa only creates windows on the main one.
@@ -714,13 +721,32 @@ const SOURCES := {
 	"parallel_gx2": {
 		"repo":  "RetroXR/parallel-gx2",
 		"branch": "retroxr",
-		"known_tag": "retroxr-parallel-gx2-v1",
+		"known_tag": "retroxr-parallel-gx2-v2",
 		"label": "ParaLLEl GX2 (retroXR build)",
 		"assets": {
 			"Windows": "parallel_gx2_libretro.dll.zip",
 			"Android": "parallel_gx2_libretro_android.so.zip",
 			"Linux":   "parallel_gx2_libretro.so.zip",
 			"macOS":   "parallel_gx2_libretro_{arch}.dylib.zip",
+		},
+	},
+	# The PlayStation Vita, on libretro's vita3k (git.libretro.com/libretro/
+	# vita3k-libretro, the buildbot's) with RetroXR's branch on top
+	# (RetroXR/vita3k-libretro, branch retroxr): upstream Vita3K merged past the
+	# buildbot's, and the rear touchpad as a pointer of its own on port 2
+	# (`vita3k_rear_touch`, pinned by ForcedCoreOptions), so a hand on the back
+	# and one on the screen touch at once. The buildbot's core has the rear pad
+	# only as "L2 held", which takes the front away while it is.
+	# No macOS: a hardware-rendered core, and macOS runs software ones only.
+	"vita3k": {
+		"repo":  "RetroXR/vita3k-libretro",
+		"branch": "retroxr",
+		"known_tag": "retroxr-vita3k-libretro-v1",
+		"label": "Vita3K (retroXR build)",
+		"assets": {
+			"Windows": "vita3k_libretro.dll.zip",
+			"Android": "vita3k_libretro_android.so.zip",
+			"Linux":   "vita3k_libretro.so.zip",
 		},
 	},
 }

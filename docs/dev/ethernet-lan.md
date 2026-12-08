@@ -44,6 +44,83 @@ Ethernet Link Cable, `"255"` nothing. Read at boot. The MAC is Nintendo's OUI an
 random bytes, made per run and never written to the config. A CoreTiming event
 (`BBALinkTick`) polls the bus with a 1 ms promise.
 
+## The Xbox (xemu)
+
+Every original Xbox has its RJ45 socket on the console, and system link (Halo's
+SYSTEM LINK PLAY, up to 16 consoles) was two of them on a crossover cable or a
+hub: no DHCP server, the console addresses itself. Our xemu fork
+(`~/libretro-cores-retroxr/xemu`, branch `retroxr`, `ui/libretro/net.c`) puts a
+client on the NIC's QEMU hub (where standalone xemu's NAT/UDP/pcap netdev goes)
+and speaks `ethernet` on **link port 0**. Frames the NIC sends are broadcast on
+the bus; frames from the bus go to the NIC, which filters on its own MAC.
+
+**The machine is never held at a tick.** QEMU free-runs on the wall clock and
+cannot be stepped, so a 1 ms main-loop timer calls `advance(now, now + 60 s, 0)`:
+it publishes its virtual clock (ns) with a horizon far ahead, so a timed peer on
+the same hub (a PS2) is never bounded by it, and requests 0, which the
+coordinator grants at once (`ceiling >= request`). A request at its own position
+would BLOCK the QEMU main loop whenever a peer's horizon trailed it. Frames are
+handed over as they arrive; their ticks are ignored. The NIC's link
+(`qmp_set_link("nvnet.0")`) is UP while the bus has another console attached,
+which the dashboard and games read as the cable.
+
+**Several Xboxes in one process.** QEMU builds one machine per process copy and
+holds its disk open, so the core used to forward every later copy to the first
+and refuse a second console. It now keeps a registry of machines BY CONSOLE
+NUMBER (core option `xemu_console`, 1-8, read at load; README "How it works"): a
+copy loading content drives that console's machine wherever it runs (parked
+since an earlier game) and creates one only when the console has none. Each copy
+of the DLL links its own glib/SDL/QEMU statically, so two machines share nothing
+but the process. Console 1 keeps `<save>/xemu/xemu/`; console N
+`<save>/xemu/xemu/console<N>/`, a disk copied from the system folder (never in
+place) and an EEPROM **generated, never copied**: a copy carries console 1's MAC,
+and two consoles with one MAC cannot talk. Each copy registers its own Win32
+window class (`SDL_RegisterApp`, video.c) for the GL path's hidden SDL window,
+or the second console's SDL would fail to register `SDL_app`.
+
+In the room, `RetroSystem.BUILTIN_ETHERNET_PORTS` (`{"xbox": 0}`) gives every
+Xbox its socket whatever shell it wears (`builtin_ethernet_link_port()`: the
+model's hook first, as a slim PS2's). `XboxStorage` picks the console number: a
+starting Xbox takes the LOWEST no running Xbox holds, pinned through
+`forced_options_for` (`xemu_console`), so one Xbox is always console 1 with the
+disk it always had; only a ninth is refused. Its Memory Units and save backup
+follow the number (`XboxStorage.unit_path(..., console)`,
+`XboxHddSaves.hdd_path(console)`).
+
+## The Dreamcast (flycast)
+
+Our flycast fork (`~/libretro-cores-retroxr/flycast`, branch `retroxr`,
+`shell/libretro/ethernet_link.cpp`) gives the Broadband Adapter (HIT-0400) a third
+network service beside picoTCP and DCNet: the link bus, **link port 4** (0-3 are the
+controller sockets, as on a GameCube), protocol `ethernet`. Core options, both read
+at load: `reicast_emulate_bba = enabled` (the adapter instead of the modem) and
+`reicast_bba_link = enabled` (its port is the cable, not flycast's Internet). The
+room must pin BOTH when the adapter is seated and both off without it.
+
+- **Pacing** is the GameCube adapter's: an SH-4 scheduler event meets the bus with a
+  1 ms promise, twice per promise (1/60 s while alone); a frame lands at the SH-4
+  cycle it is stamped for, handed to the RTL8139 on the emulation thread
+  (`bba_link_deliver`). Clock rate 200 MHz. Joined when the game first brings the
+  chip up; `retro_unload_game` detaches before stopping the machine.
+- **Every console its own MAC** (SEGA's OUI `00:d0:f1`, a random tail per run; flycast
+  stock is `0c:0a:0f:0e:00:00` for every console) and its own DHCP, 10.x.y.z/8 from the
+  MAC the request carries (a savestate can bring an older MAC back).
+- **The router is inside the console too.** DHCP names 10.0.0.1 as gateway and DNS; the
+  console answers ARP for it, "no such name" to every DNS question and a TCP reset to
+  every connection, and drops anything else sent to it. Without that, Quake III waits
+  on "Configuring..." for ever, ARPing its gateway. (Dolphin and the PS2 fork do not
+  answer for their router; a GameCube or PS2 game that looks one up would hang the same way.)
+- Env: `FLYCAST_ETH_DIAG` (meets and wait per 2 s), `FLYCAST_ETH_LOG` (one decoded line
+  a frame: ARP, IP/ports, DNS names; 400 at most), `FLYCAST_ETH_AHEAD_US`,
+  `FLYCAST_ETH_DNS_ROUTER` (every name resolves to the router: an experiment).
+
+**Several Dreamcasts in one process needed a fix of their own** (fork commit
+`ca3a29395`, Windows): each copy of the DLL installs a first-in-chain vectored
+exception handler, which sees every thread's faults, so the copy loaded last caught
+the first one's fastmem faults and fail-fasted the process (`[GPF] unhandled access`)
+seconds after boot. An access violation a copy does not own now goes on to the next
+handler. Before it, two Dreamcasts could never run in the room on Windows.
+
 ## The room half
 
 | class | what it is |
@@ -140,11 +217,70 @@ its header has the usage):
   card copied from another console has its configuration refused ("created on
   another console") and must make its own (Name via START's on-screen keyboard).
 
-Not yet run: more than two GameCubes, and a GameCube and a PS2 on one hub with cores
+- **Halo: Combat Evolved**, two Xboxes (2026-12-07, `lan_probe --core=xemu
+  --count=2 --stagger=5`, Rev 2 XISO cut from the redump image at 0x18300000):
+  MULTIPLAYER > SYSTEM LINK PLAY on both, console 1 creates a game (Y), console 2
+  lists it ("Accepting Players") while the host is still choosing the map, joins
+  with A, both ENLISTED PLAYERS screens show both Xboxes, one countdown, and both
+  load Battle Creek Slayer: both scoreboards list both players. Both at 60 fps
+  throughout, 2,469 / 2,230 frames each way and 0 dropped; the link goes up as the
+  hub is cabled and down at detach. The probe pins `xemu_console` = i + 1 per root.
+  `XEMU_LIBRETRO_LOG` reopens the WHOLE process's stdout, so the probe's own
+  `[lan]` lines land in that file.
+
+- **Halo 2**, two Xboxes (2026-12-08, the fork rebased on upstream xemu, GL and Vulkan, same
+  `lan_probe` roots): each console makes a profile on first boot (Create New Profile, DONE,
+  Don't Sign In; later boots offer it), then SYSTEM LINK; the host's Create New Game appears in
+  the other's AVAILABLE GAMES as "Pregame (open)", it joins (2 players in party; Halo 2 renames
+  a second Halo0001), and Slayer on Ivory Tower plays with both clocks and scoreboards agreeing.
+
+- **Halo: Combat Evolved**, **three and four** Xboxes on one hub (2026-12-08, `lan_probe
+  --core=xemu --count=3|4`, roots `c0`-`c3`, the probe pinning consoles 1-4): every console lists
+  the host's game, joins, and every ENLISTED PLAYERS screen shows all of them; Slayer on Battle
+  Creek plays on all. Four consoles: all at 60 fps, 100% of each one's flips reached the
+  frontend, 10-15 frames over 50 ms each in a scripted 1.5-minute match and none over 100 ms; the
+  host sent 24,306 frames (it relays to three), each client took ~14,100. The process held
+  4.2 GB (~1 GB a console). With three, a console compiling a shader cost the other two a few
+  100-140 ms frames of their own (one GL driver in one process), as with two.
+
+- **Two Dreamcasts** (2026-12-08, `lan_probe --core=flycast --hw=7`, flycast fork
+  `ea331c826`; on Vulkan too after `a52ab3e9f`): Quake III Arena (USA) on both, INTERNET GAME, each gets its own lease
+  (e.g. 10.63.218.189 and 10.93.98.199), the in-console router answers its ARP and its
+  DNS (`master.id-q3a.games.sega.net`, `master.quake3arena.com`, `authorize...`,
+  `motd...`), and both reach the ARENAS browser ("No response from master server").
+  MORE > SPECIFY with console 1's address typed on console 0, then INFO: console 0
+  ARPs 10.93.98.199, console 1's own stack answers with its MAC, and the unicast UDP
+  query (27960) arrives. Both run at the game's 30 fps; each console waits ~10% of wall
+  time at the cable (`FLYCAST_ETH_DIAG`). **No Dreamcast-to-Dreamcast GAME has been
+  played**, and with these two discs none can be: Quake III on Dreamcast is a client of
+  PC servers (no host option), and Unreal Tournament will not open its network mode
+  without a GameSpy master (`master.gamespy.com`, TCP 28900: "Unable to communicate
+  with the Master Server", also with every name pointed at the router). A PC Quake III
+  server, or a GameSpy master emulator, on the hub would be the way to either.
+
+Not yet run: a Dreamcast game that one Dreamcast hosts, Dreamcasts in the room itself
+(the adapter's room object is being modelled separately), the Quest and Linux builds of
+the fork, more than two GameCubes, and a GameCube and a PS2 on one hub with cores
 (the room's walk for that is tested; the cores ignore each other's frames by design),
-and six PS2s inside the room itself rather than the probe.
+six PS2s inside the room itself rather than the probe, Xboxes cabled in the room
+(the walk is tested, `ethernet_tests xbox/`), more than four Xboxes, the
+Quest (one machine per DLL copy on Android too, untested) and an Xbox and another
+console on one hub with cores.
 
 ## Known issues
+
+- FIXED (fork `a52ab3e9f`): **Quake III Arena lost the Vulkan device at the cut from its
+  intro to its menu** (v11 and v12, adapter on or off; Windows logged a LiveKernelEvent
+  141, the process died with nothing logged; D3D11 played). Not the cable: a blanked
+  Dreamcast screen is a 1x1 texture of the border colour, flycast's libretro Vulkan context
+  published it as a 1x1 image while `video_cb` announced 640x480, and libretro-godot copies
+  the announced size out of the image (the validation layer, from MSYS2's
+  `mingw-w64-x86_64-vulkan-validation-layers` with `VK_ADD_LAYER_PATH`: "extent.width (640)
+  exceeds ... width extent (1)"). The context now draws every frame into an image of the
+  announced size ("a 1x1 frame presented as 640x238" in the log) and its images carry
+  TRANSFER_SRC. Repro: `lan_probe`'s `save`/`load` -- a state saved in the intro under
+  D3D11, loaded under Vulkan, then Start; it crashed every time, and plays after.
+  Any flycast game that blanks the screen hit the same overrun.
 
 - **GT4 with the hardware Vulkan GS faults the GPU at the LAN car select** (nvlddmkm
   Event 13 "WIDTH CT Violation", then a reset and VK device lost). Not the cable — the
@@ -161,7 +297,9 @@ hub's eight sockets with facing and a seated plug outside the box, each adapter'
 on the table and seated (owner, save round trip, facing out of the console, the core's
 option on and off), a slim shell's built-in socket, a three-PS2 LAN through a hub
 (pull a spoke, then another), two GameCubes and a PS2 across two chained hubs with
-their own ports, and a card pulled out of a console taking it off the LAN and back. `cover/`: the
+their own ports, and a card pulled out of a console taking it off the LAN and back. `xbox/`: two
+Xboxes on one lead through their built-in sockets (port 0 each), pulled apart, then an Xbox and a
+PS2 on one hub (mutation-checked: without `BUILTIN_ETHERNET_PORTS` an Xbox has no socket). `cover/`: the
 two-way gate, seeding (fresh, again, over a seated card), keying against other
 sockets and N64 lids, the save record round trip and its validation; `jack/`: a
 mod shell's jack (mutation-checked: an always-open socket fails two cases).

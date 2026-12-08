@@ -75,6 +75,7 @@ var scrape_queue: ScrapeQueue = null
 
 ## Web file server (HTTP file manager accessible from a PC browser).
 var web_server: WebFileServer = null
+var _server_press_frame := -1
 
 ## RomM server integration (remote ROM library + cover art).
 var romm_config: RommConfig = null
@@ -154,7 +155,10 @@ const PAGES := [
 		"hint": "Picture quality and performance"},
 	{"id": "options", "label": "OPTIONS", "short": "Options", "icon": 0xF0493, "group": "settings",
 		"hint": "Everything else"},
-	{"id": "about", "label": "ABOUT", "short": "About", "icon": 0xF02FC, "group": "about",
+	# The two at the foot of the rail, apart from the rest (`foot`).
+	{"id": "activity", "label": "ACTIVITY", "short": "Activity", "icon": 0xF0AE, "group": "about", "foot": true,
+		"hint": "Downloads, syncs and scraping: what is running, what finished and what failed"},
+	{"id": "about", "label": "ABOUT", "short": "About", "icon": 0xF02FC, "group": "about", "foot": true,
 		"hint": "Credits, updates and the welcome page"},
 ]
 
@@ -167,9 +171,17 @@ const HINT_PAGES := ["options", "graphics"]
 # The ScrollContainer currently in view
 var _active_scroll:        ScrollContainer = null
 
-## Status bars along the bottom: scrape/notice state, and one toast per
-## in-flight download or sync. Owns its own 3D quad — see MenuToasts.
-var _toasts: MenuToasts = null
+## What is going on in the background, along the menu's bottom edge.
+var _status_line: MenuStatusLine = null
+var _activity_view: SpawnMenuActivityView = null
+
+
+## The Activity page's button wears the record's summary: a ring of the overall
+## progress and a count, red while a failure has not been looked at. A method,
+## not a lambda: the record outlives this menu.
+func _show_activity_summary() -> void:
+	if _shell != null:
+		_shell.set_activity(Activity.summary())
 
 
 func _ready() -> void:
@@ -212,16 +224,16 @@ func _init_core_defaults() -> void:
 		print("[SpawnMenu] adopted default cores for ", adopted)
 
 
+## The core downloader is the Library autoload's, not this menu's: the menu
+## leaves the tree on every room change, and a download must not be cancelled by
+## walking through a door (LibraryServices).
 func _init_download_manager() -> void:
-	download_manager = CoreDownloadManager.new()
-	download_manager.name = "CoreDownloadManager"
-	add_child(download_manager)
+	download_manager = Library.ensure().core_downloads
 
 
 func _init_scraper() -> void:
-	scraper_config = ScraperConfig.new()
-	scraper_config.load_config()
-	gamelist_manager = GamelistManager.new()
+	scraper_config = Library.ensure().scraper_config
+	gamelist_manager = Library.gamelists
 	scraper_client = ScreenscraperClient.new()
 	scraper_client.name = "ScreenscraperClient"
 	scraper_client.config = scraper_config
@@ -231,14 +243,12 @@ func _init_scraper() -> void:
 	scraper_client.media_download_completed.connect(_on_media_download_notice)
 	scraper_client.media_download_failed.connect(_on_media_download_notice_failed)
 
-	# One queue for every scrape in the app. It owns the account's thread
-	# allowance and one client per thread; the client above stays for the
-	# review popup's own media downloads and their toasts.
-	scrape_queue = ScrapeQueue.new()
-	scrape_queue.name = "ScrapeQueue"
-	add_child(scrape_queue)
-	scrape_queue.setup(scraper_config, gamelist_manager)
+	# One queue for every scrape in the app, the Library autoload's (it outlives
+	# this menu). The client above stays for the review popup's own media
+	# downloads and what they say.
+	scrape_queue = Library.scrape_queue
 	scrape_queue.progress.connect(_on_scrape_progress)
+	scrape_queue.item_changed.connect(_say_scrape_parts)
 	scrape_queue.failed.connect(_on_scrape_item_failed)
 	scrape_queue.drained.connect(_on_scrape_drained)
 	scrape_queue.stopped.connect(_on_scrape_stopped)
@@ -285,35 +295,28 @@ func request_case_art(rom_path: String, systemid: String) -> void:
 
 
 func _on_case_art_downloaded(rom_path: String, _systemid: String, media_type: String, _path: String) -> void:
-	if RetroGameCase.PANEL_KINDS.has(media_type):
+	if RetroGameCase.PANEL_KINDS.has(media_type) or media_type == "box":
 		get_tree().call_group(RetroGameCase.PANEL_GROUP, &"on_panel_arrived", rom_path)
 
 
-## RomM: config + client + catalog + downloader + art cache, all wired to the
-## toast stack. Nothing here touches the network at startup — the heaviest thing
+## RomM: config + client + catalog + downloader + art cache. Nothing here
+## touches the network at startup — the heaviest thing
 ## that ever runs on launch is one /api/stats ping, and only once the user opens
 ## the menu with a configured server.
 func _init_romm() -> void:
-	romm_config = RommConfig.new()
-	romm_config.load_config()
+	# The config, the cache manifest, the catalog and the downloader are the
+	# Library autoload's: a sync or a download goes on through a room change and
+	# a menu built again (LibraryServices).
+	romm_config = Library.ensure().romm_config
 
 	romm_client = RommClient.new()
 	romm_client.name = "RommClient"
 	romm_client.setup(romm_config)
 	add_child(romm_client)
 
-	romm_cache = RommCacheManifest.new()
-	romm_cache.load_manifest()
-
-	romm_catalog = RommCatalog.new()
-	romm_catalog.name = "RommCatalog"
-	romm_catalog.setup(romm_config)
-	add_child(romm_catalog)
-
-	romm_downloader = RommDownloader.new()
-	romm_downloader.name = "RommDownloader"
-	romm_downloader.setup(romm_config, romm_cache)
-	add_child(romm_downloader)
+	romm_cache = Library.romm_cache
+	romm_catalog = Library.romm_catalog
+	romm_downloader = Library.romm_downloader
 
 	romm_art = RommArtCache.new()
 	romm_art.name = "RommArtCache"
@@ -334,12 +337,11 @@ func _init_romm() -> void:
 	# toast is keyed so a server that stays down updates one bar in place.
 	romm_firmware.listed.connect(func(ok: bool, _n: int, error: String) -> void:
 		if not ok:
-			notify("romm:firmware", "⚠️", "BIOS List: %s" % error,
-				-1.0, MenuToasts.DWELL_FAIL)
+			Activity.note("BIOS List: %s" % error, ActivityLog.Tone.WARN, ActivityLog.NOTE_FAIL_SECONDS, "romm:firmware")
 			return
 		# Takes down Re-check's sticky "Checking RomM…"; a no-op when the listing
 		# was the automatic one, which raises nothing.
-		notify_clear("romm:firmware")
+		Activity.clear_note("romm:firmware")
 		if _cores_view != null and _cores_view.showing_bios_tab():
 			_cores_view.refresh_bios_view()
 	)
@@ -362,8 +364,7 @@ func _init_web_server() -> void:
 	web_server = WebFileServer.new()
 	web_server.name = "WebFileServer"
 	web_server.pin = scraper_config.ensure_web_server_pin()
-	# Never started here: the Web File Manager is off at every launch and only the
-	# OPTIONS > File Server switch starts it (nothing about it is saved).
+	# Both menu controls start off until the player enables the server.
 	add_child(web_server)
 
 
@@ -375,6 +376,38 @@ func _on_region_names_changed(_region: String) -> void:
 		_spawn_view.refresh_after_core_change("")
 	if _cores_view != null:
 		_cores_view.refresh_after_core_change()
+
+
+func _setup_server_button(button: Button) -> void:
+	var refresh := func(on: bool) -> void:
+		button.set_pressed_no_signal(on)
+		button.tooltip_text = "Stop web file server" if on else "Start web file server"
+		if on and button.is_inside_tree() and button.is_hovered():
+			_show_server_address()
+		else:
+			Activity.clear_note("file_server:address")
+	web_server.running_changed.connect(refresh)
+	refresh.call(web_server.is_running())
+	button.mouse_entered.connect(_show_server_address)
+	button.mouse_exited.connect(func() -> void: Activity.clear_note("file_server:address"))
+	button.pressed.connect(func() -> void:
+		var frame := Engine.get_process_frames()
+		if frame == _server_press_frame:
+			button.set_pressed_no_signal(web_server.is_running())
+			return
+		_server_press_frame = frame
+		if web_server.is_running():
+			web_server.stop()
+		elif not web_server.start():
+			refresh.call(false)
+			Activity.note("Could not start the web file server.")
+	)
+
+
+func _show_server_address() -> void:
+	if web_server.is_running():
+		Activity.note("Web file server (same Wi-Fi): %s   PIN %s" % [WebFileServer.lan_url(), web_server.pin],
+			ActivityLog.Tone.INFO, 0.0, "file_server:address")
 
 
 func _build_ui() -> void:
@@ -399,12 +432,18 @@ func _build_ui() -> void:
 	# release has been found (AppUpdate).
 	_hint_bar = MenuHintBar.create()
 	_hint_bar.visible = false
+	_status_line = MenuStatusLine.new()
+	_status_line.watch(Activity)
+	_status_line.open_requested.connect(func() -> void: show_page("activity"))
 	_shell = MenuShell.create()
 	_shell.build(self, {
 		"pages": _all_pages(),
+		"web_server": web_server,
+		"setup_server_button": _setup_server_button,
 		"banner": SpawnMenuUpdateBanner.create(self),
 		"content": content,
 		"footer": _hint_bar,
+		"status": _status_line,
 		"on_page": show_page,
 		"on_close": func() -> void:
 			_sound("close")
@@ -526,10 +565,12 @@ func _build_ui() -> void:
 	content.add_child(_about_view)
 	_about_view.welcome_requested.connect(func() -> void: welcome_requested.emit())
 
-	# Over the views, not inside one: a download raised on the SPAWN tab must stay
-	# up when the player switches to CORES.
-	_toasts = MenuToasts.create()
-	add_child(_toasts)
+	_activity_view = SpawnMenuActivityView.create(Activity)
+	_activity_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	content.add_child(_activity_view)
+	# The page's button says how much is going on without being opened.
+	Activity.summary_changed.connect(_show_activity_summary)
+	_show_activity_summary()
 
 	_build_mod_pages(content)
 	_sounds = MenuSounds.create(self, MenuThemeCatalog.row_of(MenuTheme.active_id()))
@@ -598,17 +639,18 @@ func _theme_guard_clear() -> void:
 	if FileAccess.file_exists(THEME_GUARD):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(THEME_GUARD))
 	if not _theme_note.is_empty():
-		show_notice(_theme_note, 6.0)
+		Activity.note(_theme_note, ActivityLog.Tone.INFO, 6.0)
 		_theme_note = ""
 
 
-## The built-in pages, then each page a mod put on the rail, with About last.
+## The built-in pages, then each page a mod put on the rail, with the foot's
+## two (Activity, About) last.
 func _all_pages() -> Array:
 	var out: Array = []
-	var about: Dictionary = {}
+	var foot: Array = []
 	for page: Dictionary in PAGES:
-		if str(page["id"]) == "about":
-			about = page
+		if bool(page.get("foot", false)):
+			foot.append(page)
 		else:
 			out.append(page)
 	for page_id: String in MenuPageCatalog.pages_under(""):
@@ -617,8 +659,7 @@ func _all_pages() -> Array:
 		out.append({"id": page_id, "label": str(spec["label"]).to_upper(), "short": str(spec["label"]),
 			"icon": icon if icon > 0 else 0xF0431, "group": "mod",
 			"hint": "From the mod %s" % MenuPageCatalog.owner_of(page_id)})
-	if not about.is_empty():
-		out.append(about)
+	out.append_array(foot)
 	return out
 
 
@@ -667,6 +708,7 @@ func show_page(page_id: String) -> void:
 		"graphics": _show_graphics_view()
 		"options": _show_options_view()
 		"about": _show_about_view()
+		"activity": _show_view(_activity_view, _activity_view, "activity")
 		_:
 			if _extra_pages.has(page_id):
 				_show_view(null, _extra_pages[page_id] as ScrollContainer, page_id)
@@ -692,7 +734,7 @@ func nav_pages() -> Array:
 func _show_view(view: Control, scroll: ScrollContainer, page_id: String) -> void:
 	# A page of a mod's own, or a theme's scene in place of the built-in one.
 	var extra := _extra_pages.get(page_id) as Control
-	for v: Control in [_spawn_view, _cores_view, _controls_view, _options_view, _graphics_view, _scene_view, _net_view, _mods_view, _about_view]:
+	for v: Control in [_spawn_view, _cores_view, _controls_view, _options_view, _graphics_view, _scene_view, _net_view, _mods_view, _about_view, _activity_view]:
 		v.visible = v == view and extra == null
 	for id: String in _extra_pages:
 		(_extra_pages[id] as Control).visible = id == page_id
@@ -809,6 +851,7 @@ func on_menu_shown() -> void:
 
 
 func on_menu_hidden() -> void:
+	Activity.clear_note("file_server:address")
 	if _spawn_view:
 		_spawn_view.on_menu_hidden()
 	# The menu's quad is put away, not its controls: the Mods page lets its
@@ -833,21 +876,10 @@ func _find_dropdowns(node: Node) -> Array[Node]:
 	return out
 
 
-# ── Notifications ─────────────────────────────────────────────────────────────
-# Thin forwarders onto MenuToasts. Public because background services (RomM
-# sync and downloads, cache eviction) and the controller all raise notices
-# through the menu rather than reaching for the stack themselves.
-
-func notify(key: String, icon_text: String, msg: String,
-			progress: float = -1.0, seconds: float = 0.0) -> void:
-	if _toasts:
-		_toasts.notify(key, icon_text, msg, progress, seconds)
-
-
-func notify_clear(key: String) -> void:
-	if _toasts:
-		_toasts.clear(key)
-
+# ── What is going on ────────────────────────────────────────────────────────
+# Background services say what they are doing on the Activity record (a job, or
+# a note with no job behind it). The menu shows it: on the status line along its
+# bottom edge, on the Activity page, and on the thing itself.
 
 ## What a restart now would throw away. Returns "" when ok, else the reason.
 ## Every downloader cancels its job when the app exits, and a mod download parked
@@ -870,74 +902,130 @@ func queue_romm_sync(systemids: Array, full: bool) -> void:
 		_options_view.queue_romm_sync(systemids, full)
 
 
-func show_notice(msg: String, seconds := 2.5) -> void:
-	if _toasts:
-		_toasts.notice(msg, seconds)
-
-
-func show_scrape_status(msg: String) -> void:
-	if _toasts:
-		_toasts.status(msg)
-
-
+## The review popup's own line while it works on one game (hashing it, asking
+## the server): a note, and gone when it has nothing more to say.
 func _update_scrape_status(msg: String) -> void:
-	if _toasts:
-		_toasts.status_update(msg)
+	if msg.is_empty():
+		Activity.clear_note("scrape:status")
+	else:
+		Activity.note(msg, ActivityLog.Tone.BUSY, 4.0, "scrape:status")
 
 
-func hide_scrape_status() -> void:
-	if _toasts:
-		_toasts.status_clear()
+const SCRAPE_JOB := "scrape"
 
 
-## The queue's own line in the status slot. Only while something is running:
-## the review popup's hashing message and a plain notice share the slot, and an
-## idle queue must not hold it.
-func _on_scrape_progress(active: int, waiting: int, done: int, failed_count: int, threads: int) -> void:
-	if not _toasts:
-		return
+## The scrape queue is ONE job, however many games are in it: how many are in
+## of how many, and how many are running and have failed. Its cancel drops what
+## is still waiting (a scrape under way cannot be recalled).
+func _on_scrape_progress(active: int, waiting: int, done: int, failed_count: int, _threads: int) -> void:
 	if active == 0 and waiting == 0:
 		return
-	var msg := "Scraping — %d running, %d waiting, %d done" % [active, waiting, done]
+	var over := done + failed_count
+	var total := over + active + waiting
+	var detail := "%d running" % active
 	if failed_count > 0:
-		msg += ", %d failed" % failed_count
-	msg += " (%d thread%s)" % [threads, "" if threads == 1 else "s"]
-	_toasts.status(msg)
+		detail += ", %d failed" % failed_count
+	var figure := "%d / %d" % [over, total]
+	var how_far := float(over) / float(maxi(total, 1))
+	if not ActivityLog.is_live(Activity.job(SCRAPE_JOB)):
+		Activity.begin(SCRAPE_JOB, "scrape", "Scraping", {"detail": detail, "figure": figure,
+			"progress": how_far, "cancel": Callable(scrape_queue, "cancel_all")})
+	else:
+		Activity.update(SCRAPE_JOB, how_far, detail, figure)
+	_say_scrape_parts()
 
 
-## One coalesced toast for the failures, not one each: a batch that cannot find
-## forty games must not stack forty bars.
+## How many waiting games the opened Scraping job names.
+const SCRAPE_WAITING_NAMED := 5
+
+
+## The Scraping job's parts, for its Details: each game being scraped, with
+## what it is doing (reading the file, asking ScreenScraper, or which of its
+## files are downloading, done, waiting or failed), then what is waiting.
+func _say_scrape_parts(_rom := "") -> void:
+	if scrape_queue == null or not ActivityLog.is_live(Activity.job(SCRAPE_JOB)):
+		return
+	Activity.set_parts(SCRAPE_JOB, scrape_parts(scrape_queue.running_items(),
+		scrape_queue.waiting_count(), scrape_queue.waiting_roms(SCRAPE_WAITING_NAMED)))
+
+
+## `running` as ScrapeQueue.running_items gives it; `waiting` how many wait, the
+## first of them `next`. Static, for the suite.
+static func scrape_parts(running: Array, waiting: int, next: Array) -> Array:
+	var parts: Array = []
+	for item: Dictionary in running:
+		var part := {"title": RomLibrary.content_stem(str(item["rom"])), "detail": "", "figure": "", "progress": -1.0}
+		match str(item["stage"]):
+			ScrapeQueue.STAGE_READING:
+				part["detail"] = "Reading the file to identify it"
+			ScrapeQueue.STAGE_ASKING:
+				part["detail"] = "Looking it up on ScreenScraper"
+			_:
+				var by_state := {}
+				var files: Dictionary = item["files"]
+				for mtype: String in files:
+					var state := str(files[mtype])
+					if not by_state.has(state):
+						by_state[state] = []
+					(by_state[state] as Array).append(str(ScreenscraperClient.MEDIA_WORDS.get(mtype, mtype.capitalize())))
+				var said: PackedStringArray = []
+				for pair: Array in [[ScrapeQueue.FILE_LOADING, "Downloading"], [ScrapeQueue.FILE_FAILED, "Failed"],
+						[ScrapeQueue.FILE_WAITING, "Next"], [ScrapeQueue.FILE_DONE, "Done"]]:
+					if by_state.has(pair[0]):
+						said.append("%s: %s" % [pair[1], ", ".join(PackedStringArray(by_state[pair[0]]))])
+				var landed := (by_state.get(ScrapeQueue.FILE_DONE, []) as Array).size() \
+					+ (by_state.get(ScrapeQueue.FILE_FAILED, []) as Array).size()
+				part["detail"] = "  ·  ".join(said) if not said.is_empty() else "Nothing to download"
+				if not files.is_empty():
+					part["figure"] = "%d / %d" % [landed, files.size()]
+					part["progress"] = float(landed) / float(files.size())
+		parts.append(part)
+	if waiting > 0:
+		var names: PackedStringArray = []
+		for rom: Variant in next:
+			names.append(RomLibrary.content_stem(str(rom)))
+		var more := waiting - names.size()
+		parts.append({"title": "%d waiting" % waiting, "figure": "", "progress": -1.0,
+			"detail": ", ".join(names) + (", and %d more" % more if more > 0 else "")})
+	return parts
+
+
+## Said as a note, one at a time: a batch that cannot find forty games says the
+## latest, and the job counts them.
 func _on_scrape_item_failed(rom_path: String, _systemid: String, error: String) -> void:
-	notify("scrape:failed", "❌", "%s — %s" % [rom_path.get_file().get_basename(), error],
-		-1.0, MenuToasts.DWELL_FAIL)
+	Activity.note("%s — %s" % [rom_path.get_file().get_basename(), error], ActivityLog.Tone.FAILED, ActivityLog.NOTE_FAIL_SECONDS, "scrape:failed")
 
 
 func _on_scrape_drained(done: int, failed_count: int) -> void:
-	hide_scrape_status()
 	if done == 0 and failed_count == 0:
+		Activity.cancelled(SCRAPE_JOB)
 		return
-	var msg := "Scraped %d game%s" % [done, "" if done == 1 else "s"]
+	var msg := "%d game%s scraped" % [done, "" if done == 1 else "s"]
 	if failed_count > 0:
 		msg += ", %d failed" % failed_count
-	show_notice(msg, 4.0)
+	if done == 0:
+		Activity.fail(SCRAPE_JOB, msg)
+	else:
+		Activity.done(SCRAPE_JOB, msg)
 
 
 func _on_scrape_stopped(reason: String) -> void:
-	notify("scrape:stopped", "⚠️", "Scraping stopped — %s" % reason, -1.0, MenuToasts.DWELL_FAIL)
+	if ActivityLog.is_live(Activity.job(SCRAPE_JOB)):
+		Activity.fail(SCRAPE_JOB, "stopped: %s" % reason)
+	else:
+		Activity.note("Scraping stopped: %s" % reason, ActivityLog.Tone.WARN, -1.0, "scrape:stopped")
 
 
 func _on_media_download_started(media_type: String) -> void:
-	notify(media_type, "⏳", "Downloading %s…" % media_type.capitalize())
+	Activity.note("Downloading %s…" % media_type.capitalize(), ActivityLog.Tone.BUSY, 0.0, media_type)
 
 
 func _on_media_download_notice(media_type: String, _path: String) -> void:
-	if _toasts:
-		_toasts.finish(media_type, "✅", "%s downloaded" % media_type.capitalize())
+	Activity.note("%s downloaded" % media_type.capitalize(), ActivityLog.Tone.DONE, -1.0, media_type)
 
 
 func _on_media_download_notice_failed(media_type: String, _error: String) -> void:
-	if _toasts:
-		_toasts.finish(media_type, "❌", "%s failed" % media_type.capitalize())
+	Activity.note("%s failed" % media_type.capitalize(), ActivityLog.Tone.FAILED, -1.0, media_type)
 
 
 ## Answers to rebind_started / pad_rebind_started. The capture happens in

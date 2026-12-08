@@ -19,8 +19,8 @@ on:
         default: false
 
 env:
-  GODOT_VERSION: 4.7.2-stable
-  GODOT_TEMPLATE_DIR: 4.7.2.stable
+  GODOT_VERSION: 4.8-rc2
+  GODOT_TEMPLATE_DIR: 4.8.rc2
 
 permissions:
   contents: write
@@ -191,7 +191,7 @@ jobs:
       - name: Install Godot ${{ env.GODOT_VERSION }} and its export templates
         shell: pwsh
         run: |
-          $base = "https://github.com/godotengine/godot/releases/download/$env:GODOT_VERSION"
+          $base = "https://github.com/godotengine/godot-builds/releases/download/$env:GODOT_VERSION"
           # Retries because a bare Invoke-WebRequest does not, and a 503 from the
           # release CDN has already thrown away a 40 minute build.
           $get = @{ MaximumRetryCount = 5; RetryIntervalSec = 15 }
@@ -286,7 +286,7 @@ jobs:
 
       - name: Put the patched engine into the Android build template
         # The stock template ships an engine with the Quest defects
-        # docs/patches/godot-4.7.2/godot-4.7.2-*.patch fix (a boot deadlock among them); the
+        # docs/patches/godot-4.8/series fix (a boot deadlock among them); the
         # engine job built the library from them at Tools/engine/ENGINE_COMMIT,
         # and place_engine.py refuses one that names another commit. Without
         # this step the APK runs stock.
@@ -302,7 +302,12 @@ jobs:
           grep -aE "SCRIPT ERROR|Parse Error|SHADER ERROR|Failed to load|Failed to instantiate" import-editor2.log \
             | grep -avE "xrCreateInstance|\.NET Sdk|xr_staging_shim" \
             > errors.log || true
-          if [ -s errors.log ]; then cat errors.log; echo "::error::import reported errors"; exit 1; fi
+          if [ -s errors.log ]; then
+            cat errors.log
+            # What a script error does not say: why an extension (and the classes it adds) is missing.
+            grep -ahiE "GDExtension|dlopen|Library not loaded|image not found|code signature|incompatible|Can't open dynamic library" import-*.log | sort | uniq -c | head -40 || true
+            echo "::error::import reported errors"; exit 1
+          fi
           echo "import clean"
 
       # Bounded, because there is no timeout on a step by default and the job
@@ -408,8 +413,8 @@ jobs:
           retention-days: 14
 
   # ----------------------------------------------------------------- engine
-  # Every build ships OUR engine: Godot 4.7.2 with docs/patches/godot-4.7.2/godot-4.7.2-*.patch (RetroXR/godot, branch
-  # retroxr-4.7.2). Each platform's release template is built here from the commit pinned in
+  # Every build ships OUR engine: Godot 4.8 (upstream a98fd89c1d) with docs/patches/godot-4.8/series (RetroXR/godot, branch
+  # retroxr-4.8). Each platform's release template is built here from the commit pinned in
   # Tools/engine/ENGINE_COMMIT, cached by that commit (a release that does not move the engine builds
   # nothing), and laid over the stock one in its export job. Only the release binary is ours: an
   # --export-release never touches the debug templates or the Windows console wrapper, which stay stock.
@@ -444,14 +449,16 @@ jobs:
           path: |
             engine-bin
             engine-symbols
-          key: engine-template-v2-${{ matrix.id }}-${{ steps.pin.outputs.commit }}
+          key: engine-template-v3-${{ matrix.id }}-${{ steps.pin.outputs.commit }}
 
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with: { repository: RetroXR/godot, ref: "${{ steps.pin.outputs.commit }}", path: godot }
 
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: pip install 'scons==4.10.*'
+        # zstandard: 4.8's SCons compresses its embedded data with it (upstream c35c03d092); the
+        # Windows runner's Python lacks it.
+        run: pip install 'scons==4.10.*' zstandard
 
       - name: Dependencies (as Godot's CI installs them)
         if: steps.cache.outputs.cache-hit != 'true'
@@ -477,16 +484,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ../engine-bin
+          # etcpak_export_templates on the desktops too: project.godot turns compress_with_gpu off,
+          # so menu tiles and scraped art compress to S3TC on a worker (etcpak) instead of on Betsy's
+          # second Vulkan device, whose creation stalled the main device's texture creation ~200 ms
+          # as the game list opened (performance.md, "Betsy"). Android has it by the engine's default.
+          # Changing these flags means bumping the cache key above (v3), or the old templates stay.
           case "${{ matrix.platform }}" in
             windows)
-              scons platform=windows target=template_release arch=x86_64 production=yes
+              scons platform=windows target=template_release arch=x86_64 production=yes etcpak_export_templates=yes
               cp bin/godot.windows.template_release.x86_64.exe ../engine-bin/windows_release_x86_64.exe ;;
             linuxbsd)
-              scons platform=linuxbsd target=template_release arch=${{ matrix.arch }} production=yes
+              scons platform=linuxbsd target=template_release arch=${{ matrix.arch }} production=yes etcpak_export_templates=yes
               cp bin/godot.linuxbsd.template_release.${{ matrix.arch }} ../engine-bin/linux_release.${{ matrix.arch }} ;;
             macos)
-              scons platform=macos target=template_release arch=arm64 production=yes
-              scons platform=macos target=template_release arch=x86_64 production=yes
+              scons platform=macos target=template_release arch=arm64 production=yes etcpak_export_templates=yes
+              scons platform=macos target=template_release arch=x86_64 production=yes etcpak_export_templates=yes
               lipo -create bin/godot.macos.template_release.arm64 bin/godot.macos.template_release.x86_64 \
                 -output ../engine-bin/godot_macos_release.universal ;;
             android)
@@ -552,7 +564,7 @@ jobs:
       - name: Install Godot ${{ env.GODOT_VERSION }} and its export templates
         shell: pwsh
         run: |
-          $base = "https://github.com/godotengine/godot/releases/download/$env:GODOT_VERSION"
+          $base = "https://github.com/godotengine/godot-builds/releases/download/$env:GODOT_VERSION"
           # Retries because a bare Invoke-WebRequest does not, and a 503 from the
           # release CDN has already thrown away a 40 minute build.
           $get = @{ MaximumRetryCount = 5; RetryIntervalSec = 15 }
@@ -599,7 +611,12 @@ jobs:
           # none is excused - a load failure here is a real one.
           grep -aE "SCRIPT ERROR|Parse Error|SHADER ERROR|Failed to load|Failed to instantiate" import-editor2.log \
             | grep -avE "xrCreateInstance|\.NET Sdk|xr_staging_shim" > errors.log || true
-          if [ -s errors.log ]; then cat errors.log; echo "::error::import reported errors"; exit 1; fi
+          if [ -s errors.log ]; then
+            cat errors.log
+            # What a script error does not say: why an extension (and the classes it adds) is missing.
+            grep -ahiE "GDExtension|dlopen|Library not loaded|image not found|code signature|incompatible|Can't open dynamic library" import-*.log | sort | uniq -c | head -40 || true
+            echo "::error::import reported errors"; exit 1
+          fi
           echo "import clean"
 
       - name: Export the Windows desktop build
@@ -899,7 +916,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://github.com/godotengine/godot/releases/download/$GODOT_VERSION"
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
           # Retries because a bare curl does not, and a 503 from the release CDN
           # has already thrown away a long build.
           curl -fSL --retry 5 --retry-delay 15 -o godot.zip \
@@ -963,7 +980,12 @@ jobs:
           pass editor2 --editor --quit
           grep -aE "SCRIPT ERROR|Parse Error|SHADER ERROR|Failed to load|Failed to instantiate" import-editor2.log \
             | grep -avE "xrCreateInstance|\.NET Sdk|xr_staging_shim" > errors.log || true
-          if [ -s errors.log ]; then cat errors.log; echo "::error::import reported errors"; exit 1; fi
+          if [ -s errors.log ]; then
+            cat errors.log
+            # What a script error does not say: why an extension (and the classes it adds) is missing.
+            grep -ahiE "GDExtension|dlopen|Library not loaded|image not found|code signature|incompatible|Can't open dynamic library" import-*.log | sort | uniq -c | head -40 || true
+            echo "::error::import reported errors"; exit 1
+          fi
           echo "import clean"
 
       - name: Export the Linux build
@@ -1138,9 +1160,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://github.com/godotengine/godot/releases/download/$GODOT_VERSION"
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
           curl -fSL --retry 5 --retry-delay 15 -o godot.zip \
-            "$base/Godot_v${GODOT_VERSION}_macos.universal.zip"
+            "$base/Godot_v${GODOT_VERSION}_macos.arm64.zip"
           curl -fSL --retry 5 --retry-delay 15 -o templates.tpz \
             "$base/Godot_v${GODOT_VERSION}_export_templates.tpz"
           unzip -q godot.zip -d godot-bin
@@ -1162,7 +1184,12 @@ jobs:
           set -euo pipefail
           dest="$HOME/Library/Application Support/Godot/export_templates/$GODOT_TEMPLATE_DIR"
           rm -rf tplmac && mkdir tplmac && unzip -q "$dest/macos.zip" -d tplmac
+          # A universal export copies EVERY godot_macos_release.* in the template to the one
+          # binary path, the last one winning: since 4.8 RC 2 the stock template ships a
+          # .arm64 and a .x86_64 (no .universal), and they overwrote ours. Ours is the only one.
+          rm -f tplmac/macos_template.app/Contents/MacOS/godot_macos_release.*
           cp engine-bin/godot_macos_release.universal tplmac/macos_template.app/Contents/MacOS/godot_macos_release.universal
+          ls tplmac/macos_template.app/Contents/MacOS/
           chmod +x tplmac/macos_template.app/Contents/MacOS/godot_macos_release.universal
           (cd tplmac && rm -f "$dest/macos.zip" && zip -q -r -y "$dest/macos.zip" macos_template.app)
 
@@ -1180,7 +1207,12 @@ jobs:
           pass editor2 --editor --quit
           grep -aE "SCRIPT ERROR|Parse Error|SHADER ERROR|Failed to load|Failed to instantiate" import-editor2.log \
             | grep -avE "xrCreateInstance|\.NET Sdk|xr_staging_shim" > errors.log || true
-          if [ -s errors.log ]; then cat errors.log; echo "::error::import reported errors"; exit 1; fi
+          if [ -s errors.log ]; then
+            cat errors.log
+            # What a script error does not say: why an extension (and the classes it adds) is missing.
+            grep -ahiE "GDExtension|dlopen|Library not loaded|image not found|code signature|incompatible|Can't open dynamic library" import-*.log | sort | uniq -c | head -40 || true
+            echo "::error::import reported errors"; exit 1
+          fi
           echo "import clean"
 
       - name: Export the macOS build
@@ -1275,11 +1307,31 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # The Quest engine's debug symbols, for symbolizing a headset's tombstones.
+          # The Quest engine's debug symbols, for symbolizing a headset's tombstones, are
+          # NEVER a public asset (v0.16.0 shipped them on the release page; they came off
+          # by hand). They leave dist/ before anything is published and go to a DRAFT
+          # release, symbols-$TAG: visible only to the repository's writers, and a draft
+          # makes no git tag, so it neither shows on the releases page nor runs this
+          # workflow. A failure there warns and never blocks the real release.
+          mkdir -p private-symbols
           for f in dist/libgodot_android-*-symbols.zip; do
-            if [ -e "$f" ]; then mv -v "$f" "dist/RetroXR-v$VER-quest-engine-symbols.zip"; fi
+            if [ -e "$f" ]; then mv -v "$f" "private-symbols/RetroXR-v$VER-quest-engine-symbols.zip"; fi
           done
-          ls -la dist
+          if ls dist | grep -qi symbols; then echo "::error::debug symbols left in dist/"; exit 1; fi
+          ls -la dist private-symbols
+          if [ -n "$(ls -A private-symbols)" ]; then
+            if gh release view "symbols-$TAG" > /dev/null 2>&1; then
+              gh release upload "symbols-$TAG" private-symbols/* --clobber \
+                || echo "::warning::could not refresh the private symbols draft symbols-$TAG"
+            else
+              gh release create "symbols-$TAG" --draft --target "$GITHUB_SHA" \
+                --title "Quest engine symbols for $TAG (private draft, never publish)" \
+                --notes "Debug symbols of the Quest engine shipped in $TAG, for symbolizing tombstones. Keep this a draft." \
+                private-symbols/* \
+                || echo "::warning::could not make the private symbols draft symbols-$TAG"
+            fi
+            gh release view "symbols-$TAG" --json isDraft --jq '"symbols-'"$TAG"' draft: \(.isDraft)"' || true
+          fi
           PREV=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
           [ -z "$PREV" ] && PREV=$(git rev-list --max-parents=0 HEAD)
           cat > notes.md << 'NOTES'
