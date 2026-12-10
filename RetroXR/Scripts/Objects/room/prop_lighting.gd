@@ -54,6 +54,34 @@ const SURFACE_SHADER := "res://Shaders/pbr_surface.gdshader"
 ## them carrying the prop shader (MenuThumbBaker.make_twin).
 const META_SKIP := &"_prop_lighting_skip"
 
+## On a MeshInstance3D: the surfaces whose OVERRIDE its owner offers for the bake (`offer`). An override is
+## otherwise the object's own and left alone (its scripts may keep it and change it); one that is painted once and
+## only ever repainted by the code that offers it can be translated like a mesh material. The cartridges' plain
+## shell colours (CartridgeColor) were half the lit surfaces left in a measured bedroom (2026-12-09).
+const META_ADOPT := &"_prop_lighting_adopt"
+
+## The PropLighting converting the room now, for `offer`. Null off a headset (no ShellLighting).
+static var _active: PropLighting = null
+
+
+## Offer surface `surface` of `mi` for the bake: its override, a BaseMaterial3D, is translated as a mesh material
+## would be, now if the room is being converted and the mesh is in it, else when the mesh is converted. Call it
+## again after every repaint: the translation is redone from the override as it is then.
+static func offer(mi: MeshInstance3D, surface: int) -> void:
+	if mi == null:
+		return
+	var list: Array = mi.get_meta(META_ADOPT, [])
+	if not list.has(surface):
+		list.append(surface)
+		mi.set_meta(META_ADOPT, list)
+	var active := _active
+	if active != null and is_instance_valid(active) and is_instance_valid(active._room) \
+			and active._room.is_ancestor_of(mi) and not skipped(mi) and mi.layers & active.layers != 0:
+		# That surface ONLY. Converting the whole mesh here put its other, not yet painted shell surfaces on the
+		# bake in the middle of CartridgeColor's paint loop, which then read the prop shader as their source and
+		# failed (`resource_name` on Nil, a cartridge left half painted: 2026-12-09, on the headset).
+		active._adopt(mi, surface)
+
 
 ## Whether `node` is under a node marked META_SKIP (itself included).
 static func skipped(node: Node) -> bool:
@@ -120,6 +148,7 @@ func _ready() -> void:
 
 
 func _start(room: Node3D, shader: Shader, volume: Dictionary) -> void:
+	_active = self
 	_room = room
 	_shader = shader
 	_volume = volume
@@ -171,13 +200,21 @@ func _restore(id: int) -> void:
 			if surface >= mi.mesh.get_surface_count():
 				continue
 			var mat := mi.get_surface_override_material(surface) as ShaderMaterial
-			if mat != null and mat.shader != null and (mat.shader == _shader or mat.shader == _surface or mat.shader == _double):
+			if mat != null and mat.shader != null and _is_ours(mat.shader):
 				var originals: Dictionary = record.get("originals", {})
 				mi.set_surface_override_material(surface, originals.get(surface, null))
 	_converted_meshes.erase(id)
 
 
+## Whether `shader` is one PropLighting put on: the prop shader or any variant built from it. A variant left off
+## this list strands its props on the bake when they leave the room (prop_lighting_tests caught the NO_NORMAL_MAP one).
+func _is_ours(shader: Shader) -> bool:
+	return shader == _shader or shader == _surface or shader == _double or _no_normal.values().has(shader)
+
+
 func _exit_tree() -> void:
+	if _active == self:
+		_active = null
 	if get_tree().node_added.is_connected(_on_node_added):
 		get_tree().node_added.disconnect(_on_node_added)
 	if get_tree().node_removed.is_connected(_on_node_removed):
@@ -216,6 +253,8 @@ func _convert(mi: MeshInstance3D) -> void:
 		# except the two in FLAT_SHADERS, which are replaced AS overrides and
 		# put back on restore.
 		var override := mi.get_surface_override_material(i)
+		if _adopt(mi, i):
+			continue
 		if override != null:
 			var flat := _flatten(override as ShaderMaterial)
 			if flat == null:
@@ -245,6 +284,30 @@ func _convert(mi: MeshInstance3D) -> void:
 			_converted_meshes[mesh_id]["surfaces"].append_array(surfaces)
 		else:
 			_converted_meshes[mesh_id] = {"mesh": weakref(mi), "surfaces": surfaces, "originals": {}}
+
+
+## Surface `i` of `mi`, when its override is one its owner offered (META_ADOPT): translated afresh each time,
+## since a repaint changes the same material in place, and the override kept to put back. False when it is not
+## an offered, supported BaseMaterial3D (an override already translated included).
+func _adopt(mi: MeshInstance3D, i: int) -> bool:
+	if mi.mesh == null or i >= mi.mesh.get_surface_count():
+		return false
+	var painted := mi.get_surface_override_material(i) as BaseMaterial3D
+	if painted == null or not (mi.get_meta(META_ADOPT, []) as Array).has(i) or not _supported(painted):
+		return false
+	var adopted := _translate(painted,
+		_shader if painted.cull_mode == BaseMaterial3D.CULL_BACK else _double_sided(), _volume)
+	_materials[painted.get_instance_id()] = weakref(adopted)
+	mi.set_surface_override_material(i, adopted)
+	_converted += 1
+	var id := mi.get_instance_id()
+	if not _converted_meshes.has(id):
+		_converted_meshes[id] = {"mesh": weakref(mi), "surfaces": [] as Array[int], "originals": {}}
+	var record: Dictionary = _converted_meshes[id]
+	(record["originals"] as Dictionary)[i] = painted
+	if not (record["surfaces"] as Array).has(i):
+		(record["surfaces"] as Array).append(i)
+	return true
 
 
 # Leave features this shader cannot reproduce on their authored material. In
@@ -286,6 +349,8 @@ func _flatten(src: ShaderMaterial) -> ShaderMaterial:
 	out.shader = _shader
 	if src.shader.resource_path == SURFACE_SHADER:
 		_carry_surface(src, out)
+	if not bool(out.get_shader_parameter("has_normal_tex")):
+		out.shader = _without_normal_map(out.shader)
 	out.set_shader_parameter("has_emission_tex", false)
 	out.set_shader_parameter("emission_color", Vector3.ZERO)
 	out.set_shader_parameter("emission_energy", 0.0)
@@ -365,9 +430,54 @@ const NL := "\n"
 const TAB := "\t"
 
 
+## `shader` (the prop shader or one of its variants) with NO_NORMAL_MAP defined, built once each: no tangents in
+## its vertex stage (the shader's note on the define). For every surface with no normal map.
+var _no_normal: Dictionary = {}
+## Each variant's base shader, for the probe's switch below.
+var _base_of: Dictionary = {}
+
+
+## Probe switch (`vrsprobe.cfg` sweep step `"prop_tangents": true`): false puts every material on the variant back
+## on the shader that reads tangents, true undoes it, so one session measures both in the same pose. Returns the
+## materials moved.
+func use_tangent_variant(enabled: bool) -> int:
+	var moved := 0
+	for id in _materials.keys():
+		var mat := _materials[id].get_ref() as ShaderMaterial
+		if mat == null or mat.shader == null:
+			continue
+		if not enabled and _base_of.has(mat.shader.get_instance_id()):
+			mat.shader = _base_of[mat.shader.get_instance_id()]
+			moved += 1
+		elif enabled and not bool(mat.get_shader_parameter("has_normal_tex")) and _no_normal.has(mat.shader.get_instance_id()):
+			mat.shader = _no_normal[mat.shader.get_instance_id()]
+			moved += 1
+	print("[PropLighting] tangent-free variant %s on %d material(s)" % ["back" if enabled else "off", moved])
+	return moved
+
+
+func _without_normal_map(shader: Shader) -> Shader:
+	var key := shader.get_instance_id()
+	if _no_normal.has(key):
+		return _no_normal[key]
+	var code := shader.code
+	var head := "shader_type spatial;"
+	if not code.begins_with(head) or not code.contains("#ifndef NO_NORMAL_MAP"):
+		push_warning("[PropLighting] the prop shader has no NO_NORMAL_MAP variant: unmapped props keep their tangents")
+		_no_normal[key] = shader
+		return shader
+	var variant := Shader.new()
+	variant.code = head + NL + "#define NO_NORMAL_MAP" + code.substr(head.length())
+	_no_normal[key] = variant
+	_base_of[variant.get_instance_id()] = shader
+	print("[PropLighting] prop shader without tangents built (%d so far)" % _no_normal.size())
+	return variant
+
+
 func _translate(src: BaseMaterial3D, shader: Shader, volume: Dictionary) -> ShaderMaterial:
 	var out := ShaderMaterial.new()
-	out.shader = shader
+	var normal_mapped := src.normal_texture != null and src.normal_enabled
+	out.shader = shader if normal_mapped else _without_normal_map(shader)
 	out.render_priority = src.render_priority
 	out.set_shader_parameter("uv1_scale", src.uv1_scale)
 	out.set_shader_parameter("uv1_offset", src.uv1_offset)
@@ -390,7 +500,7 @@ func _translate(src: BaseMaterial3D, shader: Shader, volume: Dictionary) -> Shad
 		_metals += 1
 
 	var normal := src.normal_texture
-	out.set_shader_parameter("has_normal_tex", normal != null and src.normal_enabled)
+	out.set_shader_parameter("has_normal_tex", normal_mapped)
 	if normal != null:
 		out.set_shader_parameter("normal_tex", normal)
 		out.set_shader_parameter("normal_scale", src.normal_scale)

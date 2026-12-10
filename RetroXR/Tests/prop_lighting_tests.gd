@@ -227,6 +227,114 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_ok(table.get_surface_override_material(0) == flat_wood, "re-entering converts again, sharing one stand-in")
 
+	# A surface with no normal map draws on the NO_NORMAL_MAP variant, whose vertex stage never reads TANGENT or
+	# BINORMAL (Godot unpacks and transforms them per vertex once a shader does); one with a map keeps them.
+	var bumpy_src := StandardMaterial3D.new()
+	bumpy_src.normal_enabled = true
+	bumpy_src.normal_texture = PlaceholderTexture2D.new()
+	var bumpy := _mesh(bumpy_src)
+	room.add_child(bumpy)
+	var bare_two_src := StandardMaterial3D.new()
+	bare_two_src.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var bare_two := _mesh(bare_two_src)
+	room.add_child(bare_two)
+	await get_tree().process_frame
+	var bumpy_mat := bumpy.get_surface_override_material(0) as ShaderMaterial
+	_ok(bumpy_mat != null and not bumpy_mat.shader.code.contains("#define NO_NORMAL_MAP")
+		and bumpy_mat.get_shader_parameter("has_normal_tex") == true,
+		"tangents/a normal-mapped surface keeps the shader that reads its tangents")
+	_ok(plain_mat != null and plain_mat.shader.code.contains("#define NO_NORMAL_MAP")
+		and plain_mat.get_shader_parameter("has_normal_tex") == false,
+		"tangents/a surface with no normal map is on the variant without them")
+	_ok(knob_mat != null and plain_mat != null and knob_mat.shader == plain_mat.shader,
+		"tangents/every unmapped surface shares the one variant")
+	var bare_two_mat := bare_two.get_surface_override_material(0) as ShaderMaterial
+	_ok(bare_two_mat != null and bare_two_mat.shader.code.contains("#define NO_NORMAL_MAP")
+		and bare_two_mat.shader.code.contains("cull_disabled") and bare_two_mat.shader.code.contains("if (!FRONT_FACING)"),
+		"tangents/a double-sided unmapped surface is on the double-sided variant without them")
+	_ok(flat_plastic != null and flat_plastic.shader.code.contains("#define NO_NORMAL_MAP")
+		and flat_plastic.get_shader_parameter("albedo_color") == Color(0.1, 0.1, 0.105, 1),
+		"tangents/the TV plastic, flattened, is on the variant and keeps its colour")
+	_ok(flat_wood != null and not flat_wood.shader.code.contains("#define NO_NORMAL_MAP"),
+		"tangents/the normal-mapped wood keeps its tangents")
+	# The probe's switch takes every unmapped material back to the shader with tangents and returns them.
+	var moved_off := lighting.use_tangent_variant(false)
+	_ok(moved_off > 0 and not plain_mat.shader.code.contains("#define NO_NORMAL_MAP")
+		and not flat_plastic.shader.code.contains("#define NO_NORMAL_MAP")
+		and bumpy_mat.shader == lighting._shader,
+		"tangents/the probe switch puts unmapped props back on tangents, a mapped one untouched")
+	var moved_on := lighting.use_tangent_variant(true)
+	_ok(moved_on == moved_off and plain_mat.shader.code.contains("#define NO_NORMAL_MAP")
+		and bumpy_mat.shader == lighting._shader,
+		"tangents/and back onto the variant, the same materials")
+	# The define has to reach every use: the varyings, the vertex writes and the fragment's TBN.
+	var prop_code := (load(PropLighting.PROP_SHADER) as Shader).code
+	var guard := prop_code.find("#ifndef NO_NORMAL_MAP")
+	_ok(guard >= 0 and prop_code.find("varying vec3 v_world_tangent;") > guard
+		and prop_code.count("#ifndef NO_NORMAL_MAP") == 3
+		and prop_code.find("mat3(v_world_tangent, v_world_binormal, n)") > prop_code.rfind("#ifndef NO_NORMAL_MAP"),
+		"tangents/the shader guards its varyings, its vertex writes and its normal map")
+
+	# An override its owner OFFERS (CartridgeColor's plain shell colour) goes on the bake like a mesh material, and a
+	# repaint offered again is translated afresh; one nobody offered stays the object's own.
+	var shell := _mesh(StandardMaterial3D.new())
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = Color(0.8, 0.1, 0.1)
+	shell.set_surface_override_material(0, paint)
+	PropLighting.offer(shell, 0)
+	room.add_child(shell)
+	await get_tree().process_frame
+	var painted_mat := shell.get_surface_override_material(0) as ShaderMaterial
+	_ok(painted_mat != null and painted_mat.get_shader_parameter("albedo_color") == Color(0.8, 0.1, 0.1),
+		"adopt/an offered override arriving with its mesh is on the bake, in its colour")
+	paint.albedo_color = Color(0.1, 0.2, 0.9)
+	shell.set_surface_override_material(0, paint)
+	PropLighting.offer(shell, 0)
+	var repainted := shell.get_surface_override_material(0) as ShaderMaterial
+	_ok(repainted != null and repainted.get_shader_parameter("albedo_color") == Color(0.1, 0.2, 0.9),
+		"adopt/a repaint offered again is translated at once, in the new colour")
+	_ok(led.get_active_material(0) == led_mat, "adopt/an override nobody offered stays the object's own")
+	room.remove_child(shell)
+	_ok(shell.get_surface_override_material(0) == paint, "adopt/leaving the room puts the painted material back")
+	shell.free()
+	# A shell of two surfaces painted one at a time, as CartridgeColor's loop does: offering the first must leave the
+	# second as it is, or the loop reads the prop shader as the second's source (the 2026-12-09 headset error).
+	var two := MeshInstance3D.new()
+	var two_mesh := ArrayMesh.new()
+	var box_arrays := BoxMesh.new().get_mesh_arrays()
+	for k in 2:
+		two_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, box_arrays)
+		two_mesh.surface_set_material(k, StandardMaterial3D.new())
+	two.mesh = two_mesh
+	room.add_child(two)
+	var first_paint := StandardMaterial3D.new()
+	first_paint.albedo_color = Color(0.2, 0.7, 0.2)
+	two.set_surface_override_material(0, first_paint)
+	PropLighting.offer(two, 0)
+	_ok(two.get_surface_override_material(1) == null and two.get_active_material(1) is BaseMaterial3D,
+		"adopt/offering one surface leaves the mesh's other surfaces alone")
+	var second_paint := StandardMaterial3D.new()
+	second_paint.albedo_color = Color(0.7, 0.2, 0.2)
+	two.set_surface_override_material(1, second_paint)
+	PropLighting.offer(two, 1)
+	await get_tree().process_frame
+	var s0 := two.get_surface_override_material(0) as ShaderMaterial
+	var s1 := two.get_surface_override_material(1) as ShaderMaterial
+	_ok(s0 != null and s1 != null and s0.get_shader_parameter("albedo_color") == Color(0.2, 0.7, 0.2)
+		and s1.get_shader_parameter("albedo_color") == Color(0.7, 0.2, 0.2),
+		"adopt/both painted surfaces end on the bake, each in its own colour")
+	room.remove_child(two)
+	_ok(two.get_surface_override_material(0) == first_paint and two.get_surface_override_material(1) == second_paint,
+		"adopt/and leaving the room gives both painted materials back")
+	two.free()
+	var tile_shell := _mesh(StandardMaterial3D.new())
+	var tile_paint := StandardMaterial3D.new()
+	tile_shell.set_surface_override_material(0, tile_paint)
+	shelf.add_child(tile_shell)
+	PropLighting.offer(tile_shell, 0)
+	await get_tree().process_frame
+	_ok(tile_shell.get_surface_override_material(0) == tile_paint, "adopt/an offer under a menu tile stage is not taken")
+
 	room.remove_child(spawned)
 	_ok(spawned.get_surface_override_material(0) == null, "leaving room restores source material")
 	room.add_child(spawned)

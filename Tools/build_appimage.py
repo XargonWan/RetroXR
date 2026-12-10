@@ -2,13 +2,15 @@
 """Build a RetroXR Linux AppImage (x86_64) from this checkout, in one command.
 
     python Tools/build_appimage.py
-    python Tools/build_appimage.py --steps export,package      # skip the C++ and the import
+    python Tools/build_appimage.py --steps export,package      # skip the engine, the C++ and the import
     python Tools/build_appimage.py --godot ~/Godot/Godot_v4.8-retroxr_linux.x86_64
     python Tools/build_appimage.py --name RetroXR-arcade-test.AppImage --smoke
 
-The same four steps `release.yml` runs for its Linux x86_64 job, so a local AppImage is
+The same steps `release.yml` runs for its Linux x86_64 job, so a local AppImage is
 the one CI would make:
 
+  engine   RetroXR's Godot 4.8 at Tools/engine/ENGINE_COMMIT: its release template (and the
+           editor, when none is installed) is fetched, built and installed once
   build    the Linux GDExtensions, template_release (Tools/build.py)
   import   Godot imports the project and fails on any script or shader error
   export   the "Linux" preset -> build_out/RetroXR.x86_64 (pck embedded) + libSDL3
@@ -38,6 +40,7 @@ with --appimage-extract-and-run, and so can the result (APPIMAGE_EXTRACT_AND_RUN
 from __future__ import annotations
 
 import argparse
+import mmap
 import os
 import platform
 import re
@@ -55,7 +58,7 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "retrox
 APPIMAGETOOL_URL = ("https://github.com/AppImage/AppImageKit/releases/download/"
                     "continuous/appimagetool-x86_64.AppImage")
 BINARY_NAME = "RetroXR.x86_64"
-STEPS = ("build", "import", "export", "package")
+STEPS = ("engine", "build", "import", "export", "package")
 
 # What the import pass may print without it being our change: no OpenXR runtime, the
 # GDExtension paths of other platforms, no .NET SDK, the XR staging shim.
@@ -117,33 +120,263 @@ def check_space(min_gb: float) -> None:
                 f"disk that fills mid-export leaves a half-written package.")
 
 
-def find_godot(explicit: str | None) -> str:
-    if explicit:
-        if not Path(explicit).exists():
-            die(f"--godot: no such file: {explicit}")
-        return explicit
-    env = os.environ.get("GODOT")
-    if env and Path(env).exists():
-        return env
+def godot_version(godot: str) -> str:
+    """What `godot --version` prints, e.g. `4.8.rc.custom_build.5ba7e0ac4` (ours) or
+    `4.8.rc2.official.<hash>` (CI's); empty when it cannot be run."""
+    try:
+        out = subprocess.run([godot, "--headless", "--version"], capture_output=True,
+                             text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    lines = [ln.strip() for ln in out.splitlines() if re.match(r"^\d+\.\d+", ln.strip())]
+    return lines[-1] if lines else ""
+
+
+def split_version(version: str) -> tuple[str, str, str]:
+    """(template folder, build name, short hash) of a `--version` string. The folder is
+    Godot's VERSION_FULL_CONFIG, the name the editor looks its export templates up by:
+    everything before the build name (and the hash, when the build knew it)."""
+    fields = version.split(".")
+    short = ""
+    if len(fields) > 3 and re.fullmatch(r"[0-9a-f]{7,40}", fields[-1]):
+        short = fields.pop()
+    build = fields.pop() if len(fields) > 2 else ""
+    return ".".join(fields), build, short
+
+
+def editor_problem(godot: str) -> str:
+    """Why `godot` cannot import or export this project, or "" when it can. Warns (and
+    accepts) when it is a usable 4.8 that is not built at ENGINE_COMMIT."""
+    version = godot_version(godot)
+    if not version:
+        return "`--version` printed no version"
+    folder, build, short = split_version(version)
+    if not folder.startswith("4.8."):
+        return f"it is {version}: the project is on Godot 4.8 (a 4.7 refuses every .gdextension)"
+    if folder == "4.8.rc1" and build == "official":
+        return (f"it is {version}: RC 1 saves text scenes as format=5, which upstream "
+                f"reverted and RetroXR's engine cannot read")
+    commit = engine_commit()
+    if not (build == "custom_build" and short and commit.startswith(short)):
+        say(f"note: {godot} is {version}, not RetroXR's editor at {commit[:9]}; it can "
+            f"import and export (CI's release job uses the official RC 2), but the "
+            f"export template is what must be ours")
+    return ""
+
+
+def find_godot(explicit: str | None) -> str | None:
+    """A usable Godot 4.8: --godot, then $GODOT (either one refused loudly when it is
+    not usable), then ~/Godot, ~/Applications, ~/.local/bin and PATH (unusable ones
+    skipped). None when there is none."""
+    for given, what in ((explicit, "--godot"), (os.environ.get("GODOT"), "$GODOT")):
+        if not given:
+            continue
+        if not Path(given).is_file():
+            die(f"{what}: no such file: {given}")
+        problem = editor_problem(given)
+        if problem:
+            die(f"{what} {given}: {problem}")
+        return given
     home = Path.home()
     candidates: list[Path] = []
     for folder in (home / "Godot", home / "Applications", home / ".local/bin"):
         if folder.is_dir():
-            candidates += sorted(folder.glob("Godot_v4.7*linux*x86_64"), reverse=True)
-    found = shutil.which("godot") or shutil.which("godot4")
-    if found:
-        candidates.append(Path(found))
+            # the project is on RetroXR's own 4.8 editor; a 4.7 refuses every .gdextension
+            candidates += sorted(folder.glob("Godot_v4.8*linux*x86_64"), reverse=True)
+    for name in ("godot", "godot4"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(Path(found))
     for c in candidates:
-        if c.is_file():
-            return str(c)
-    die("could not find Godot 4.7. Pass --godot <path> or set $GODOT.")
+        if not c.is_file():
+            continue
+        problem = editor_problem(str(c))
+        if problem:
+            say(f"skipping {c}: {problem}")
+            continue
+        return str(c)
+    return None
 
 
-def check_templates() -> None:
-    root = Path.home() / ".local/share/godot/export_templates"
-    if not root.is_dir() or not any(root.glob("4.7*")):
-        die(f"no Godot 4.7 export templates under {root}; install them from the editor "
-            f"(Editor > Manage Export Templates) before exporting")
+# ── engine ──────────────────────────────────────────────────────────────────────
+# The project runs on RetroXR's own Godot 4.8 (github.com/RetroXR/godot at the commit in
+# Tools/engine/ENGINE_COMMIT), and an export needs the matching release template. Nothing
+# of the engine is committed, so this step fetches that commit, builds it the way
+# release.yml's `engine` job does (linuxbsd template_release) and installs it where the
+# EDITOR that exports looks for export templates: the folder is named after that editor's
+# version (`4.8.rc` for ours, `4.8.rc2` for the official RC 2 CI exports with), so the
+# template goes in by the editor's `--version`, never the engine source's. A template
+# already built for the commit is kept, and copied across when another editor wants it.
+
+ENGINE_REPO = "https://github.com/RetroXR/godot"
+ENGINE_COMMIT_FILE = REPO / "Tools/engine/ENGINE_COMMIT"
+TEMPLATE_ROOT = Path.home() / ".local/share/godot/export_templates"
+TEMPLATE_NAME = "linux_release.x86_64"
+TEMPLATE_STAMP = ".retroxr_engine_commit"
+
+
+def engine_commit() -> str:
+    return ENGINE_COMMIT_FILE.read_text().strip()
+
+
+def engine_dir() -> Path:
+    return Path(os.environ.get("RETROXR_GODOT_DIR") or Path.home() / "godot")
+
+
+def engine_version(src: Path) -> str:
+    """The template folder an editor built from `src` would use: its VERSION_FULL_CONFIG,
+    major.minor[.patch].status + module_config (which carries its own leading dot)."""
+    fields = dict(re.findall(r'^(\w+)\s*=\s*"?([^"\n]*)"?\s*$',
+                             (src / "version.py").read_text(), re.MULTILINE))
+    out = f"{fields['major']}.{fields['minor']}"
+    if fields.get("patch", "0") != "0":
+        out += f".{fields['patch']}"
+    return out + f".{fields['status']}" + fields.get("module_config", "")
+
+
+def template_ok(commit: str, folder: str) -> bool:
+    """Is a release template for `commit` installed in export_templates/<folder>?"""
+    d = TEMPLATE_ROOT / folder
+    stamp = d / TEMPLATE_STAMP
+    return ((d / TEMPLATE_NAME).is_file() and stamp.is_file()
+            and stamp.read_text().strip() == commit)
+
+
+def stamped_template(commit: str) -> Path | None:
+    """A template built for `commit` in any 4.8* folder (to copy, not rebuild)."""
+    for d in sorted(TEMPLATE_ROOT.glob("4.8*")):
+        if template_ok(commit, d.name):
+            return d / TEMPLATE_NAME
+    return None
+
+
+def install_template(binary: Path, folder: str, commit: str) -> None:
+    dest = TEMPLATE_ROOT / folder
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, dest / TEMPLATE_NAME)
+    (dest / TEMPLATE_NAME).chmod(0o755)
+    (dest / "version.txt").write_text(folder + "\n")
+    (dest / TEMPLATE_STAMP).write_text(commit + "\n")
+    say(f"installed {dest / TEMPLATE_NAME} (engine {commit[:9]})")
+
+
+def fetch_engine(commit: str) -> Path:
+    src = engine_dir()
+    git = ["git", "-C", str(src)]
+
+    def out(*args: str) -> str:
+        return subprocess.run(git + list(args), capture_output=True, text=True).stdout.strip()
+
+    fresh = not (src / ".git").exists()
+    if fresh:
+        say(f"fetching the engine at {commit[:9]} into {src} (shallow, no history)")
+        src.mkdir(parents=True, exist_ok=True)
+        run(["git", "init", "-q", str(src)])
+    if out("rev-parse", "HEAD") != commit:
+        if out("status", "--porcelain", "--untracked-files=no"):
+            die(f"{src} has local changes and is not at engine commit {commit[:9]}; "
+                f"commit or stash them, or point $RETROXR_GODOT_DIR at another checkout")
+        have = subprocess.run(git + ["cat-file", "-e", f"{commit}^{{commit}}"],
+                              capture_output=True).returncode == 0
+        if not have:
+            # By URL, not a remote name (an engine clone's remotes are its owner's), and
+            # shallow only in a clone that already is: --depth would cut a full one's history.
+            shallow = fresh or out("rev-parse", "--is-shallow-repository") == "true"
+            run(git + ["fetch", "-q"] + (["--depth", "1"] if shallow else [])
+                + [ENGINE_REPO, commit])
+        branch = out("symbolic-ref", "--short", "-q", "HEAD")
+        if branch:
+            say(f"{src}: leaving branch {branch} for engine commit {commit[:9]} "
+                f"(detached; `git -C {src} checkout {branch}` to go back)")
+        run(git + ["checkout", "-q", commit])
+    if out("rev-parse", "HEAD") != commit:
+        die(f"{src} is not at engine commit {commit}")
+    return src
+
+
+def scons_cmd() -> str:
+    found = shutil.which("scons") or str(Path.home() / ".local/bin/scons")
+    if not Path(found).exists():
+        die("scons not found (uv tool install scons, or pip install --user scons)")
+    return found
+
+
+def engine_scons(src: Path, target: str, jobs: int) -> Path:
+    """Build `target` (template_release / editor) of the engine; returns the binary."""
+    cmd = [scons_cmd(), "platform=linuxbsd", f"target={target}", "arch=x86_64",
+           "production=yes", "etcpak_export_templates=yes", f"-j{jobs}"]
+    if not shutil.which("wayland-scanner"):
+        say("WARNING: no wayland-scanner (libwayland-bin / wayland-devel): building with "
+            "wayland=no, so this build is X11-only, unlike CI's")
+        cmd.append("wayland=no")
+    run(cmd, cwd=src)
+    built = sorted((src / "bin").glob(f"godot.linuxbsd.{target}.x86_64*"))
+    built = [b for b in built if b.suffix not in (".o", ".a")]
+    if not built:
+        die(f"scons finished but {src / 'bin'} holds no godot.linuxbsd.{target}.x86_64")
+    return built[0]
+
+
+def step_engine(jobs: int, editor: str | None, want_editor: bool) -> str | None:
+    """Make sure the release template for ENGINE_COMMIT is where `editor` looks for it,
+    building the engine only when no template for the commit exists anywhere. With no
+    editor and `want_editor`, builds RetroXR's editor too. Returns the editor."""
+    commit = engine_commit()
+    build_editor = editor is None and want_editor
+    folder = split_version(godot_version(editor))[0] if editor else None
+    if not build_editor:
+        if folder and template_ok(commit, folder):
+            say(f"engine {commit[:9]}: export template already in {TEMPLATE_ROOT / folder}")
+            return editor
+        have = stamped_template(commit)
+        if have and folder:
+            say(f"engine {commit[:9]}: copying the template built for it into {folder}, "
+                f"where {editor} looks")
+            install_template(have, folder, commit)
+            return editor
+        if have and not folder:
+            say(f"engine {commit[:9]}: export template already installed ({have.parent})")
+            return editor
+    src = fetch_engine(commit)
+    if build_editor:
+        say(f"building RetroXR's editor ({commit[:9]}); this takes a while")
+        binary = engine_scons(src, "editor", jobs)
+        target = Path.home() / "Godot" / "Godot_v4.8-retroxr_linux.x86_64"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(binary, target)
+        target.chmod(0o755)
+        say(f"installed the editor at {target}")
+        editor = str(target)
+        folder = split_version(godot_version(editor))[0]
+    folder = folder or engine_version(src)
+    if not template_ok(commit, folder):
+        have = stamped_template(commit)
+        if have:
+            install_template(have, folder, commit)
+        else:
+            say(f"building the engine's linux release template ({commit[:9]}); this takes "
+                f"a while (LTO, production=yes) and ~4 GB of disk")
+            install_template(engine_scons(src, "template_release", jobs), folder, commit)
+    return editor
+
+
+def check_templates(godot: str) -> None:
+    commit = engine_commit()
+    folder = split_version(godot_version(godot))[0]
+    if not template_ok(commit, folder):
+        die(f"no export template for engine {commit[:9]} in {TEMPLATE_ROOT / folder}, "
+            f"where {godot} looks: run the `engine` step (it is part of the default steps)")
+
+
+def check_export_engine(binary: Path) -> None:
+    """The export runs our engine: the commit's short hash is in the binary, as
+    release.yml checks of every export."""
+    short = engine_commit()[:9]
+    with binary.open("rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        if mm.find(short.encode()) < 0:
+            die(f"{binary.name} does not run RetroXR's engine ({short} is not in it): the "
+                f"export template is not ours")
+    say(f"engine {short} in the export")
 
 
 def ensure_lfs(allow_pull: bool) -> None:
@@ -277,6 +510,7 @@ def step_export(godot: str) -> None:
          str(target)], log=CACHE / "export.log")
     if not target.is_file() or target.stat().st_size < 50 * 2**20:
         die(f"the export did not produce a usable {target.name} (log: {CACHE / 'export.log'})")
+    check_export_engine(target)
     # The extension links SDL3 by soname with no rpath, and many distros package none:
     # $ORIGIN finds it beside the executable.
     sdl3 = REPO / "extensions/libretro-godot/external/SDL3/lib/linux-x64/libSDL3.so.0"
@@ -384,7 +618,7 @@ def main() -> None:
                                  epilog=__doc__.split("\n\n", 1)[1])
     ap.add_argument("--steps", default=",".join(STEPS),
                     help=f"comma list of {', '.join(STEPS)} (default: all)")
-    ap.add_argument("--godot", help="Godot 4.7 binary (default: $GODOT, then ~/Godot, "
+    ap.add_argument("--godot", help="Godot 4.8 binary (default: $GODOT, then ~/Godot, "
                                     "~/Applications, PATH)")
     ap.add_argument("--name", help="output file name (default: "
                                    "RetroXR-linux-x86_64-<version>-<sha>.AppImage)")
@@ -408,13 +642,22 @@ def main() -> None:
     out_name = args.name or f"RetroXR-linux-x86_64-{version_name()}.AppImage"
 
     godot = ""
-    if any(s in steps for s in ("import", "export")):
-        godot = find_godot(args.godot)
-        say(f"Godot: {godot}")
-    if any(s in steps for s in ("import", "export")):
+    needs_godot = any(s in steps for s in ("import", "export"))
+    found = find_godot(args.godot) if needs_godot or "engine" in steps else None
+    if "engine" in steps:
+        if needs_godot and not found:
+            say("no usable Godot 4.8 editor found: building RetroXR's with the engine")
+        # a missing editor is built here, from the same commit as the template
+        found = step_engine(args.jobs, found, needs_godot)
+    if needs_godot:
+        if not found:
+            die("could not find Godot 4.8 (~/Godot/Godot_v4.8-retroxr_linux.x86_64). "
+                "Pass --godot <path>, set $GODOT, or run the `engine` step to build it.")
+        godot = found
+        say(f"Godot: {godot} ({godot_version(godot)})")
         ensure_lfs(not args.no_lfs)
     if "export" in steps:
-        check_templates()
+        check_templates(godot)
 
     if "build" in steps:
         step_build(args.jobs, not args.no_vlc_stub)

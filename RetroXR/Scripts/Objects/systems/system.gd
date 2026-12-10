@@ -1103,7 +1103,7 @@ func grab_hold_seconds() -> float:
 	return _model.grab_hold_seconds() if _model != null else 0.0
 
 
-## How much of the hand's velocity a release gives this machine (RetroSystemModel.throw_scale): a cabinet is set down, not thrown.
+## How much of the hand's velocity a release gives this machine (RetroSystemModel.throw_scale).
 func throw_scale() -> float:
 	return _model.throw_scale() if _model != null else 1.0
 
@@ -2206,6 +2206,8 @@ func _after_core_started() -> void:
 	# swap). The emulation thread is only starting here, so this queues and is
 	# answered once the core is up.
 	_libretro.RequestDiskInfo()
+	# The units' media the machine did not boot from go into their drives.
+	_attach_unit_drives()
 	# And re-make whatever link cable this machine is on.
 	#
 	# Stopping a core takes its endpoints out of LinkCoordinator, and that cuts
@@ -3454,7 +3456,11 @@ func on_expansion_media_changed(unit: RetroExpansion) -> void:
 func _swap_unit_media_live(unit: RetroExpansion) -> void:
 	if unit == null or not is_powered_on or not bool(ExpansionCatalog.field_of(unit.expansion_id, "swap_live")):
 		return
-	var path := unit.get_loaded_media_path()
+	var path := unit.drive_media_path()
+	if bool(ExpansionCatalog.field_of(unit.expansion_id, "unit_drive")) and _disc_tray.supports_disk_control() \
+			and (not path.is_empty() or _unit_drive_slots.has(unit.expansion_id)):
+		_attach_unit_drives(unit)
+		return
 	if not _disc_tray.supports_disk_control():
 		print("[Expansion] %s: disk %s while running; %s has no disk control, so it counts at the next power-on"
 			% [unit.expansion_id, "in" if not path.is_empty() else "out", resolve_core_name()])
@@ -3465,6 +3471,67 @@ func _swap_unit_media_live(unit: RetroExpansion) -> void:
 	else:
 		print("[Expansion] %s: disk in while running -> %s into the core's drive" % [unit.expansion_id, path.get_file()])
 		_disc_tray.request_disk_op(DISK_OP_CLOSE, path)
+
+
+## Units with drives of their own (a row's `unit_drive`: the C64's 1541 and its
+## Datasette) whose media are in the core's drives as they are in the room's: a
+## cartridge boots, and the disk is still in drive 8 and the tape in the Datasette
+## for it (or BASIC) to load from. The boot hands the core ONE file (the BOOT rows),
+## so the rest go in once it is up, each through a disk-control slot of its unit's
+## own (Libretro.AttachUnitImage), which never ejects the image the machine booted.
+##
+## With no `changed`, the power-on: every unit's medium that did not boot. With one,
+## that unit's medium changed while running (in, or out: an empty path).
+##
+## VICE replacing ANY image empties every floppy drive, so a tape goes in first and
+## the disks after it, and a tape changed later puts the disks back in. The unit
+## ids that hold a slot are kept for the run: taking a disk out goes through its
+## slot only when there is one (a booted disk is the core's image 0, opened the old
+## way).
+var _unit_drive_slots := {}
+
+func _attach_unit_drives(changed: RetroExpansion = null) -> void:
+	if changed == null:
+		_unit_drive_slots.clear()
+	if not _disc_tray.supports_disk_control():
+		return
+	var tapes: Array[RetroExpansion] = []
+	var disks: Array[RetroExpansion] = []
+	for unit in get_expansions():
+		if not bool(ExpansionCatalog.field_of(unit.expansion_id, "unit_drive")):
+			continue
+		var kinds: Array = ExpansionCatalog.field_of(unit.expansion_id, "media_kinds")
+		if kinds != null and kinds.has(MediaForm.KIND_TAPE):
+			tapes.append(unit)
+		else:
+			disks.append(unit)
+	var tape_went_in := false
+	for unit in tapes:
+		var path := unit.drive_media_path()
+		if changed != null and unit != changed:
+			continue
+		if changed == null and (path.is_empty() or path == rom_path):
+			continue
+		_attach_unit_image(unit, path)
+		tape_went_in = tape_went_in or not path.is_empty()
+	for unit in disks:
+		var path := unit.drive_media_path()
+		if unit == changed:
+			_attach_unit_image(unit, path)
+		elif path.is_empty():
+			continue
+		elif changed == null and path != rom_path:
+			_attach_unit_image(unit, path)
+		elif tape_went_in:
+			# Emptied by the tape going in: put back, whether it booted or not.
+			_attach_unit_image(unit, path)
+
+
+func _attach_unit_image(unit: RetroExpansion, path: String) -> void:
+	print("[Expansion] %s: %s" % [unit.expansion_id,
+		("%s into its drive" % path.get_file()) if not path.is_empty() else "its medium out of its drive"])
+	_libretro.AttachUnitImage(unit.expansion_id, path)
+	_unit_drive_slots[unit.expansion_id] = true
 
 
 ## Bolt `unit` on from the console's side. Used by the save restore and by a
@@ -3630,12 +3697,58 @@ func _on_content_load_failed(reason: String) -> void:
 	var toast := _machine_toast()
 	if toast != null:
 		var detail := _load_failed_detail(reason, absent)
-		# An arcade game that names a missing file needs its BIOS or device set beside it.
-		# MAME says "NOT FOUND", FinalBurn Neo "is required".
-		if ArcadeProfiles.is_cabinet_system(systemid) and (reason.contains("NOT FOUND") or reason.contains("is required")):
-			detail += "\nMAME/FBNeo games need their BIOS or device ROM sets (neogeo.zip, qsound.zip...). Get them from the core's BIOS list, or put them in the same roms folder as the game."
+		# An arcade game the core refused: what it was missing, read from the core's own words. It used to say
+		# "MAME/FBNeo games need their BIOS..." whenever any file was missing, and most often the file is the
+		# game's own (a set dumped for another version of the core): the owner kept chasing BIOS files (2026-12-08).
+		if ArcadeProfiles.is_cabinet_system(systemid):
+			var core := _resolve_core()
+			var hint := arcade_refusal_hint(reason, rom_path.get_file().get_basename(), _bios_sets_of(core), core)
+			if not hint.is_empty():
+				detail = hint
 		toast.show_notice(_display_name(), "Could not start", detail, AchievementToast.ACCENT_NOTICE)
 	_return_to_attract_if_idle()
+
+
+## What an arcade core's refusal was about, for the notice, from what the core printed (the reason carries its last
+## lines): "" when it says nothing this can read. Each line fits the card (52 characters).
+##
+## MAME names each missing file with the sets it looked in, the game's own first and a BIOS or device set last
+## ("sm1.sm1 NOT FOUND (tried in mslug neogeo)"): last a BIOS set, the BIOS is missing; otherwise the game's own
+## set is short of a file, which is a set made for another version of the core. A set name MAME does not know gets
+## a list of near names ("name   Title   (Maker, 1987)") instead.
+static func arcade_refusal_hint(reason: String, set_name: String, bios_sets: PackedStringArray, core := "") -> String:
+	var missing := RegEx.create_from_string("(\\S+) NOT FOUND \\(tried in ([^)]*)\\)")
+	var bios: Array[String] = []
+	var own: Array[String] = []
+	for m in missing.search_all(reason):
+		var sets := m.get_string(2).split(" ", false)
+		var last := sets[sets.size() - 1] if not sets.is_empty() else ""
+		if sets.size() > 0 and bios_sets.has(last):
+			if not bios.has(last + ".zip"):
+				bios.append(last + ".zip")
+		elif not own.has(m.get_string(1)):
+			own.append(m.get_string(1))
+	if not bios.is_empty():
+		return "Missing BIOS: %s.\nAdd it in OPTIONS > Cores > BIOS / Extras." % ", ".join(bios)
+	var other := "FinalBurn Neo" if core == "mame" else "MAME"
+	if not own.is_empty():
+		var more := "" if own.size() == 1 else " (+%d)" % (own.size() - 1)
+		return "%s.zip lacks %s%s:\nmade for another version. Try %s." \
+			% [set_name, own[0], more, other]
+	if RegEx.create_from_string("(?m)^\\S+ {2,}\\S.*\\(.*\\d{4}\\??\\)\\s*$").search(reason.replace(" | ", "\n")) != null:
+		return "%s has no game called '%s'.\nTry %s, or a set named for %s." \
+			% ["MAME" if core == "mame" else "This core", set_name, other, "MAME" if core == "mame" else "it"]
+	return ""
+
+
+## The BIOS and device sets a core lists ("neogeo", "qsound"): the names its .info gives, as MAME says them.
+static func _bios_sets_of(core: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	for row: Dictionary in FirmwareRequirements.for_core(core):
+		var name := str(row.get("path", "")).get_file()
+		if name.get_extension().to_lower() == "zip":
+			out.append(name.get_basename())
+	return out
 
 
 ## What a refused load says. A game that needs a regional BIOS some of which is

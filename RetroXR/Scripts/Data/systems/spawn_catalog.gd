@@ -61,6 +61,15 @@ const _ARCADE_BAY_ROWS: Array = [
 		"variants": ArcadeCoins.QUARTER_VARIANTS},
 	{"kind": "peripheral", "label": "100 Yen Coin", "spawn": "coin_jp_100yen",
 		"variants": ArcadeCoins.YEN_VARIANTS},
+	# Something to carry them in (ArcadeCoinBucket; the owner, 2026-12-08): an arcade's token cup and an operator's pail, full of
+	# a coin or empty by the row's variant.
+	{"kind": "peripheral", "label": "Token Cup", "spawn": "coin_bucket:cup", "variants": ArcadeCoinBucket.FILLS},
+	{"kind": "peripheral", "label": "Coin Pail", "spawn": "coin_bucket:pail", "variants": ArcadeCoinBucket.FILLS},
+	# The coin entry units a coin door's slots stand behind, one per currency (ArcadeCoinEntry; the owner, 2026-12-08): opened, a
+	# door's unit lifts off and another goes in. A mod's coin adds its own row (ModApi.add_coin).
+	{"kind": "peripheral", "label": "Coin Entry: US Quarter", "spawn": "coin_entry:us_quarter"},
+	{"kind": "peripheral", "label": "Coin Entry: 100 Yen", "spawn": "coin_entry:jp_100yen"},
+	{"kind": "peripheral", "label": "Coin Entry: RETRO XR Token", "spawn": "coin_entry:token"},
 ]
 
 ## A NAOMI card's: the NAOMI's own boards and parts and the leads above that a NAOMI takes (the JAMMA cable and the
@@ -88,6 +97,15 @@ const _NAOMI_ROWS: Array = [
 		"variants": ArcadeCoins.QUARTER_VARIANTS},
 	{"kind": "peripheral", "label": "100 Yen Coin", "spawn": "coin_jp_100yen",
 		"variants": ArcadeCoins.YEN_VARIANTS},
+	# Something to carry them in (ArcadeCoinBucket; the owner, 2026-12-08): an arcade's token cup and an operator's pail, full of
+	# a coin or empty by the row's variant.
+	{"kind": "peripheral", "label": "Token Cup", "spawn": "coin_bucket:cup", "variants": ArcadeCoinBucket.FILLS},
+	{"kind": "peripheral", "label": "Coin Pail", "spawn": "coin_bucket:pail", "variants": ArcadeCoinBucket.FILLS},
+	# The coin entry units a coin door's slots stand behind, one per currency (ArcadeCoinEntry; the owner, 2026-12-08): opened, a
+	# door's unit lifts off and another goes in. A mod's coin adds its own row (ModApi.add_coin).
+	{"kind": "peripheral", "label": "Coin Entry: US Quarter", "spawn": "coin_entry:us_quarter"},
+	{"kind": "peripheral", "label": "Coin Entry: 100 Yen", "spawn": "coin_entry:jp_100yen"},
+	{"kind": "peripheral", "label": "Coin Entry: RETRO XR Token", "spawn": "coin_entry:token"},
 ]
 
 ## Cards whose machine is a board that goes into a cabinet: the card offers no stand-in console (the "Primitive
@@ -631,7 +649,18 @@ static var revision := 0
 
 
 static func items_for(systemid: String) -> Array:
-	return _with_offered_variants(_items_for(systemid), systemid)
+	return _with_coin_fills(_with_offered_variants(_items_for(systemid), systemid))
+
+
+## The coin buckets' rows offer every coin there is: the game's (their rows' own variants) and any a mod has added.
+static func _with_coin_fills(items: Array) -> Array:
+	if ArcadeCoins.mod_kinds().is_empty():
+		return items
+	for item: Variant in items:
+		var row := item as Dictionary
+		if str(row.get("spawn", "")).begins_with(ArcadeCoinBucket.SPAWN_PREFIX):
+			row["variants"] = ArcadeCoinBucket.fills()
+	return items
 
 
 # ── Colors of a row a mod does not own ────────────────────────────────────────
@@ -832,6 +861,10 @@ static func _items_for(systemid: String) -> Array:
 	var inlets: Array = [str(PowerProfiles.for_machine("", systemid).get("inlet", ""))]
 	for model_row: Dictionary in SystemModelRegistry.rows_for(systemid):
 		inlets.append(str(PowerProfiles.for_machine(str(model_row.get("id", "")), systemid).get("inlet", "")))
+	# And the units filed on this card with a mains supply inside (the 1541's C14).
+	for unit_id: String in ExpansionCatalog.ids_carded_on(systemid):
+		if PowerProfiles.has_row(unit_id):
+			inlets.append(str(PowerProfiles.for_machine(unit_id, "").get("inlet", "")))
 	for cord_row: Dictionary in PowerSpawnRows.cord_rows():
 		var wanted := (str(cord_row["key"]) == "cord_c7" and (inlets.has("c8") or inlets.has("c8p"))) \
 			or (str(cord_row["key"]) == "cord_c13" and inlets.has("c14"))

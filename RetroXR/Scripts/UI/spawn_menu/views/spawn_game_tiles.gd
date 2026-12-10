@@ -362,7 +362,9 @@ func _facts(index: int) -> Dictionary:
 		"has_case": not local_path.is_empty() and MediaDimensions.is_disc_system(systemid)
 			and not ArcadeDiscs.applies(systemid)
 			and not NaomiGdRom.NAOMI_SYSTEMS.has(SystemIds.canonical(systemid)),
-		"gd_game": not local_path.is_empty() and NaomiGdRom.is_gd_game(systemid, local_path),
+		# Its key chip has a button of its own, except in simple mode, where the cabinet comes with it.
+		"gd_game": not local_path.is_empty() and NaomiGdRom.is_gd_game(systemid, local_path)
+			and not (AppPrefs.arcade_simple and CabinetAssembly.applies(systemid)),
 	}
 
 
@@ -602,9 +604,15 @@ func _bind_tile(tile: Control, index: int) -> void:
 	if stage != null:
 		# Only a game on this device is a thing that can stand there.
 		var stands := local and not bool(f["downloading"])
-		stage.assign(tile, picture.get_node("Hole") as Control, art, systemid,
-			local_path if stands else "", str(f["label"]),
-			SpawnForm.case_first(bool(f["has_case"])))
+		if stands and AppPrefs.arcade_simple and CabinetAssembly.applies(systemid):
+			# Simple mode: the cabinet the game spawns as, built in its form, stands in the box.
+			stage.assign(tile, picture.get_node("Hole") as Control, art, systemid, "", "", false)
+			stage.assign_token(tile, picture.get_node("Hole") as Control, art,
+				CabinetAssembly.picture_token(systemid, local_path))
+		else:
+			stage.assign(tile, picture.get_node("Hole") as Control, art, systemid,
+				local_path if stands else "", str(f["label"]),
+				SpawnForm.case_first(bool(f["has_case"])))
 	else:
 		art.visible = true
 		(picture.get_node("Hole") as Control).visible = false

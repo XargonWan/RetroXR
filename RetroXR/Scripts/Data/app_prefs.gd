@@ -184,6 +184,10 @@ var hint_uses:        Dictionary = {}
 ## own "Don't Show Again", back on from OPTIONS > General. Change it through
 ## set_show_welcome, which says so to whichever of the two is not the one pressed.
 var show_welcome:     bool = true
+## The MODS tab: tiles as one-line rows, and Installed's mods under their pack.
+## Changed only through set_mods_view.
+var mods_compact:     bool = false
+var mods_group_packs: bool = true
 ## Whether SPAWN > Objects lists every case there is (each jewel and poly variant, empty: SpawnCatalog.case_rows),
 ## for a player who wants a case by itself. Off by default: a game's, an album's or a DVD's row gives it in its own.
 ## From OPTIONS > General; change it through set_cases_in_objects, which tells the list.
@@ -265,6 +269,11 @@ var game_tiles: bool = true
 ## It was `tile_spawns_case`, off by default, which a saved file may still hold;
 ## that key is not read, so everyone starts from the new default.
 var tile_spawns_disc: bool = false
+## Simple mode (the arcade game lists' toggle): pressing an arcade game spawns it in its cabinet, put together and
+## ready to plug in (CabinetAssembly), not the bare board. Off by default: the board, as it always was.
+var arcade_simple: bool = false
+## The candy cabinet a NAOMI game spawns in under simple mode, when no cabinet was built for the game.
+var naomi_simple_cabinet: String = "xenu.naomiuniversal:cabinet"
 ## The thing itself stands in front of each game's tile, in the room
 ## (MenuTileStage), with a baked picture of it where it cannot (MenuThumbBaker).
 ## Off: a tile shows its flat art, the label or the cover, and nothing is built.
@@ -292,12 +301,14 @@ var tile_copies_kept: int = TILE_COPIES_DEFAULT
 ## before any mod has, and a theme's mod may be switched off for a while. The
 ## menu draws the default in its place and leaves this alone.
 var menu_theme: String = ""
-## Which side of the Books tab was shown last: BOOKS_LOCAL (the books folder) or
-## BOOKS_KAVITA. Only read while Kavita is set up.
+## Which side of the Books tab was shown last: BOOKS_LOCAL (the books folder),
+## BOOKS_KAVITA or BOOKS_KOMGA. A server's side is only read while it is set up.
 const BOOKS_LOCAL := "local"
 const BOOKS_KAVITA := "kavita"
+const BOOKS_KOMGA := "komga"
+const BOOKS_SOURCES := [BOOKS_LOCAL, BOOKS_KAVITA, BOOKS_KOMGA]
 var books_source: String = BOOKS_LOCAL
-## Kavita's series and books as tiles (in a theme that has them), or as rows:
+## A media server's series and books (Kavita's, Komga's) as tiles (in a theme that has them), or as rows:
 ## the button in its header, as the games' toolbar has for games.
 var book_tiles: bool = true
 ## Whether a mod downloaded from the mod.io browser installs and switches on as
@@ -373,11 +384,11 @@ func set_book_tiles(on: bool) -> void:
 		return
 	book_tiles = on
 	var saved := save_prefs()
-	print("[Prefs] Kavita's books shown as %s%s" % ["tiles" if on else "a list", "" if saved else " (NOT saved)"])
+	print("[Prefs] Server books shown as %s%s" % ["tiles" if on else "a list", "" if saved else " (NOT saved)"])
 
 
 func set_books_source(source: String) -> void:
-	if source == books_source or source not in [BOOKS_LOCAL, BOOKS_KAVITA]:
+	if source == books_source or source not in BOOKS_SOURCES:
 		return
 	books_source = source
 	var saved := save_prefs()
@@ -416,6 +427,15 @@ func set_held_outline(on: bool) -> bool:
 	print("[Prefs] held object outline -> %s%s" % [on, "" if saved else " (NOT saved)"])
 	held_outline_changed.emit(on)
 	return saved
+
+
+## How the MODS tab lists things: `key` is "mods_compact" or "mods_group_packs".
+func set_mods_view(key: String, on: bool) -> void:
+	if key not in ["mods_compact", "mods_group_packs"] or bool(get(key)) == on:
+		return
+	set(key, on)
+	var saved := save_prefs()
+	print("[Prefs] %s -> %s%s" % [key, on, "" if saved else " (NOT saved)"])
 
 
 func set_show_welcome(on: bool) -> bool:
@@ -714,6 +734,8 @@ func load_prefs() -> void:
 	show_hints       = JsonStore.get_bool(data, "show_hints",       show_hints)
 	hint_uses        = JsonStore.get_dict(data, "hint_uses",        hint_uses)
 	show_welcome     = JsonStore.get_bool(data, "show_welcome",     show_welcome)
+	mods_compact     = JsonStore.get_bool(data, "mods_compact",     mods_compact)
+	mods_group_packs = JsonStore.get_bool(data, "mods_group_packs", mods_group_packs)
 	cases_in_objects = JsonStore.get_bool(data, "cases_in_objects", cases_in_objects)
 	spatial_audio_sdk = JsonStore.get_bool(data, "spatial_audio_sdk", spatial_audio_sdk)
 	microphone_enabled = JsonStore.get_bool(data, "microphone_enabled", microphone_enabled)
@@ -744,6 +766,8 @@ func load_prefs() -> void:
 	collapsed_makers    = PackedStringArray(JsonStore.get_strings(data, "collapsed_makers"))
 	game_tiles          = JsonStore.get_bool(data, "game_tiles",          game_tiles)
 	tile_spawns_disc    = JsonStore.get_bool(data, "tile_spawns_disc",    tile_spawns_disc)
+	arcade_simple       = JsonStore.get_bool(data, "arcade_simple",       arcade_simple)
+	naomi_simple_cabinet = str(data.get("naomi_simple_cabinet", naomi_simple_cabinet))
 	menu_live_3d        = JsonStore.get_bool(data, "menu_live_3d",        menu_live_3d)
 	menu_tile_scenery   = JsonStore.get_bool(data, "menu_tile_scenery",   menu_tile_scenery)
 	tiles_build_now     = JsonStore.get_bool(data, "tiles_build_now",     tiles_build_now)
@@ -751,7 +775,7 @@ func load_prefs() -> void:
 	menu_theme          = str(data.get("menu_theme", menu_theme))
 	book_tiles          = JsonStore.get_bool(data, "book_tiles", book_tiles)
 	var books := JsonStore.get_string(data, "books_source", books_source)
-	books_source = books if books in [BOOKS_LOCAL, BOOKS_KAVITA] else BOOKS_LOCAL
+	books_source = books if books in BOOKS_SOURCES else BOOKS_LOCAL
 	mods_auto_install   = JsonStore.get_bool(data, "mods_auto_install",   mods_auto_install)
 	bedroom_time_of_day = clampf(JsonStore.get_float(data, "bedroom_time_of_day",
 		bedroom_time_of_day), 0.0, 1.0)
@@ -796,6 +820,8 @@ func _prefs_dict() -> Dictionary:
 		"show_hints":       show_hints,
 		"hint_uses":        hint_uses,
 		"show_welcome":     show_welcome,
+		"mods_compact":     mods_compact,
+		"mods_group_packs": mods_group_packs,
 		"cases_in_objects": cases_in_objects,
 		"spatial_audio_sdk": spatial_audio_sdk,
 		"microphone_enabled": microphone_enabled,
@@ -817,6 +843,8 @@ func _prefs_dict() -> Dictionary:
 		"collapsed_makers":  collapsed_makers,
 		"game_tiles":        game_tiles,
 		"tile_spawns_disc":  tile_spawns_disc,
+		"arcade_simple":     arcade_simple,
+		"naomi_simple_cabinet": naomi_simple_cabinet,
 		"menu_live_3d":      menu_live_3d,
 		"menu_tile_scenery": menu_tile_scenery,
 		"tiles_build_now":   tiles_build_now,

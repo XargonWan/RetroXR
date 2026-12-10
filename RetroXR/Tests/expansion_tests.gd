@@ -3780,6 +3780,26 @@ func _group_lead() -> void:
 	_ok(_spawn_card_has("c64", "c64_datasette") and _spawn_card_has("c64", "c1541"),
 		"lead/both are offered on the C64's card")
 	_ok(ExpansionCatalog.lead_connectors_for_host("nes").is_empty(), "lead/a console with none grows none")
+	# The VIC-20 takes the same two units on the same plugs: rows of its own (a unit row
+	# has one host), its tape in the Datasette and its disk in the 1541.
+	_ok(Array(ExpansionCatalog.ids_for_host("vic20")) == ["vic20_1541", "vic20_datasette"]
+			and ExpansionCatalog.mount_of("vic20_datasette") == ExpansionCatalog.MOUNT_LEAD,
+		"lead/the VIC-20 has its own 1541 and Datasette on cords", str(ExpansionCatalog.ids_for_host("vic20")))
+	_ok(Array(ExpansionCatalog.lead_connectors_for_host("vic20")) == ["cbm_serial", "cbm_cassette"],
+		"lead/a VIC-20 grows a serial and a cassette socket", str(ExpansionCatalog.lead_connectors_for_host("vic20")))
+	_ok(_spawn_card_has("vic20", "vic20_datasette") and _spawn_card_has("vic20", "vic20_1541"),
+		"lead/both are offered on the VIC-20's card")
+	_ok(not ExpansionCatalog.boot_for("vic20", ["vic20_1541"]).is_empty()
+			and not ExpansionCatalog.boot_for("vic20", ["vic20_datasette"]).is_empty()
+			and not ExpansionCatalog.boot_for("vic20", ["vic20_datasette", "vic20_1541"]).is_empty(),
+		"lead/the VIC-20 boots with either unit or both")
+	# What does not boot stays in its unit's drive, through a disk-control slot of
+	# its own (c64_units_probe runs it with VICE); every other unit keeps the old way.
+	_ok(ExpansionCatalog.field_of("c1541", "unit_drive") == true
+			and ExpansionCatalog.field_of("c64_datasette", "unit_drive") == true
+			and ExpansionCatalog.field_of("c64_datasette", "swap_live") == true
+			and ExpansionCatalog.field_of("sega_cd", "unit_drive") == false,
+		"lead/the 1541 and the Datasette hold their media whatever boots; a Sega CD does not")
 
 	var c64 := await _console("c64")
 	var serial := c64.lead_socket("cbm_serial")
@@ -3790,10 +3810,17 @@ func _group_lead() -> void:
 	if serial == null or cassette == null:
 		await _clear()
 		return
-	var box := c64.body_aabb()
+	# The 64's own model (the wedge) puts them at its SerialAnchor and CassetteAnchor,
+	# in the back panel's openings, facing out of it.
+	var model := c64.get_model()
 	var at := c64.global_transform.affine_inverse() * serial.global_position
-	_ok(absf(at.z - box.position.z) < 0.002 and serial.global_basis.z.dot(-c64.global_basis.z) > 0.99,
-		"lead/the default places them on the back panel, facing out of it", str(at))
+	var anchors_ok := true
+	for pair: Array in [[serial, "SerialAnchor"], [cassette, "CassetteAnchor"]]:
+		var anchor := model.get_node_or_null(str(pair[1])) as Node3D if model != null else null
+		anchors_ok = anchors_ok and anchor != null \
+				and (pair[0] as Node3D).global_position.distance_to(anchor.global_position) < 0.0005 \
+				and (pair[0] as Node3D).global_basis.z.dot(-c64.global_basis.z) > 0.99
+	_ok(anchors_ok and at.z < 0.0, "lead/the model places them on the back panel, facing out of it", str(at))
 	var tape_deck := await _unit("c64_datasette")
 	var drive := await _unit("c1541")
 	# Beside the computer, within their cords' reach of its back.
@@ -3863,6 +3890,31 @@ func _group_lead() -> void:
 		str(c64.expansion_launch().expansion_roms(c64.expansion_boot())))
 	# The lever turned shut behind the disk.
 	_ok(drive.lever_closed(), "lead/the 1541's door lever turned shut behind the disk")
+	# The VIC-20's drive's door slides down shut instead of turning (lever_closed_move).
+	var vdrive := await _unit("vic20_1541")
+	var door := vdrive.get("_lever") as Node3D
+	var door_at: Vector3 = door.position if door != null else Vector3.ZERO
+	vdrive.call("_turn_lever", true)
+	await _wait(20)
+	_ok(door != null and vdrive.lever_closed() and (door.position - door_at).is_equal_approx(Vector3(0.0, -0.0027, 0.0))
+			and door.basis.is_equal_approx(vdrive.get("_lever_rest")),
+		"lead/the VIC-20 drive's door slides 2.7 mm down shut, unturned", str(door.position - door_at) if door != null else "no door")
+	vdrive.call("_turn_lever", false)
+	await _wait(20)
+	_ok(door != null and door.position.is_equal_approx(door_at), "lead/and back up when the disk leaves")
+	# A door of two parts (lever_parts): a flap swinging on its own axis closes and opens with the lever.
+	var flap := Node3D.new()
+	flap.name = "FlapProbe"
+	vdrive.add_child(flap)
+	(vdrive.get("_lever_parts") as Array).append([flap, flap.basis, flap.position,
+		{"node": "FlapProbe", "axis": Vector3.RIGHT, "closed_deg": -27.0, "closed_move": Vector3(0.0, 0.001, 0.0)}])
+	vdrive.call("_turn_lever", true)
+	await _wait(20)
+	_ok(is_equal_approx(rad_to_deg(flap.basis.get_euler().x), -27.0) and flap.position.is_equal_approx(Vector3(0.0, 0.001, 0.0)),
+		"lead/a door's second part turns and moves shut with the lever", str(flap.basis.get_euler()) + " " + str(flap.position))
+	vdrive.call("_turn_lever", false)
+	await _wait(20)
+	_ok(flap.basis.is_equal_approx(Basis.IDENTITY) and flap.position.is_zero_approx(), "lead/and opens with it")
 
 	# Saved and put back: the plug's socket on the unit's entry, not the console's list.
 	var persistence := ScenePersistence.new()

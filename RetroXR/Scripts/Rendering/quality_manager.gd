@@ -513,6 +513,15 @@ func _run_vrs_probe() -> void:
 		print("[VRSProbe] armed: %s, in %d frames" % [JSON.stringify(cfg), after])
 		for i in after:
 			await get_tree().process_frame
+	# The welcome page stands in front of the player at every launch, and nobody is in the headset to press Done:
+	# every probe run of 2026-12-09 measured the room with a 1.1 m opaque page (and its menu clip) in front of it.
+	# Put away, NOT marked seen (WelcomePanel.put_away), so the player's setting is untouched. "keep_welcome": true
+	# leaves it up.
+	if not bool(cfg.get("keep_welcome", false)):
+		for node in get_tree().root.find_children("*", "Node3D", true, false):
+			if node is WelcomePanel:
+				(node as WelcomePanel).put_away("vrsprobe")
+				print("[VRSProbe] welcome page put away for the measurement")
 	if cfg.has("eye_buffer"):
 		print("[VRSProbe] eye_buffer -> %.2f" % float(cfg["eye_buffer"]))
 		# Applied, never saved: a probe value that outlives the run is a graphics
@@ -750,6 +759,11 @@ func _probe_bisect_scenes(frames: int) -> void:
 ## headset lies on a desk and a relaunch points it somewhere else: `"sweep": [{"label": "no set",
 ## "hide": ["Set"], "hide_groups": ["spawned"], "max_lights": 0, "msaa": 0, "lights_off": true, "hide_class": ["ReflectionProbe"],
 ## "debug_draw": 1}, ...]` (debug_draw 1 = unshaded: what the props would cost on a baked shader).
+## `"prop_tangents": true` puts the props on the shader that reads tangents for the step (PropLighting's
+## NO_NORMAL_MAP variant off), so "saves" is negative by what the variant saves. `"tonemap": 0` sets every
+## WorldEnvironment's tonemapper (Environment.ToneMapper) for the step: the per-fragment tonemap's price.
+## `"hide_shader": ["street_layer.gdshader", "StandardMaterial3D:1", "runtime"]` hides every geometry drawing
+## with one of them (a file name, a BaseMaterial3D by shading mode, or a shader built in code).
 ## `lights_off` hides every Light3D; `max_lights` keeps the N strongest. The baseline is re-measured
 ## between steps, so a drift (heat, a settling room) shows instead of being read as a saving.
 func _probe_sweep(steps: Array, frames: int) -> void:
@@ -783,6 +797,14 @@ func _probe_sweep(steps: Array, frames: int) -> void:
 				var box := g.global_transform * g.get_aabb()
 				if (small > 0.0 and box.size.length() < small) or (far > 0.0 and cam != null 						and box.get_center().distance_to(cam.global_position) > far):
 					hide_node.call(g)
+		# By what draws it: every visible geometry with a surface on one of the named shaders (file name, or
+		# "StandardMaterial3D:<shading mode>", or "runtime" for a shader built in code, PropLighting's variants).
+		var shader_names: Array = s.get("hide_shader", [])
+		if not shader_names.is_empty():
+			for gi: Node in root.find_children("*", "GeometryInstance3D", true, false):
+				var g := gi as GeometryInstance3D
+				if g.is_visible_in_tree() and _probe_draws_with(g, shader_names):
+					hide_node.call(g)
 		for c: Variant in s.get("hide_class", []):
 			for node in root.find_children("*", String(c), true, false):
 				hide_node.call(node)
@@ -813,6 +835,22 @@ func _probe_sweep(steps: Array, frames: int) -> void:
 		if s.has("eye_buffer"):
 			eye_buffer_scale = clampf(float(s["eye_buffer"]), EYE_BUFFER_SCALE_MIN, EYE_BUFFER_SCALE_MAX)
 			apply_eye_buffer_scale()
+		# The prop shader's tangent-free variant off for this step (performance.md, "without tangents").
+		var tangent_props: Array[Node] = []
+		if bool(s.get("prop_tangents", false)):
+			for node in root.find_children("*", "Node", true, false):
+				if node is PropLighting:
+					tangent_props.append(node)
+					node.call("use_tangent_variant", false)
+		# The environment's tonemapper for the step (an Environment.ToneMapper int): drawing straight to the target,
+		# every fragment runs it, overdrawn ones included, so 0 (Linear) prices the curve per fragment.
+		var tonemaps: Dictionary = {}
+		if s.has("tonemap"):
+			for we in root.find_children("*", "WorldEnvironment", true, false):
+				var env := (we as WorldEnvironment).environment
+				if env != null:
+					tonemaps[env] = env.tonemap_mode
+					env.tonemap_mode = int(s["tonemap"]) as Environment.ToneMapper
 		var pso0 := _probe_pso_counts()
 		var measured := await _probe_average_gpu(rid, frames)
 		var pso1 := _probe_pso_counts()
@@ -822,6 +860,11 @@ func _probe_sweep(steps: Array, frames: int) -> void:
 		for n in hidden:
 			if is_instance_valid(n):
 				n.visible = true
+		for node in tangent_props:
+			if is_instance_valid(node):
+				node.call("use_tangent_variant", true)
+		for env: Environment in tonemaps:
+			env.tonemap_mode = tonemaps[env]
 		root.msaa_3d = msaa_was
 		root.debug_draw = draw_was
 		root.mesh_lod_threshold = lod_was
@@ -834,6 +877,30 @@ func _probe_sweep(steps: Array, frames: int) -> void:
 			apply_eye_buffer_scale()
 		print("[VRSProbe] sweep %-28s gpu %6.2f ms (baseline %6.2f, saves %6.2f)  hid %d  lights %d  draws %d  prims %d" % [
 			str(s.get("label", "?")), measured, baseline, baseline - measured, hidden.size(), lights.size(), draws, prims])
+
+
+## Whether `g` draws any surface with one of `names` (the sweep's "hide_shader").
+func _probe_draws_with(g: GeometryInstance3D, names: Array) -> bool:
+	var mats: Array[Material] = [g.material_override]
+	if g is MeshInstance3D and (g as MeshInstance3D).mesh != null:
+		var mi := g as MeshInstance3D
+		for i in mi.mesh.get_surface_count():
+			mats.append(mi.get_active_material(i))
+	elif g is MultiMeshInstance3D and (g as MultiMeshInstance3D).multimesh != null:
+		var mesh := (g as MultiMeshInstance3D).multimesh.mesh
+		if mesh != null:
+			for i in mesh.get_surface_count():
+				mats.append(mesh.surface_get_material(i))
+	for m in mats:
+		var key := ""
+		if m is BaseMaterial3D:
+			key = "StandardMaterial3D:%d" % int((m as BaseMaterial3D).shading_mode)
+		elif m is ShaderMaterial and (m as ShaderMaterial).shader != null:
+			var path := (m as ShaderMaterial).shader.resource_path
+			key = "runtime" if path.is_empty() else path.get_file()
+		if not key.is_empty() and names.has(key):
+			return true
+	return false
 
 
 ## What the visible geometry is actually drawn with: material class and shading mode, by count.
@@ -906,15 +973,32 @@ func _probe_pso_counts() -> Array[int]:
 		int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION))]
 
 
+## The sweep's GPU reads, summed on the render thread (`_probe_read_gpu`).
+var _probe_gpu_sum := 0.0
+var _probe_gpu_n := 0
+
+
 func _probe_average_gpu(rid: RID, frames: int) -> float:
 	# The first frames after a visibility change still carry the old picture.
 	for i in 10:
 		await get_tree().process_frame
-	var total := 0.0
+	# Read on the render thread, as QualityGovernor does: from here the call waits for it every frame
+	# ("causing RenderingServer synchronizations on every frame"), thousands of warnings a sweep on a Quest and
+	# a stall in the very frames being measured.
+	_probe_gpu_sum = 0.0
+	_probe_gpu_n = 0
 	for i in frames:
 		await get_tree().process_frame
-		total += RenderingServer.viewport_get_measured_render_time_gpu(rid)
-	return total / float(frames)
+		RenderingServer.call_on_render_thread(_probe_read_gpu.bind(rid))
+	# The last reads queued run within a frame or two.
+	for i in 3:
+		await get_tree().process_frame
+	return _probe_gpu_sum / float(maxi(_probe_gpu_n, 1))
+
+
+func _probe_read_gpu(rid: RID) -> void:
+	_probe_gpu_sum += RenderingServer.viewport_get_measured_render_time_gpu(rid)
+	_probe_gpu_n += 1
 
 
 ## Where the process step goes, by script. The engine's own script profiler

@@ -12,7 +12,7 @@ checked until it has been seen at both ends** (`menu_look_probe --size=`).
   (the default, laid over it). Three tables: `colors`, `metrics`, `flags`.
 - `MenuTheme` (static): `color()`, `metric()`, `flag()`, `theme()`, `use(id)`.
 - `MenuThemeBuilder` builds ONE Godot `Theme` with type variations (`RailButton`, `Chip`,
-  `Tile`, `RowButton`, `PrimaryButton`, `DangerButton`, `Card`, `Group`, `GroupRow`,
+  `Tile`, `RowButton`, `PrimaryButton`, `DangerButton`, `Card`, `ArtFrame`, `Badge`, `Group`, `GroupRow`,
   `HeaderLabel`, `HintLabel` ...). A view asks for a variation or a token, never a literal.
 - `MenuStyle.COLOR_*` and `MenuIcons.TINT_*` are `static var`s refreshed from the theme.
 - `MenuThemeCatalog` (on `ModOverlayTable`) holds the shipped themes and mods' themes.
@@ -547,13 +547,16 @@ the tile's box, and pressed, it flies out to the room.
   good. `PDFBook.picture_pending()` is now its file still opening or one of its two boards'
   pages; a give-up frees the thing, saves nothing and fails the job for the session
   (`book_tests preview/`). A book's key carries `|cover`, so pictures made before are made again.
-- **The Books tab has two sides while Kavita is set up** (2026-12-06): a row of two chips
-  under the media's own, "On this device" (the books folder) and "Kavita"
+- **The Books tab has a side per server that is set up** (2026-12-06, Komga added 2026-12-08): a row of chips
+  under the media's own, "On this device" (the books folder), "Kavita" and "Komga"
   (`_populate_books_tab`'s `BookSources`, `ChipBar.plain_chip`), each with the page to
   itself; Kavita was under every book of the folder. The side last shown is
-  `AppPrefs.books_source`. The browser stays in the tree on the folder's side, hidden
-  (`KavitaBrowser.shown`), so a download carries on, and asks its server nothing until its
-  side is opened. Not set up, there are no chips. `spawn_menu_tests books_sides/`.
+  `AppPrefs.books_source` (a pick whose server is switched off shows the folder and is kept). Each
+  browser (`MediaBrowser`) stays in the tree on the folder's side, hidden
+  (`shown`), so a download carries on, and asks its server nothing until its
+  side is opened. None set up, there are no chips. **OPTIONS > Connectors** (2026-12-08) is one chip over
+  the RomM, Kavita and Komga pages (`SpawnMenuOptionsView.TAB_GROUPS`, the spawn tab's `ChipBar` groups;
+  the Classic theme's wrapping pills show all three), each server its own page with its logo. `spawn_view` names no browser class (a cycle): it loads the scripts. `spawn_menu_tests books_sides/`.
 - **The Books tab's head does not scroll** (2026-12-06): the tab is a box of `Head` (the
   two sides' chips, then Kavita's back / title / reload / tiles-or-rows / filter / status,
   `KavitaBrowser.pin_head`) over the `List` scroll, as the games' toolbar is kept above the
@@ -571,7 +574,7 @@ the tile's box, and pressed, it flies out to the room.
   copy of what was made (`note_press(tile, false)`), since the one standing was built left
   to right. Books of a series that share a title are named by their volume first
   (`_name_apart`). `kavita_tests tiles/`; `game_menu_probe -- --tab=Books --live
-  --kavita=<library> [--kavita-keep]` shoots the pages against the server OPTIONS > Kavita
+  --kavita=<library> [--kavita-keep]` shoots the pages against the server OPTIONS > Connectors > Kavita
   names (seen 2026-12-06 on a desk: four libraries, five series, a PDF kept and standing).
   A headset and a Quest OWED.
 - In a theme without tiles (Classic) the rows are as they were.

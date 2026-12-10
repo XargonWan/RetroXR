@@ -268,12 +268,13 @@ func _wire_menu(spawn_menu: SpawnMenu2D) -> void:
 	_menu_signature = _menu_mod_signature()
 	spawn_menu.spawn_view().spawn_requested.connect(func(token: String) -> void:
 		_on_spawn_requested(token))
+	spawn_menu.spawn_view().spawn_stack_requested.connect(_on_spawn_stack_requested)
 	# A tile's picture of a spawnable is of the thing this builds.
 	spawn_menu.spawn_view().set_token_builder(build_for_picture)
 	spawn_menu.close_requested.connect(_hide_menu)
 	spawn_menu.spawn_cartridge_requested.connect(_on_spawn_cartridge_requested)
 	spawn_menu.spawn_view().spawn_manual_requested.connect(_on_spawn_manual_requested)
-	spawn_menu.spawn_view().spawn_kavita_book_requested.connect(_on_spawn_kavita_book_requested)
+	spawn_menu.spawn_view().spawn_server_book_requested.connect(_on_spawn_server_book_requested)
 	spawn_menu.spawn_view().spawn_key_requested.connect(_on_spawn_key_requested)
 	spawn_menu.spawn_view().spawn_case_requested.connect(_on_spawn_case_requested)
 	spawn_menu.spawn_view().spawn_poster_requested.connect(_on_spawn_poster_requested)
@@ -543,9 +544,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 
-	# Desktop: scroll wheel scrolls the options panel under the reticle, or falls
-	# back to the visible spawn menu (when no object is held — pickup's push/pull
-	# consumes the wheel first while holding).
+	# Desktop: the scroll wheel scrolls the panel under the reticle and nothing
+	# else: the spawn menu, an options panel, or a card standing in front of the
+	# menu (a held tile's colors). Aimed at no panel, it scrolls nothing (it used
+	# to fall back to the open menu, which also took the wheel from the card in
+	# front of it). No object held -- pickup's push/pull has the wheel then.
 	if event is InputEventMouseButton:
 		var mbe := event as InputEventMouseButton
 		var scroll_px := 0.0
@@ -564,12 +567,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			var ui := _raycast_scrollable_ui()
 			if ui:
-				ui.scroll_active(scroll_px)
-				get_viewport().set_input_as_handled()
-			elif _viewport_node.visible:
-				var spawn_menu := _get_menu()
-				if spawn_menu:
-					spawn_menu.scroll_active(scroll_px)
+				_scroll_ui(ui, scroll_px)
 				get_viewport().set_input_as_handled()
 
 
@@ -681,9 +679,12 @@ func _process_menu(delta: float) -> void:
 
 	var pixels := _compute_scroll_pixels(delta, raw_y)
 	if pixels != 0.0:
-		var spawn_menu := _get_menu()
-		if spawn_menu:
-			spawn_menu.scroll_active(pixels)
+		# The panel the stick's laser is on: the menu, or a card standing in front
+		# of it (a held tile's colors), which is the menu's child and so counted as
+		# "over the menu" above, but scrolls its own rows, not the menu's.
+		var ui := _pointer_scrollable_ui(_right_pointer if right_over else _left_pointer)
+		if ui:
+			_scroll_ui(ui, pixels)
 
 
 ## Drive stick scroll on any visible options panel whose viewport a pointer is over.
@@ -713,7 +714,7 @@ func _process_core_options_scroll(delta: float) -> void:
 	if pixels != 0.0:
 		var opts_ui := _get_scrollable_ui(any_vp)
 		if opts_ui:
-			opts_ui.scroll_active(pixels)
+			_scroll_ui(opts_ui, pixels)
 
 
 ## Shared scroll-pixel calculation used by both menu and core-options scroll paths.
@@ -798,15 +799,50 @@ func _find_core_options_viewport(pointer: XRToolsFunctionPointer) -> XRToolsView
 
 ## Get the scrollable options UI from a panel viewport node — the 2D root of any
 ## panel that exposes scroll_active(pixels) (CoreOptions2D, TVOptions2D,
-## SpawnMenu2D, …). Null if the viewport is hidden or its UI can't scroll.
+## SpawnMenu2D, SpawnOptionsCard, …), or of a popout list with a ScrollContainer
+## of its own (a dropdown's, the priority list's). Null if the viewport is hidden
+## or its UI can't scroll.
 func _get_scrollable_ui(viewport_node: XRToolsViewport2DIn3D) -> Control:
 	if not viewport_node.is_visible_in_tree():
 		return null
 	var vp := viewport_node.get_node_or_null("Viewport") as SubViewport
 	if vp and vp.get_child_count() > 0:
 		var ui := vp.get_child(0)
-		if ui is Control and ui.has_method("scroll_active"):
+		if ui is Control and (ui.has_method("scroll_active") or _own_scroll(ui as Control) != null):
 			return ui as Control
+	return null
+
+
+## Scroll a UI found by _get_scrollable_ui: its own scroll_active, else the list
+## it holds.
+func _scroll_ui(ui: Control, pixels: float) -> void:
+	if ui.has_method("scroll_active"):
+		ui.scroll_active(pixels)
+		return
+	var scroll := _own_scroll(ui)
+	if scroll != null:
+		scroll.scroll_vertical += int(pixels)
+
+
+## A popout's visible vertical list, for one with no scroll_active.
+static func _own_scroll(ui: Control) -> ScrollContainer:
+	for node: Node in ui.find_children("*", "ScrollContainer", true, false):
+		var scroll := node as ScrollContainer
+		if scroll.is_visible_in_tree() and scroll.vertical_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED:
+			return scroll
+	return null
+
+
+## The scrollable UI of the panel a laser is on (the menu, a card in front of it,
+## an options panel), or null.
+func _pointer_scrollable_ui(pointer: XRToolsFunctionPointer) -> Control:
+	if not pointer or not pointer.last_target:
+		return null
+	var node: Node = pointer.last_target
+	while node:
+		if node is XRToolsViewport2DIn3D:
+			return _get_scrollable_ui(node as XRToolsViewport2DIn3D)
+		node = node.get_parent()
 	return null
 
 
@@ -1185,9 +1221,25 @@ static func spawn_spot(menu: Transform3D, on_floor: bool) -> Vector3:
 	return menu.origin + toward * (-SPAWN_FLOOR_PAST if on_floor else SPAWN_IN_FRONT)
 
 
-func _place_spawned(obj: Node3D, type: String) -> void:
+## `on_floor_only`: the thing stands on the floor and is never handed over (a cabinet in simple mode), so a full
+## hand does not stop it.
+## A coin's row pressed on its "5" or "10" (SpawnMenuSpawnView.spawn_stack_requested): the coin as its row spawns it, the
+## top of a stack of that many in the hand (ArcadeCoinStack).
+func _on_spawn_stack_requested(token: String, count: int) -> void:
+	_spawn_stack = count
+	await _on_spawn_requested(token)
+	_spawn_stack = 0
+
+
+## How many coins the next coin placed is the top of (0: just itself).
+var _spawn_stack := 0
+
+
+func _place_spawned(obj: Node3D, type: String, on_floor_only := false) -> void:
+	var stack := _spawn_stack
+	_spawn_stack = 0
 	var grabber := _spawn_grabber()
-	if grabber != null and _grabber_busy(grabber):
+	if grabber != null and _grabber_busy(grabber) and not on_floor_only:
 		obj.queue_free()
 		MenuTileStage.forget_press()
 		var spawn_menu := _get_menu()
@@ -1229,6 +1281,11 @@ func _place_spawned(obj: Node3D, type: String) -> void:
 	# local copy is converted into a spawn request the host executes (the copy
 	# is freed, so a client can't receive it in hand — it spawns placed).
 	NetworkManager.on_local_spawn(obj)
+	# The rest of a stack of coins, under this one (after its design is on it and it is the room's; not on a netplay
+	# client, whose copy has just gone: the host's coin comes alone).
+	if stack > 1 and obj is ArcadeToken and is_instance_valid(obj) and not obj.is_queued_for_deletion():
+		ArcadeCoinStack.attach(obj as ArcadeToken, stack)
+		print("[Spawn] a stack of %d %s" % [stack, (obj as ArcadeToken).coin_key()])
 	# Hand it over — except on a netplay client, whose local copy was just
 	# queue_freed by on_local_spawn (the host mints the real one, placed).
 	# A lead-type thing (a travel adapter, a power strip, an AC adapter: a Node3D
@@ -1743,6 +1800,15 @@ func _on_spawn_requested(raw: String, capture: Callable = Callable()) -> void:
 			obj = ArcadeToken.build(ArcadeCoins.US_QUARTER)
 		"coin_jp_100yen":
 			obj = ArcadeToken.build(ArcadeCoins.JP_100_YEN)
+		# A mod's coin (ModApi.add_coin): "coin:<kind>".
+		var coin when coin.begins_with(ArcadeCoins.MOD_SPAWN_PREFIX):
+			obj = ArcadeToken.build(type.substr(ArcadeCoins.MOD_SPAWN_PREFIX.length()))
+		# A coin entry unit (ArcadeCoinEntry): "coin_entry:<kind>", the game's coins' and the mods'.
+		var unit when unit.begins_with(ArcadeCoinEntry.SPAWN_PREFIX):
+			obj = ArcadeCoinEntry.build(type.substr(ArcadeCoinEntry.SPAWN_PREFIX.length()))
+		# Something to carry coins in (ArcadeCoinBucket): "coin_bucket:cup", "coin_bucket:pail"; the row's variant is what it holds.
+		var bucket when bucket.begins_with(ArcadeCoinBucket.SPAWN_PREFIX):
+			obj = ArcadeCoinBucket.build(type.substr(ArcadeCoinBucket.SPAWN_PREFIX.length()))
 		_:
 			# Everything ScenePersistence can restore is spawned from that same
 			# table, so a new prop is one row there rather than a row and an arm. With the
@@ -1775,6 +1841,9 @@ func _deliver(capture: Callable, variant: String, obj: Node3D, type: String) -> 
 ## What a spawn token gives, built and NOT placed: for MenuThumbBaker, which
 ## takes its picture. Null for a token that builds nothing. The caller owns it.
 func build_for_picture(token: String) -> Node3D:
+	# Simple mode's game tile: the cabinet the game spawns as, not its board.
+	if token.begins_with(CabinetAssembly.PICTURE):
+		return await CabinetAssembly.build_picture(SYSTEM_SCENE, token)
 	var box: Array = []
 	await _on_spawn_requested(token, func(obj: Node3D, _type: String) -> void: box.append(obj))
 	return box[0] as Node3D if not box.is_empty() else null
@@ -1782,6 +1851,11 @@ func build_for_picture(token: String) -> Node3D:
 
 func _on_spawn_cartridge_requested(rom_path: String, game_label: String, systemid := "",
 		options := {}) -> void:
+	# Simple mode: the game in its cabinet, put together (CabinetAssembly), not its bare board.
+	if AppPrefs.arcade_simple and CabinetAssembly.applies(systemid) and not rom_path.is_empty() \
+			and not NetworkManager.is_client():
+		await _spawn_cabinet_with_game(rom_path, systemid)
+		return
 	# A figure's dump (an amiibo, a Skylander, ...) is a figure for its reader or base, not a cartridge.
 	if FigureShelves.handles(systemid):
 		var fig := FIGURE_SCENE.instantiate() as ToyFigure
@@ -1855,17 +1929,40 @@ func _on_spawn_cartridge_requested(rom_path: String, game_label: String, systemi
 	cart.shell_color = str(options.get("shell_color", ""))
 	cart.shell_flake = bool(options.get("shell_flake", false))
 	cart.body_region = str(options.get("body_region", ""))
+	# Its medium, from the file (MediaForm): a C64 .crt a cartridge, a .tap a cassette.
+	cart.media_kind = MediaForm.kind_for(systemid, rom_path)
+	if MediaForm.has_rows(systemid):
+		print("[Media] %s spawns as a %s (%s)" % [rom_path.get_file(), cart.media_kind, systemid])
 	# A GD-ROM game spawns as its disc; its key chip has its own button on the game's row (_on_spawn_key_requested).
 	_place_spawned(cart, "disc" if is_disc else "cartridge")
+
+
+## Simple mode: the cabinet built for the game, or the Morphing cabinet in the game's form, or for a NAOMI game the
+## candy cabinet picked, on the floor a stride past the menu with the game and everything it needs in it, switched
+## off. Nothing of it is seen until it is put together.
+func _spawn_cabinet_with_game(rom_path: String, systemid: String) -> void:
+	var sys := CabinetAssembly.make_cabinet(SYSTEM_SCENE, systemid, rom_path)
+	for path: String in SystemModelRegistry.resolve(sys.model_id, sys.systemid).get("requires", []):
+		await ModelWarmer.acquire(path)
+	await CabinetAssembly.warm(systemid, rom_path)
+	if not is_inside_tree():
+		sys.free()
+		return
+	print("[SimpleSpawn] %s spawns in %s" % [rom_path.get_file(), sys.model_id])
+	# The tile's board does not fly out: the cabinet appears whole.
+	MenuTileStage.forget_press()
+	sys.visible = false
+	_place_spawned(sys, "system", true)
+	if not is_instance_valid(sys) or not sys.is_inside_tree():
+		return
+	var missing := await CabinetAssembly.assemble(sys, systemid, rom_path)
+	if not missing.is_empty():
+		Activity.note("The cabinet still needs %s" % ", ".join(PackedStringArray(missing)))
 
 
 ## A NAOMI GD-ROM game's key chip (the chip button on its row), into the hand like anything spawned.
 func _on_spawn_key_requested(rom_path: String) -> void:
 	var key := (load("res://Scenes/Objects/peripherals/naomi_key.tscn") as PackedScene).instantiate() as NaomiKey
-	# Its medium, from the file (MediaForm): a C64 .crt a cartridge, a .tap a cassette.
-	cart.media_kind = MediaForm.kind_for(systemid, rom_path)
-	if MediaForm.has_rows(systemid):
-		print("[Media] %s spawns as a %s (%s)" % [rom_path.get_file(), cart.media_kind, systemid])
 	key.rom_path = rom_path
 	_place_spawned(key, "peripheral")
 
@@ -2007,14 +2104,15 @@ func _on_spawn_manual_requested(pdf_path: String) -> void:
 	_spawn_medium(MediaTokens.make(MediaTokens.BOOK, pdf_path))
 
 
-## A book from Kavita: a downloaded file or a kavita://chapter/<id> stream, and
-## whether Kavita reads it right to left (its reading profile, or a Manga library).
-func _on_spawn_kavita_book_requested(pdf_path: String, right_to_left: bool) -> void:
+## A book from Kavita or Komga: a downloaded file or a kavita://chapter/<id> or
+## komga://book/<id> stream, and whether its server reads it right to left (Kavita's
+## reading profile or Manga library, Komga's series setting).
+func _on_spawn_server_book_requested(pdf_path: String, right_to_left: bool) -> void:
 	var book := BOOK_SCENE.instantiate() as PDFBook
 	# Set before the path, so the first load is already the right way round.
 	if right_to_left:
 		book.reading_direction = PDFBook.ReadingDirection.RIGHT_TO_LEFT
-		print("[SpawnMenu] Kavita book reads right to left: %s" % pdf_path.get_file())
+		print("[SpawnMenu] server book reads right to left: %s" % pdf_path.get_file())
 	book.pdf_path = pdf_path
 	_place_spawned(book, "book")
 

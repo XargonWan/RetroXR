@@ -1144,6 +1144,110 @@ sees the race, so `nes_cart_tests` `prop/` puts the prop shader on the sticker b
 Found on the headset with a throwaway diagnostic MOD (`on_node_added(&"RetroCartridge", ...)`, logging the
 sticker's material a few seconds later), which needs no APK build: a mod's GDScript runs in a release build.
 
+## The prop shader without tangents (2026-12-09)
+
+The eye pass spends a third of its GPU time shading vertices at 176 ALU a vertex ("MSAA and the draw count"). The
+prop shader read `TANGENT` and `BINORMAL` in its vertex stage for every prop, so Godot's `TANGENT_USED` path ran for
+every prop vertex: the tangent unpacked (a sine and a cosine on a compressed mesh), tangent and binormal turned into
+view space, normalized and handed on, and the shader made world-space copies of its own on top. Only a surface with a
+normal map uses any of it. `DevTools/perf/room_cost_probe -- --room=<scene> --no-render` counts it with
+PropLighting's own rules (desktop meshes, full detail): of the prop-shader vertices, **87% in a saved bedroom
+(152,631 of 174,791) and 62% in a saved Chicago room (216,536 of 350,523) have no normal map**.
+
+**`NO_NORMAL_MAP`** (`pbr_prop_unshaded.gdshader`): the tangent varyings, their vertex writes and the fragment's normal
+map are inside `#ifndef NO_NORMAL_MAP`. `PropLighting._without_normal_map` builds the variant once per base shader
+(plain, double-sided, SURFACE_UV) and gives it to every surface whose material has no normal map, the flattened TV
+plastic included; `_is_ours` knows every variant, or a prop leaving the room keeps the bake (the suite caught that).
+`prop_lighting_tests` `tangents/` (red with the variant off); `--shell-unshaded` stills of the saved bedroom with and
+without it differ only where the fan and the cords moved.
+
+**Measured on a Quest 3 (2026-12-09)**, debug export, the headset's own bedroom save (~22 objects, ~100k primitives,
+~155 draws), governor off, one session in one pose: `vrsprobe.cfg` sweep steps `"prop_tangents": true` put every
+prop back on the shader with tangents (`PropLighting.use_tangent_variant`, 263 materials) for the step and undo it.
+
+| | variant on | variant off |
+|---|---:|---:|
+| prop shader's VERTEX stage, compiled (`ovrgpuprofiler -p`, `debug.vulkan.profiler.shaderstats 1`) | 268 instr, 167 ALU, 15 outputs | 367 instr, 243 ALU, 21 outputs |
+| eye pass vertex instructions a frame (`ovrgpuprofiler -t 3 -s ...`, 2520x2640, two windows each) | 26.5 / 26.7 M | 28.9 / 28.9 M |
+| eye pass instructions per vertex shaded | 158 | 170 |
+| GPU ms, the sweep's own timer, profiler off (three pairs) | 9.80-9.93 | 9.81-10.05 |
+
+A prop vertex is 99 instructions (27%) cheaper and the eye pass shades 8% fewer vertex instructions, but in this
+light room the frame time does not move beyond its noise (~0.1 ms, +-0.15): vertices are a small part of a 10 ms
+pass here. It pays in a room as heavy as the arcade's ("MSAA and the draw count": 1-2 M vertices a pass, a third of
+the GPU). Note the prop shader's vertex stage, 367 instructions with tangents, is twice the pass average.
+**How to read the Quest's GPU** (the Perfetto `gpu.counters.oculus` / `gpu.renderstages.oculus` sources gave
+nothing without it): `adb shell ovrgpuprofiler -e` BEFORE the app starts (`-d` after); `-m -t` lists the
+render-stage metrics (21 Vertices Shaded, 22 Vertex Instructions, 25 ALU / Vertex); `-t <s> -s <ids> -P <package>`
+traces per surface and bin; `-p -t 1 -P <package>` prints each shader program's compiled stats once
+`debug.vulkan.profiler.shaderstats` is 1 before launch. Detailed mode adds GPU overhead: time with it off.
+
+The same count found two groups the prop shader never sees: materials `_supported` refuses (the connector shader,
+vertex colours, emission, transparency; 149k vertices in the bedroom) and overrides an object's own scripts paint
+(the tinted N64 shells; 85k), which stay on Godot's lit path on a headset by design. What those cost there is OWED.
+
+## Where a light room's GPU goes on a Quest 3, and what does NOT pay (2026-12-09)
+
+The headset's bedroom save (~22 objects), debug export, eye buffer x1.5 (2520x2640), MSAA off, foveation 3,
+governor off, `vrsprobe.cfg` sweeps (each step against a fresh baseline; noise ~+-0.3 ms) and `ovrgpuprofiler`:
+
+- **The eye pass (~10 ms)**: Render 4.35, StoreColor 1.95 (the tiles written out: ~53 MB a frame at x1.5),
+  Preempt 1.93 (the compositor taking the GPU mid-pass), Binning 0.81 (`ovrgpuprofiler -t 3 -s ...` stages).
+- **Hide one group at a time and almost nothing moves** (placed objects 0.77, string lights and their wash light
+  0.65, all lights 0.32, shell 0.21, fixtures 0.11, street and unshaded within noise). **Hide all content at once
+  and the frame is 5.2 ms against 9.7**: the content costs ~4.5 ms together, because a hidden group's pixels are then
+  shaded by whatever is behind it (no walls -> the street). The 5.2 ms floor is the eye buffer's store, the
+  compositor and the sky. Sweep key: several `hide` names and `hide_groups` in one step.
+- **Fragments are 93% of shader time**, 249 instructions a fragment on average, 0.44 fragments per eye pixel
+  (foveation shades the edges coarse: overdraw is not the problem here).
+- **The per-fragment tonemap (direct-to-target path) does not pay to remove**: Linear instead of Filmic
+  (sweep key `"tonemap": 0`) cuts 26 instructions a fragment (249 -> 223, 10%) and moves the frame -0.26 / +0.71 /
+  -0.11 ms, noise. **Shader size does not cost either**: instruction cache misses 0.03%.
+- So, keeping the eye buffer, the lever left is our own fragment shaders on large surfaces (shell, street layers,
+  the prop shader), not the engine. This room sits at ~10 ms against 72 Hz's 13.9.
+
+## What each shader costs, and the lit surfaces left on a headset (2026-12-09)
+
+Sweep key `"hide_shader"` hides every geometry drawing with a named shader (a file name, `StandardMaterial3D:<shading
+mode>`, or `runtime` for one built in code, PropLighting's variants). The headset's bedroom save, eye x1.5, governor
+off, against a fresh baseline each (noise ~+-0.3 ms; a hidden group's pixels are then drawn by what is behind it):
+**lit StandardMaterial3D 0.96 / 0.88 ms** (141 surfaces lit per pixel by 4 real lights), street and sky 0.51,
+**window glass 0.47 (2 draws: a blended pane over a large area)**, connectors and cables 0.27, shell 0.22, the prop
+shader 0.19 (320 surfaces), N64 cartridge shaders 0.18, blind slats ~0.
+
+**Which surfaces stay lit, and why**: `room_cost_probe -- --no-render --lit --shell-unshaded` (the headset path on a
+desktop) lists them by object with the rule that kept each. The probe makes the room the CURRENT SCENE, as the game
+does: under the probe node, restored objects were never converted and 150 surfaces looked lit for no reason. In the
+desktop's saved bedroom, 95 lit, half of them cartridge shells: `CartridgeColor` paints a plain colour as a
+StandardMaterial3D override and PropLighting leaves overrides alone. **`PropLighting.offer(mesh, surface)`**: the code
+that paints an override offers it (META_ADOPT); PropLighting translates it like a mesh material, whichever arrives
+first, keeps the painted material to restore, and re-translates when it is offered again after a repaint.
+CartridgeColor offers every plain-colour surface (not flake, clear or frost, which are shaders of their own). **`offer` adopts that ONE surface**: the
+first version converted the whole mesh, which put a shell's other, not yet painted surfaces on the bake in the middle
+of CartridgeColor's paint loop; it then read the prop shader as their source and failed (`resource_name` on Nil,
+32 times in a desktop `--shell-unshaded` restore, 9 on the headset: read a probe's SCRIPT ERROR lines, not only its
+own). 95 -> 63
+lit (a cartridge 6 -> 2: its label and a rear shell surface keep texture repeat off); renders of eight cartridges on
+the headset path match with and without (49 px). `prop_lighting_tests` `adopt/`. Left lit: the TV's button caps and
+tube collar, the time lever, the blinds' rails and wand, cable breakouts, a mod TV's see-through parts, `repeat` off.
+**On the headset** (its own bedroom save, fewer painted cartridges than the desktop's): lit surfaces 187 -> 172, the
+lit group's cost 0.96 / 0.88 -> 0.54 / 0.36 ms. Read that as a few tenths of a millisecond: it is near the sweep's
+noise (the same run's prop-shader step read -0.72 on a baseline that dipped to 9.19).
+
+## Correction: the welcome page was up in every probe run of 2026-12-09
+
+The 2200x1653 surface the traces showed redrawn every third frame (~0.24 ms) was `WelcomePanel`, throttled at 30 a
+second, standing 1.1 m wide in front of the headset: it comes up at every launch and nobody was there to press Done.
+`room_cost_probe --viewports` lists every SubViewport with its size and update mode (the two 2x2 ones drawn each frame
+are the TVs' phosphor buffers while a set is off). A vrsprobe run now puts the page away once armed (not marked seen;
+`"keep_welcome": true` keeps it), and its sweep reads the GPU timer on the render thread, as QualityGovernor does
+(it waited for that thread every frame: 5,000-12,000 warnings a run, now 0). The A/B results above stand (both arms
+had the page); the absolute ones did not. The headset's bedroom without it: baseline 10.3-10.9 ms, **all content
+hidden 4.1 ms** (5.2 with the page), so the room's content is ~6.7 ms; lit StandardMaterial3D (adopt hook in)
+0.35 / 0.89, window glass 0.31. The sweep's noise did not shrink with the sync gone: repeat a step to read a few
+tenths. The boot's two MSAA lines (4x, then the player's off, the same millisecond in QualityManager._ready, before
+anything loads) cost nothing.
+
 ## Memory census: what a running room holds (desktop, 2026-12-02)
 
 The Chicago High-Rise with an EMPTY slot, booted through `BootScene` on a copy of a player's `user://` (scratch

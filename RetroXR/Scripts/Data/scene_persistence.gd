@@ -1130,6 +1130,15 @@ func clear_scene(root: Node) -> void:
 			node.call("drop_and_free")
 		else:
 			node.queue_free()
+	# Every coin with them. A coin a slot dropped, a box holds or a bucket poured out is a body of the room's that nothing
+	# spawned by the menu (it is in no "spawned" group), and the ones lying in a box or a bucket come back with it as its
+	# count: left, a load found the old coins where the new ones were made.
+	for coin: Node in root.get_tree().get_nodes_in_group(ArcadeToken.GROUP):
+		if not coin.is_queued_for_deletion():
+			if coin.has_method("drop_and_free"):
+				coin.call("drop_and_free")
+			else:
+				coin.queue_free()
 	Vanish.instant = false
 
 
@@ -1628,7 +1637,7 @@ static func _prune_unknown_types(objects: Array, path: String) -> Array:
 			var ref: Variant = entry[field]
 			if _is_integer(ref) and dropped_ids.has(int(ref)):
 				entry[field] = null
-		for cover_field: String in ["port_covers", "cover_slots"]:
+		for cover_field: String in ["port_covers", "cover_slots", "coin_entries"]:
 			var covers: Variant = entry.get(cover_field)
 			if covers is Dictionary:
 				for socket: Variant in (covers as Dictionary):
@@ -1726,7 +1735,7 @@ static func _entry_validation_error(entry: Dictionary, ids: Dictionary) -> Strin
 			var ref_error := _reference_validation_error(ref, ids)
 			if not ref_error.is_empty():
 				return "expansions member %s" % ref_error
-	for cover_field: String in ["port_covers", "cover_slots"]:
+	for cover_field: String in ["port_covers", "cover_slots", "coin_entries"]:
 		if not entry.has(cover_field):
 			continue
 		if not entry[cover_field] is Dictionary:
@@ -2009,14 +2018,16 @@ func rebuild_system(sys: RetroSystem, model_id: String, morph_origin: String = "
 	_restore_entry(root, sys_id, spawned, entries)
 	var relinked_jamma := false
 	# The harness lead of a cabinet that plays on its own board (from its harness onto the board's edge,
-	# NaomiHookup.BOARD_JAMMA_EDGE) goes with it to a machine that has no such board: the Morphing Arcade Cabinet's board
-	# plays from its bay unit, and the lead would hang from its harness by one end.
+	# NaomiHookup.BOARD_JAMMA_EDGE) is the cabinet's own and goes with it: a machine with no such board (the Morphing Arcade
+	# Cabinet's board plays from its bay unit) has none to take it, and one that has gets a fresh lead cut to its own run
+	# (below). Carried across, it kept the old cabinet's cord, and its wall end landed off the new one's grommet (the owner,
+	# 2026-12-08: "make the wire come out the right place").
 	var has_edge := made.get_model() != null 		and made.get_model().find_child(NaomiHookup.BOARD_JAMMA_EDGE, true, false) != null
 	for id: int in spawned:
 		if id != sys_id and _mentions(entries[id], sys_id):
 			var script := (spawned[id] as Node).get_script() as Script
 			var jamma_lead := script != null and script.resource_path.ends_with("jamma_cable.gd")
-			if jamma_lead and not has_edge:
+			if jamma_lead:
 				(spawned[id] as Node).queue_free()
 				continue
 			_restore_entry(root, id, spawned, entries)
@@ -2213,6 +2224,13 @@ const _KIND_SCENES := {
 	"audio_disc": [AUDIO_DISC_SCENE], "audio_cassette": [AUDIO_CASSETTE_SCENE],
 	"vinyl_record": [VINYL_RECORD_SCENE], "console_stand": [CONSOLE_STAND_SCENE],
 	"light_gun": [LIGHT_GUN_SCENE], "retro_controller": [RETRO_CONTROLLER_SCENE],
+	# Built in code round their models (ArcadeCoinEntry.GLB, ArcadeCoinBucket.KINDS' levels): the models are what a restore loads.
+	"arcade_coin_entry": ["res://imported-assets/arcade/coin_entry/coin_entry_token.glb",
+		"res://imported-assets/arcade/coin_entry/coin_entry_us_quarter.glb", "res://imported-assets/arcade/coin_entry/coin_entry_jp_100yen.glb",
+		"res://imported-assets/arcade/coin_entry/coin_entry_generic.glb"],
+	"arcade_coin_bucket": ["res://imported-assets/arcade/buckets/coin_cup.glb", "res://imported-assets/arcade/buckets/coin_cup_lod1.glb",
+		"res://imported-assets/arcade/buckets/coin_cup_lod2.glb", "res://imported-assets/arcade/buckets/coin_pail.glb",
+		"res://imported-assets/arcade/buckets/coin_pail_lod1.glb", "res://imported-assets/arcade/buckets/coin_pail_lod2.glb"],
 }
 
 
@@ -2309,6 +2327,13 @@ func _hold_still(node: Node, held: Dictionary) -> void:
 			body.angular_velocity = Vector3.ZERO
 	for child in node.get_children():
 		_hold_still(child, held)
+	# The coins lying in it (a cash box, a cup, a pail: ArcadeCashPhysics) are the room's bodies, not its children: held
+	# with it, or their weight is on a thing that has none and stands on nothing, and it goes down through its table.
+	var cash := node.get_node_or_null("CashPhysics")
+	if cash != null and cash.get("tokens") is Array:
+		for coin: Variant in cash.get("tokens"):
+			if is_instance_valid(coin) and coin is RigidBody3D and not held.has((coin as Object).get_instance_id()):
+				_hold_still(coin as Node, held)
 
 
 ## The same, over everything in the "spawned" group.
@@ -2460,6 +2485,7 @@ func _restore_entry(root: Node, id: int, spawned: Dictionary, entries: Dictionar
 	_restore_articulated_controls(obj, rec.get("articulated", rec.get("hinges", [])))
 	_restore_attachment(root, obj, spawned, rec)
 	_restore_cover_slots(root, obj, spawned, rec)
+	_restore_coin_entries(root, obj, spawned, rec)
 	_restore_cell_slots(root, obj, spawned, rec)
 	_restore_mains_cord(root, obj, spawned, rec)
 
@@ -3354,6 +3380,9 @@ func serialize_node(node: Node, id: int, node_to_id: Dictionary) -> Dictionary:
 		var cover_slots := _cover_slots_field(node, node_to_id)
 		if not cover_slots.is_empty():
 			entry["cover_slots"] = cover_slots
+		var coin_entries := _coin_entries_field(node, node_to_id)
+		if not coin_entries.is_empty():
+			entry["coin_entries"] = coin_entries
 		var cell_slots := _cell_slots_field(node, node_to_id)
 		if not cell_slots.is_empty():
 			entry["cell_slots"] = cell_slots
@@ -3417,6 +3446,33 @@ func _restore_cover_slots(root: Node, obj: Node, spawned: Dictionary, entry: Dic
 		for socket: Variant in (rec as Dictionary):
 			saved[str(socket)] = _resolve_ref(root, spawned, (rec as Dictionary)[socket])
 	CoverSlots.told(obj, saved)
+
+
+## A cabinet's coin entry units (ArcadeCoinEntries): each slot, by its index as a string, and the unit in it, null for one taken
+## out. Written for every machine with entry slots, so a cabinet with no "coin_entries" is one saved before them, and gets fresh units.
+func _coin_entries_field(node: Node, node_to_id: Dictionary) -> Dictionary:
+	var entries := ArcadeCoinEntries.of(node)
+	if entries == null:
+		return {}
+	var refs := {}
+	var units := entries.units()
+	for i: int in units:
+		refs[str(i)] = _ref(node_to_id, units[i] as Node)
+	return refs
+
+
+## Hand a cabinet its units back, whether its doors are built yet or not (ArcadeCoinEntries.told).
+func _restore_coin_entries(root: Node, obj: Node, spawned: Dictionary, entry: Dictionary) -> void:
+	var rec: Variant = entry.get("coin_entries")
+	# A machine saved before it had units is told so all the same (an empty word: each slot gets a fresh unit), as CoverSlots does.
+	if not rec is Dictionary:
+		if obj is RetroSystem:
+			ArcadeCoinEntries.told(obj, {})
+		return
+	var saved := {}
+	for k: Variant in (rec as Dictionary):
+		saved[int(str(k))] = _resolve_ref(root, spawned, (rec as Dictionary)[k])
+	ArcadeCoinEntries.told(obj, saved)
 
 
 ## The battery cells in an object's bays (CellSlots): each seat with a cell in it,
@@ -3574,6 +3630,10 @@ static func _save_kind_rows() -> Array:
 		# was given one, is written by serialize_node as anything's is.)
 		[ExpansionCover, "expansion_cover"],
 		[PortCover, "port_cover", &"_port_cover_fields"],
+		# A cabinet's coin entry unit: which coin it is set for. Whether it is on a door comes from the cabinet's "coin_entries".
+		[ArcadeCoinEntry, "arcade_coin_entry", &"_coin_entry_fields"],
+		# A token cup or a coin pail: which, and the coins in it (as a cash box's are kept).
+		[ArcadeCoinBucket, "arcade_coin_bucket", &"_coin_bucket_fields"],
 		[Poster, "poster", &"_poster_fields"],
 		[PDFBook, "book", &"_book_fields"],
 		# Which case and whose game; its hinges are articulated controls, and the discs and
@@ -3873,6 +3933,22 @@ func _port_cover_fields(cover: PortCover, _node_to_id: Dictionary) -> Dictionary
 	return fields
 
 
+func _coin_entry_fields(unit: ArcadeCoinEntry, _node_to_id: Dictionary) -> Dictionary:
+	return {"coin_kind": unit.coin_kind}
+
+
+func _coin_bucket_fields(bucket: ArcadeCoinBucket, _node_to_id: Dictionary) -> Dictionary:
+	var fields := {"bucket": bucket.bucket_kind}
+	var cash := bucket.get_node_or_null("CashPhysics")
+	if cash != null:
+		cash.call("watch")
+	var coins := int(bucket.get_meta(ArcadeCabinetFromModel.CASH_COINS_META, 0))
+	if coins > 0:
+		fields["coins"] = coins
+		fields["coin_kinds"] = bucket.get_meta(ArcadeCabinetFromModel.CASH_KINDS_META, [])
+	return fields
+
+
 func _poster_fields(poster: Poster, _node_to_id: Dictionary) -> Dictionary:
 	var fields := {
 		"image_path": poster.image_path,
@@ -4092,13 +4168,13 @@ func _media_fields(cart: RetroCartridge, _node_to_id: Dictionary = {}) -> Dictio
 	# Only a cartridge whose ROM names no region carries one (see _pin_fallback_market).
 	if not cart.fallback_market.is_empty():
 		fields["fallback_market"] = cart.fallback_market
-	return fields
-
-
 	# Only on a system whose games come on several media (a C64's cartridge, tape or
 	# disk), so no other room changes.
 	if MediaForm.has_rows(cart.systemid) and not cart.media_kind.is_empty():
 		fields["medium"] = cart.media_kind
+	return fields
+
+
 func _serialize_peripheral(node: Node, id: int, n3d: Node3D, node_to_id: Dictionary) -> Dictionary:
 	var obj_type := "retro_controller"
 	if node is Wiimote:
@@ -4161,11 +4237,11 @@ func _serialize_peripheral(node: Node, id: int, n3d: Node3D, node_to_id: Diction
 		var extension := (node as Wiimote).get_extension()
 		if extension != null:
 			entry["extension"] = _ref(node_to_id, extension)
+	if node is RetroKeyboard and PhysicalKeyboard.bound_to(node):
+		entry["physical_keyboard"] = true
 	if node is RetroMouse:
 		entry["sensitivity"] = (node as RetroMouse).sensitivity
 		entry["stick_distance"] = (node as RetroMouse).stick_distance
-	if node is RetroKeyboard and PhysicalKeyboard.bound_to(node):
-		entry["physical_keyboard"] = true
 	if node is LightGun and node.scene_file_path != LIGHT_GUN_SCENE:
 		# A gun with a scene of its own -- a mod's Zapper -- is told from the
 		# generic one the way a pad is: by the scene it came from.
@@ -4785,6 +4861,8 @@ const _LOAD_KINDS := {
 	# expansion bay): which socket it fits and how big it is. Whether it is on a
 	# console comes from that console's "port_covers".
 	"port_cover": &"_load_port_cover",
+	"arcade_coin_entry": &"_load_coin_entry",
+	"arcade_coin_bucket": &"_load_coin_bucket",
 	"poster": &"_load_poster",
 	"book": &"_load_book",
 	# A disc game's case: which case, whose game. Its discs and manual come back attached to it.
@@ -4832,11 +4910,11 @@ func _load_system(data: Dictionary) -> Node3D:
 	sys.morph_origin = str(data.get("morph_origin", ""))
 	sys.pad_guid = str(data.get("pad_guid", ""))
 	sys.pad_ordinal = int(data.get("pad_ordinal", 0))
+	if bool(data.get("physical_keyboard", false)):
+		PhysicalKeyboard.bind_system(sys)
 	sys.core_name = str(data.get("core_name", ""))
 	sys.ignore_gravity = bool(data.get("ignore_gravity", false))
 	sys.cabinet_art_enabled = bool(data.get("cabinet_art", true))
-	if bool(data.get("physical_keyboard", false)):
-		PhysicalKeyboard.bind_system(sys)
 	sys.attract_override = clampi(int(data.get("attract", ArcadeAttract.OVERRIDE_FOLLOW)),
 		ArcadeAttract.OVERRIDE_FOLLOW, ArcadeAttract.OVERRIDE_OFF)
 	# Through TouchFeel.ordered, so a hand-edited save cannot put lift-off inside touch.
@@ -4949,6 +5027,22 @@ func _load_port_cover(data: Dictionary) -> Node3D:
 		if not kinds.is_empty():
 			port_cover.set_meta(ArcadeCabinetFromModel.CASH_KINDS_META, kinds.map(func(k: Variant) -> String: return str(k)))
 	return port_cover
+
+
+func _load_coin_entry(data: Dictionary) -> Node3D:
+	return ArcadeCoinEntry.build(str(data.get("coin_kind", ArcadeCoins.TOKEN)))
+
+
+## A token cup or a coin pail, holding what it was saved holding (never filled again by its variant: LOADED_META).
+func _load_coin_bucket(data: Dictionary) -> Node3D:
+	var bucket := ArcadeCoinBucket.build(str(data.get("bucket", ArcadeCoinBucket.CUP)))
+	bucket.set_meta(ArcadeCoinBucket.LOADED_META, true)
+	var coins := int(data.get("coins", 0))
+	if coins > 0:
+		bucket.set_meta(ArcadeCabinetFromModel.CASH_COINS_META, coins)
+		var kinds: Array = data.get("coin_kinds", [])
+		bucket.set_meta(ArcadeCabinetFromModel.CASH_KINDS_META, kinds.map(func(k: Variant) -> String: return str(k)))
+	return bucket
 
 
 func _load_poster(data: Dictionary) -> Node3D:
@@ -5139,14 +5233,14 @@ func _apply_media_fields(cart: RetroCartridge, data: Dictionary) -> void:
 	cart.shell_flake = bool(data.get("shell_flake", false))
 	cart.body_region = str(data.get("body_region", ""))
 	cart.fallback_market = str(data.get("fallback_market", ""))
+	# Absent (any room saved before, or a one-medium system): worked out in _ready.
+	cart.media_kind = str(data.get("medium", ""))
 
 
 ## The names serialize_node and deserialize_object had while they were private,
 ## kept because the model packs' probes (RetroXR-models/mods/probes) still call
 ## them by these names.
 func _serialize_node(node: Node, id: int, node_to_id: Dictionary) -> Dictionary:
-	# Absent (any room saved before, or a one-medium system): worked out in _ready.
-	cart.media_kind = str(data.get("medium", ""))
 	return serialize_node(node, id, node_to_id)
 
 

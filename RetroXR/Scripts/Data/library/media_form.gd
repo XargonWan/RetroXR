@@ -35,6 +35,8 @@ const TAPE_SIZE := Vector3(0.1004, 0.0638, 0.012)
 ## 20.1). A system not listed takes the generic cartridge.
 const CART_SIZES := {
 	"c64": Vector3(0.06847, 0.08887, 0.0201),
+	# The VIC-20's: Commodore's wide shell (RetroXR-models commodore/vic20/cart: 138 x 78 x 15).
+	"vic20": Vector3(0.138, 0.078, 0.015),
 }
 
 ## Per-system extension -> kind. Only what differs from the system's default needs a
@@ -45,9 +47,28 @@ const CART_SIZES := {
 ## Datasette); the 1541/1571/8050-family images and the raw GCR ones are 5.25-inch
 ## disks. .d81 is the 1581's 3.5-inch disk, so it is the 3.5-inch one. A bare program
 ## (.prg, .p00) was loaded from disk on a real machine: the 5.25-inch disk.
+## A raw cartridge dump is a cartridge too: VICE's .bin, and the No-Intro sets' ROM
+## images named for the address they sit at (.20, .40, .60, .70, .80, .a0, .b0 --
+## $2000 ... $B000), which a RomM library carries as hundreds of C64/MAX carts.
 const EXTENSIONS := {
 	"c64": {
-		"crt": KIND_CART,
+		"crt": KIND_CART, "bin": KIND_CART,
+		"20": KIND_CART, "40": KIND_CART, "60": KIND_CART, "70": KIND_CART,
+		"80": KIND_CART, "a0": KIND_CART, "b0": KIND_CART,
+		"tap": KIND_TAPE, "t64": KIND_TAPE,
+		"d64": KIND_FLOPPY_525, "d71": KIND_FLOPPY_525, "d80": KIND_FLOPPY_525,
+		"d82": KIND_FLOPPY_525, "g64": KIND_FLOPPY_525, "g41": KIND_FLOPPY_525,
+		"x64": KIND_FLOPPY_525, "nib": KIND_FLOPPY_525, "nbz": KIND_FLOPPY_525,
+		"prg": KIND_FLOPPY_525, "p00": KIND_FLOPPY_525,
+		"d81": KIND_FLOPPY,
+	},
+	# The VIC-20 (xvic's formats), read as the 64's: its cartridges are the raw dumps
+	# named for the address they sit at (.20 ... .b0, No-Intro's VIC-20 set) and .crt;
+	# tapes for the Datasette; the 1540/1541's 5.25-inch disks; a bare program from disk.
+	"vic20": {
+		"crt": KIND_CART, "bin": KIND_CART, "rom": KIND_CART,
+		"20": KIND_CART, "40": KIND_CART, "60": KIND_CART, "70": KIND_CART,
+		"80": KIND_CART, "a0": KIND_CART, "b0": KIND_CART,
 		"tap": KIND_TAPE, "t64": KIND_TAPE,
 		"d64": KIND_FLOPPY_525, "d71": KIND_FLOPPY_525, "d80": KIND_FLOPPY_525,
 		"d82": KIND_FLOPPY_525, "g64": KIND_FLOPPY_525, "g41": KIND_FLOPPY_525,
@@ -99,6 +120,25 @@ static func row_kind(systemid: String, ext: String) -> String:
 	if modded.has(ext):
 		return str(modded[ext])
 	return str((EXTENSIONS.get(systemid, {}) as Dictionary).get(ext, ""))
+
+
+## The kinds this system's rows name (a mod's and the game's), each once.
+static func kinds_of(systemid: String) -> Array[String]:
+	var out: Array[String] = []
+	for table: Dictionary in [EXTENSIONS.get(systemid, {}), _mod_rows.get(systemid, {})]:
+		for kind: Variant in table.values():
+			if not out.has(str(kind)):
+				out.append(str(kind))
+	return out
+
+
+## The key a library matches a game's file by: its name without the extension, and, on a
+## system whose games are more than one kind, the kind its extension names ("frogger
+## (usa, europe)|cart"), so a cartridge and a disk of one name are two files, never one
+## standing in for the other. An extension no row names (a server's .zip) keys by name.
+static func match_key(systemid: String, stem: String, ext: String) -> String:
+	var kind := row_kind(systemid, ext.to_lower()) if has_rows(systemid) else ""
+	return stem.to_lower() if kind.is_empty() else "%s|%s" % [stem.to_lower(), kind]
 
 
 ## Whether this system's games can be more than one kind (it has a row).

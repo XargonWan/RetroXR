@@ -37,8 +37,8 @@ var _modules: Array[ArcadeModule] = []
 ## not on the screen module: a morph builds a new monitor, which is handed it again.
 var _screen_settings := ScreenSettings.new(
 	{"scanlines": SCREEN_SCANLINES, "gain": SCREEN_GAIN}, "arcade cabinet")
-## arcade_screen.gdshader's own defaults (and ArcadeScreenModule's).
-const SCREEN_SCANLINES := 0.22
+## ArcadeScreenModule's own defaults: the TV's scanline strength (the monitor is the TV's tube, arcade_crt.gdshader) and the glass's brightness.
+const SCREEN_SCANLINES := 0.6
 const SCREEN_GAIN := 1.1
 var _screen: ArcadeScreenModule = null
 var _bay: ArcadeBayModule = null
@@ -102,6 +102,25 @@ func _ensure_cash_box() -> void:
 		_cash.take_coins(c)
 
 
+## The coin entry units' slots (ArcadeCoinEntries) behind a generated cabinet's coin doors: each unit's lit entry on its door's plate,
+## its slit where the door's slot is, its mechanism through the panel behind; the door's slot follows the slit while one is in. The
+## form's currency is its spec's "coin" (ArcadeCoins kind), the RETRO XR token when it names none. A model cabinet builds its own
+## (ArcadeCabinetFromModel); none in a preview, whose cabinet keeps its plain doors. After a morph, for the form's new doors.
+func _build_coin_entries() -> void:
+	if not is_inside_tree() or get_viewport() != get_tree().root or find_child("FromModel", true, false) != null:
+		return
+	var host := CoverSlots.host_of(self)
+	if host == null:
+		return
+	var entries := ArcadeCoinEntries.on(host)
+	var kind := str(_form_spec.get("coin", ArcadeCoins.TOKEN))
+	entries.default_kind = kind if ArcadeCoins.has_kind(kind) else ArcadeCoins.TOKEN
+	var seat := Transform3D(Basis.IDENTITY, Vector3(-ArcadeCoinEntry.SLIT.x, 0.045, 0.006))
+	for door in _coins:
+		if is_instance_valid(door) and str(door.name).begins_with("CoinDoor"):
+			entries.build(door.player, door, seat, door, true)
+
+
 ## Find the modules by type and attach the ones not attached yet (all of them on the first call; after a
 ## morph, the form's new ones: the bay and the composite input stay as they were).
 func _collect_modules() -> void:
@@ -148,8 +167,9 @@ func _collect_modules() -> void:
 	_marquee_mat = null
 	if marquee != null and marquee.mesh != null:
 		var active := marquee.get_active_material(0)
-		if active is StandardMaterial3D and active != marquee.mesh.surface_get_material(0) 				and not active.has_meta(&"arcade_own_copy"):
-			# A mod's paint (ArcadeDressing), which other cabinets share: this one lights its own copy.
+		if active is StandardMaterial3D and not active.has_meta(&"arcade_own_copy"):
+			# Its own copy to light: a mod's paint (ArcadeDressing) is shared by the cabinets it dresses, and the stock marquee's
+			# material is its mesh's, shared by every cabinet of the scene (lit or put out on one, every copy followed).
 			active = (active as StandardMaterial3D).duplicate()
 			active.set_meta(&"arcade_own_copy", true)
 			if marquee.material_override != null:
@@ -179,7 +199,9 @@ func _process(delta: float) -> void:
 	if delta < 0.0:
 		return
 	for m in _modules:
-		m.tick(delta)
+		# (a door the morph has just taken down, until the modules are collected again)
+		if is_instance_valid(m):
+			m.tick(delta)
 	_hookup_wait -= delta
 	if _hookup_wait <= 0.0:
 		_hookup_wait = HOOKUP_POLL
@@ -194,73 +216,6 @@ func _process(delta: float) -> void:
 ## Where a cabinet's weight is, up from the floor: the heavy base and the board and PSU in the bay,
 ## not the marquee. Low, so it resists tipping by itself.
 const CENTER_OF_MASS_Y := 0.40
-## How fast the controller turns a tilted cabinet back upright: the fraction of the tilt it
-## corrects each second, and the most it turns at, radians a second.
-const RIGHT_RATE := 5.0
-const RIGHT_MAX := 3.0
-## Under this much tilt (radians, a fifth of a degree) it is upright and the controller rests.
-const UPRIGHT_EPS := 0.0035
-## The controller takes hold of a cabinet leaning more than this (radians, two degrees) and lets go once it is back
-## within RELEASE_TILT (half a degree). Under that the floor and the cabinet's own low weight settle it, on whichever
-## edge its base boxes (never dead flat) put it.
-const ENGAGE_TILT := 0.035
-const RELEASE_TILT := 0.0087
-
-## Whether the controller is turning the cabinet upright now.
-var _righting := false
-
-
-## Whether the controller has hold of the cabinet (for the tests).
-func is_righting() -> bool:
-	return _righting
-
-
-## While nobody holds it, a cabinet tends to STAND: released upright it stays upright; released
-## leaning, or let fall, it turns back up about the horizontal. Its heading (the turn about UP) is
-## left alone, the player's to choose. A hand, a frozen or locked cabinet is never touched.
-##
-## It must also let the body SLEEP, so it only takes hold of a real lean. A velocity written wakes a Jolt body, and
-## this used to write one every tick, even upright (stripping the solver's residual turn) and against a floor holding
-## the cabinet a fraction of a degree off, where it rocked one NAOMI cabinet from one edge of its base to the other
-## (0.2 to 0.65 degrees) for good. Four cabinets in the Starlight Arcade never slept, crept micrometres a frame and kept
-## every light reaching them redrawing its shadow (2026-11-17, performance.md "What redraws the shadows").
-func _physics_process(_delta: float) -> void:
-	var body := get_parent() as RigidBody3D
-	if body == null:
-		return
-	if body.freeze or body.sleeping:
-		return
-	if body.has_method("is_picked_up") and bool(body.call("is_picked_up")):
-		_righting = false
-		return
-	var up := body.global_transform.basis.y
-	var tilt := up.angle_to(Vector3.UP)
-	if not _righting:
-		if tilt < ENGAGE_TILT:
-			return
-		_righting = true
-	elif tilt < RELEASE_TILT:
-		_righting = false
-		return
-	var w := right_angular_velocity(up, body.angular_velocity)
-	if not w.is_equal_approx(body.angular_velocity):
-		body.angular_velocity = w
-
-
-## The angular velocity that stands a body upright: `up` is the body's own up, `current` what it
-## turns at now. The turn about the world's UP is kept (a spin the player gave it); the rest is
-## the correction toward upright, proportional to the tilt and capped. Pure, for the tests.
-static func right_angular_velocity(up: Vector3, current: Vector3) -> Vector3:
-	var yaw := Vector3.UP * current.dot(Vector3.UP)
-	var tilt := up.angle_to(Vector3.UP)
-	if tilt < UPRIGHT_EPS:
-		return yaw
-	var axis := up.cross(Vector3.UP)
-	if axis.length_squared() < 1e-8:
-		axis = Vector3.RIGHT          # upside down: any horizontal axis will do
-	return yaw + axis.normalized() * minf(tilt * RIGHT_RATE, RIGHT_MAX)
-
-
 ## The modules of one kind (ArcadeProfiles.KIND_*), for the probe and the tests.
 func modules_of_kind(kind: StringName) -> Array[ArcadeModule]:
 	var out: Array[ArcadeModule] = []
@@ -374,12 +329,6 @@ func audio_speaker_positions() -> PackedVector3Array:
 
 func grab_hold_seconds() -> float:
 	return HoldToGrab.DEFAULT_SECONDS
-
-
-## A 1.8 m cabinet is never THROWN: let go of it with the hand swinging and it would leave at the hand's speed and tumble at its turn, across the room, into whatever stands
-## there. It is set down where the hand let go of it (and stood up, ground placement or its own righting).
-func throw_scale() -> float:
-	return 0.0
 
 
 # ── guns in holsters ────────────────────────────────────────────────────────
@@ -531,6 +480,17 @@ func channel_screens() -> Array[MeshInstance3D]:
 
 ## The cabinet says how many sockets it has; SystemInfo's native_ports is the
 ## console's and does not get a vote.
+## The monitor for F11 on a desk and focus mode in a headset (TvFullscreen.panels_for asks a system's model
+## first): one panel, or none on a form that has no tube. A cabinet is not a handheld, so without this it had
+## no picture to take and both did nothing.
+func fullscreen_panels() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var panel := _screen.fullscreen_panel() if _screen != null else {}
+	if not panel.is_empty():
+		out.append(panel)
+	return out
+
+
 func get_controller_port_count() -> int:
 	return _sockets.seat_count() if _sockets != null else 0
 
@@ -824,13 +784,67 @@ func configure_buttons(power_btn: VRButton, reset_btn: VRButton, eject_btn: VRBu
 		var cap: Variant = _meta_or_null(POWER_SWITCH_MESH_META)
 		if cap is MeshInstance3D and is_instance_valid(cap):
 			power_btn.set_button_mesh(cap as MeshInstance3D)
-			power_btn.depress_depth = POWER_SWITCH_TRAVEL
-			power_btn.set_depress_axis_world(-power_btn.global_basis.y)
+			if str((cap as Node).name).contains("Rocker"):
+				# A rocker rocks: it stays over to one side while the machine is on and to the other while it is off, and is not
+				# pushed in and let back out as a button is (the owner, 2026-12-08: "acts more like a button than a switch").
+				power_btn.depress_depth = 0.0
+				_rocker_hold(power_btn, cap as MeshInstance3D)
+			else:
+				power_btn.depress_depth = POWER_SWITCH_TRAVEL
+				power_btn.set_depress_axis_world(-power_btn.global_basis.y)
 	elif seat != null:
 		power_btn.global_transform = seat.global_transform
 	var lbl := power_btn.get_node_or_null("ButtonLabel") as Label3D
 	if lbl != null:
 		lbl.hide()
+
+
+## How far a rocker switch's cap tips to each side of how the model draws it, degrees.
+const ROCKER_DEG := 7.0
+var _rocker: MeshInstance3D = null
+var _rocker_button: VRButton = null
+var _rocker_rest := Transform3D.IDENTITY
+var _rocker_axis := Vector3.RIGHT
+var _rocker_pivot := Vector3.ZERO
+
+
+## Take the model's rocker as the power switch's cap: it tips about the switch's long axis (the button's +X, level across the
+## switch), round the middle of its own mesh.
+func _rocker_hold(button: VRButton, cap: MeshInstance3D) -> void:
+	if _rocker == cap:
+		_set_rocker(_powered())
+		return
+	_rocker = cap
+	_rocker_button = button
+	_rocker_rest = cap.transform
+	var parent := cap.get_parent() as Node3D
+	var axis := button.global_basis.x.normalized()
+	_rocker_axis = (parent.global_basis.inverse() * axis).normalized() if parent != null else axis
+	_rocker_pivot = cap.transform * (cap.mesh.get_aabb().get_center() if cap.mesh != null else Vector3.ZERO)
+	_set_rocker(_powered())
+
+
+func _powered() -> bool:
+	var host := get_parent()
+	return host != null and bool(host.get("is_powered_on"))
+
+
+## The rocker over to its on side or its off side.
+func _set_rocker(on: bool) -> void:
+	if not is_instance_valid(_rocker):
+		return
+	var turn := Basis(_rocker_axis, deg_to_rad(ROCKER_DEG if on else -ROCKER_DEG))
+	var about := Transform3D(Basis.IDENTITY, _rocker_pivot) * Transform3D(turn, Vector3.ZERO) * Transform3D(Basis.IDENTITY, -_rocker_pivot)
+	_rocker.transform = about * _rocker_rest
+	# The button puts its cap back where it was when it is let go: where the rocker now stands.
+	if is_instance_valid(_rocker_button):
+		_rocker_button._mesh_local_origin = _rocker.position
+
+
+## The rocker's side for the tests: true when it stands on.
+func rocker_on() -> bool:
+	return is_instance_valid(_rocker) and not _rocker.transform.basis.is_equal_approx(_rocker_rest.basis) \
+		and (_rocker_rest.basis.inverse() * _rocker.transform.basis).get_euler().dot(_rocker_axis) > 0.0
 
 
 ## On the cabinet: the model's mesh (a MeshInstance3D) its pointer area takes instead of the generic boxes
@@ -932,15 +946,17 @@ func configure_collision(host: Node3D) -> void:
 	# surfaces; else the boxes.
 	var pieces: Array = []
 	var hulls: Array = get_meta(SHELL_HULLS_META, [])
-	for h in hulls:
-		var cshape := ConvexPolygonShape3D.new()
-		cshape.points = h as PackedVector3Array
-		pieces.append([cshape, Vector3.ZERO])
-	if hulls.is_empty():
+	# Both from a model whose boxes were cut to its deck's slope (ArcadeCabinetFromModel._tilt_shell): the boxes left, then the
+	# cut pieces.
+	if hulls.is_empty() or not shell.is_empty():
 		for bx: AABB in boxes:
 			var shape := BoxShape3D.new()
 			shape.size = bx.size
 			pieces.append([shape, bx.get_center()])
+	for h in hulls:
+		var cshape := ConvexPolygonShape3D.new()
+		cshape.points = h as PackedVector3Array
+		pieces.append([cshape, Vector3.ZERO])
 	var first := host.get_node_or_null("CollisionShape3D") as CollisionShape3D
 	for i in pieces.size():
 		var col: CollisionShape3D = first if i == 0 else CollisionShape3D.new()
@@ -1069,6 +1085,7 @@ func attach_to_host(host: Node3D) -> void:
 	_input = ArcadeInput.new()
 	_input.name = "ArcadeInput"
 	host.add_child(_input)
+	_build_coin_entries.call_deferred()
 	var coins: Array = []
 	for c in _coins:
 		coins.append(c)
@@ -1079,11 +1096,7 @@ func attach_to_host(host: Node3D) -> void:
 	_input.first_use.connect(func(kind: StringName) -> void:
 		if is_instance_valid(host) and host.has_method("attract_first_use"):
 			host.call("attract_first_use", kind))
-	# A cabinet is meant to be MOVED: it can be picked up and carried like any machine, and it
-	# always comes to STAND: its weight is low (a heavy base), and while nobody holds it a gentle
-	# controller turns it back upright about the horizontal, leaving its heading alone
-	# (_physics_process). The old yaw-only axis lock kept whatever tilt it was let go at.
-	# (The lock in the object's options still pins it where it stands.)
+	# The heavy base keeps the center of mass low during ordinary rigid-body motion.
 	if host is RigidBody3D:
 		var body := host as RigidBody3D
 		body.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
@@ -1127,17 +1140,22 @@ func on_media_inserted(cart: Node) -> void:
 		print("[ArcadeCabinet] media inserted with no ROM path (%s): the cabinet's own form" % str(cart))
 		_request_form(_base_spec)
 		return
-	var art := ArcadeCabinetArt.for_rom(str(cart.get("systemid")), str(cart.call("get_rom_path")))
+	dress_for(str(cart.get("systemid")), str(cart.call("get_rom_path")))
+
+
+## The cabinet as it stands for this game: the game's form, its art and its panels' profile. What a board seated in
+## it does, and what the spawn menu's simple mode pictures a game's tile with, no board in it (CabinetAssembly).
+func dress_for(systemid: String, rom_path: String) -> void:
+	var art := ArcadeCabinetArt.for_rom(systemid, rom_path)
 	# The generic cabinet follows the game: only a MAME-style romset has a profile (the Neo Geo,
 	# Daphne and DICE cabinets keep their own panels).
 	var profile: ArcadeGameProfile = null
-	if ArcadeProfiles.is_arcade_system(str(cart.get("systemid"))):
-		profile = ArcadeGameProfile.for_rom_path(str(cart.call("get_rom_path")))
+	if ArcadeProfiles.is_arcade_system(systemid):
+		profile = ArcadeGameProfile.for_rom_path(rom_path)
 	if profile != null:
-		print("[ArcadeCabinet] game profile for %s: %s" % [str(cart.call("get_rom_path")).get_file(), profile.summary()])
+		print("[ArcadeCabinet] game profile for %s: %s" % [rom_path.get_file(), profile.summary()])
 	else:
-		print("[ArcadeCabinet] %s (%s) is not a MAME romset: no game profile" % [
-				str(cart.call("get_rom_path")).get_file(), str(cart.get("systemid"))])
+		print("[ArcadeCabinet] %s (%s) is not a MAME romset: no game profile" % [rom_path.get_file(), systemid])
 	# The form first (it builds the slots the art hangs in and the panels the profile dresses).
 	_request_form(form_for(profile))
 	apply_art(art["wheel"] as Texture2D, art["cover"] as Texture2D)
@@ -1145,7 +1163,7 @@ func on_media_inserted(cart: Node) -> void:
 		apply_game_profile(profile)
 		_watch_descriptors = true
 		_descriptor_wait = 0.0
-		_ask_bezel(str(cart.call("get_rom_path")))
+		_ask_bezel(rom_path)
 
 
 ## The board left: the plain cabinet again, with its title, in its own form.
@@ -1207,6 +1225,11 @@ func _swap_to(model_id: String) -> void:
 	for path: String in SystemModelRegistry.resolve(model_id, host.systemid).get("requires", []):
 		await ModelWarmer.acquire(path)
 	if not is_instance_valid(host) or not host.is_inside_tree() or bool(host.get("is_powered_on")):
+		return
+	# the board that asked may have come out, or another gone in, while the model loaded
+	var now := _swap_target(host.get("_snapped_cartridge") as Node)
+	if now != model_id:
+		print("[ArcadeCabinet] not becoming '%s': the board that asked for it is no longer in the bay" % model_id)
 		return
 	print("[ArcadeCabinet] '%s' becomes '%s' for the game in its bay" % [mine, model_id])
 	var made := ScenePersistence.new().rebuild_system(host, model_id, origin)
@@ -1303,6 +1326,10 @@ func morph_to(spec: Dictionary) -> void:
 			c.set_attached(false)
 	if host != null and host.has_method("before_cabinet_form"):
 		host.call("before_cabinet_form")
+	# The coin entry units on the doors about to go are held, for the doors built again (ArcadeCoinEntries).
+	var entries := ArcadeCoinEntries.of(host)
+	if entries != null:
+		entries.hold_units()
 	for child in get_children():
 		if child.has_meta(ArcadeCabinetBuilder.FORM_META):
 			remove_child(child)
@@ -1314,6 +1341,7 @@ func morph_to(spec: Dictionary) -> void:
 	_form_spec = spec
 	ArcadeDressing.apply(self, _variant, _form_spec)
 	_collect_modules()
+	_build_coin_entries()
 	_wire_stage_seats()
 	ArcadeShadowBudget.trim(self)
 	_light_marquee(_lit)
@@ -1324,6 +1352,8 @@ func morph_to(spec: Dictionary) -> void:
 		c.apply_profile(_game)
 	for door in _coins:
 		door.set_door_enabled(_game == null or door.player < _game.coin_doors())
+	if entries != null:
+		entries.release_held()
 	if host != null and host.has_method("after_cabinet_form"):
 		host.call("after_cabinet_form")
 	if _input != null:
@@ -1628,6 +1658,7 @@ func _art_material(tex: Texture2D, alpha: bool) -> StandardMaterial3D:
 
 func on_power_on() -> void:
 	_light_marquee(true)
+	_set_rocker(true)
 	_watch_descriptors = _game != null
 	_descriptor_wait = 0.0
 	# A dancer who stood up on the platform before the machine was on: a panel attached to a machine that is off lets go, so it is taken again now.
@@ -1638,6 +1669,7 @@ func on_power_on() -> void:
 
 func on_power_off() -> void:
 	_light_marquee(false)
+	_set_rocker(false)
 	if not _pending_swap.is_empty():
 		var swap := _pending_swap
 		_pending_swap = ""

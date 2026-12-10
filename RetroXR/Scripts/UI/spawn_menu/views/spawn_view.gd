@@ -18,13 +18,15 @@ class_name SpawnMenuSpawnView
 extends Control
 
 signal spawn_requested(type: String)
+## A coin's row asked for as a stack in the hand: its token (its design in it, as spawn_requested has it) and how many.
+signal spawn_stack_requested(type: String, count: int)
 ## `options` is what the hold sub-menu forced -- "shell_preset" or "shell_color",
 ## "body_region" -- and empty for a plain click.
 signal spawn_cartridge_requested(rom_path: String, game_label: String, systemid: String,
 		options: Dictionary)
 signal spawn_manual_requested(pdf_path: String)
 ## A book from Kavita, and whether its library reads right to left (Manga).
-signal spawn_kavita_book_requested(pdf_path: String, right_to_left: bool)
+signal spawn_server_book_requested(pdf_path: String, right_to_left: bool)
 ## A NAOMI GD-ROM game's key chip, for the game at `rom_path` (its row's chip button: the game itself spawns as its
 ## disc, and a hand holds one thing at a time).
 signal spawn_key_requested(rom_path: String)
@@ -202,7 +204,12 @@ var _books_vbox: VBoxContainer = null
 ## What stays above the Books tab's scrolling list: the two sides' chips and
 ## Kavita's header, as the games' toolbar stays above the games.
 var _books_head: VBoxContainer = null
-var _kavita_browser: KavitaBrowser = null
+## The Books tab's media-server browsers (KavitaBrowser, KomgaBrowser), one per server,
+## each kept across rebuilds. Untyped on purpose: they extend MediaBrowser, which uses
+## this class's constants, and a class that named them would be a loop GDScript
+## cannot compile (an `extends` inside a cycle). Made from their scripts at run time.
+var _kavita_browser: Node = null
+var _komga_browser: Node = null
 ## The TVs tab's rows. Kept so a mod applied mid-session can add its cabinets.
 var _tvs_vbox: VBoxContainer = null
 var _videos_vbox: VBoxContainer = null
@@ -928,6 +935,8 @@ func _populate_systems_detail(systemid: String, vbox: VBoxContainer) -> void:
 				func(v: String) -> String: return SpawnCatalog.spawn_token(systemid, item, v))
 		else:
 			btn.pressed.connect(spawn_requested.emit.bind(token))
+		if is_coin_token(token):
+			_add_stack_buttons(btn, systemid, item, token)
 		# A unit whose firmware is not installed still spawns; the row says what
 		# power-on will ask for, small and red under its name.
 		var missing := str(item.get("missing", ""))
@@ -1620,6 +1629,48 @@ func romm_fetch_platforms() -> void:
 	)
 
 
+## The simple-mode toggle on an arcade system's games toolbar, and on a NAOMI page the candy cabinet its games go in.
+func _add_simple_mode_controls(toolbar: Control, systemid: String) -> void:
+	var simple_btn := Button.new()
+	simple_btn.toggle_mode = true
+	simple_btn.set_pressed_no_signal(AppPrefs.arcade_simple)
+	simple_btn.text = String.chr(MenuIcons.GAMEPAD)
+	simple_btn.add_theme_font_override("font", MenuIcons.symbols())
+	simple_btn.add_theme_font_size_override("font_size", 24)
+	simple_btn.custom_minimum_size = Vector2(64, 52)
+	simple_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	if NetworkManager.is_client():
+		simple_btn.disabled = true
+		simple_btn.tooltip_text = "Simple mode works when you host: a guest's spawns are made by the host"
+	else:
+		simple_btn.tooltip_text = "On: pressing a game spawns it in its cabinet, put together and ready to plug in.\nOff: the game's board, to put in a cabinet yourself."
+	toolbar.add_child(simple_btn)
+	var cabinets := CabinetAssembly.naomi_cabinets() if NaomiGdRom.NAOMI_SYSTEMS.has(SystemIds.canonical(systemid)) else []
+	var cab_drop: VRDropdown = null
+	if cabinets.size() > 1:
+		var current := AppPrefs.naomi_simple_cabinet
+		if not cabinets.any(func(r: Array) -> bool: return str(r[1]) == current):
+			current = str(cabinets[0][1])
+		cab_drop = VRDropdown.create("", cabinets, current, 1, Vector2(240, 52), 18)
+		cab_drop.size_flags_horizontal = Control.SIZE_SHRINK_END
+		cab_drop.float_panel = true
+		cab_drop.tooltip_text = "The cabinet a NAOMI game spawns in"
+		cab_drop.visible = AppPrefs.arcade_simple
+		cab_drop.item_selected.connect(func(id: Variant) -> void:
+			AppPrefs.naomi_simple_cabinet = str(id)
+			AppPrefs.save_prefs()
+			print("[Menu] simple mode: NAOMI games spawn in %s" % str(id)))
+		toolbar.add_child(cab_drop)
+	simple_btn.toggled.connect(func(on: bool) -> void:
+		AppPrefs.arcade_simple = on
+		AppPrefs.save_prefs()
+		print("[Menu] simple mode %s: a game spawns %s" % ["on" if on else "off", "in its cabinet" if on else "as its board"])
+		if is_instance_valid(cab_drop):
+			cab_drop.visible = on
+		if is_instance_valid(_romm_list):
+			_romm_list.rebind_visible())
+
+
 ## Detail page for one system: local ROMs and the RomM library, merged.
 ##
 ## Local files render immediately; the server list appears when its index is
@@ -1753,6 +1804,11 @@ Off: the game in its case, and the small button the disc."
 			if is_instance_valid(_romm_list):
 				_romm_list.rebind_visible())
 		toolbar.add_child(case_btn)
+
+	# Simple mode: an arcade game spawns in its cabinet, put together and ready to plug in (CabinetAssembly); for a
+	# NAOMI game, in the candy cabinet picked beside it.
+	if CabinetAssembly.applies(systemid):
+		_add_simple_mode_controls(toolbar, systemid)
 
 	var scrape_all := Button.new()
 	scrape_all.text = String.chr(MenuIcons.SCRAPE_ALL)
@@ -2242,7 +2298,8 @@ func _rebuild_romm_rows_now() -> void:
 			# falling back to basename matching.
 			var cached_path := str(cached_by_rom.get(romm_catalog.rom_id_at(i), ""))
 			var local: Dictionary = {"path": cached_path, "label": label} \
-				if not cached_path.is_empty() else local_by_name.get(key, {})
+				if not cached_path.is_empty() else _local_for(systemid, local_by_name, key,
+					romm_catalog.fs_ext_at(i) if fast else str(romm_catalog.row(i).get("fs_name", "")).get_extension())
 			if not local.is_empty():
 				matched[key] = true
 				matched[RomLibrary.content_stem(str(local.get("path", ""))).to_lower()] = true
@@ -2384,11 +2441,44 @@ func _local_by_name(systemid: String) -> Dictionary:
 		return figs
 	# Same-stem collisions are resolved by RomLibrary: a manifest beats its tracks,
 	# and a real game beats a save or savestate that happens to sit beside it.
-	var by_name := RomLibrary.index_by_basename(
-		RomLibrary.scan_roms(systemid, [] as Array[String]),
-		CoreInfoDatabase.extensions_for_systemid(systemid))
-	_local_scan_cache[systemid] = by_name
-	return by_name
+	var exts := CoreInfoDatabase.extensions_for_systemid(systemid)
+	var scanned := RomLibrary.scan_roms(systemid, [] as Array[String])
+	if not MediaForm.has_rows(systemid):
+		var by_name := RomLibrary.index_by_basename(scanned, exts)
+		_local_scan_cache[systemid] = by_name
+		return by_name
+	# A system whose games are more than one kind (the C64: Frogger's .crt and .nib share a
+	# name): one index per kind, keyed MediaForm.match_key, so neither file stands in for the
+	# other -- the .nib's row showed, and launched, the .crt.
+	var by_kind: Dictionary = {}
+	for rom: Dictionary in scanned:
+		var kind := MediaForm.row_kind(systemid, str(rom["path"]).get_extension().to_lower())
+		if not by_kind.has(kind):
+			by_kind[kind] = [] as Array[Dictionary]
+		(by_kind[kind] as Array[Dictionary]).append(rom)
+	var keyed: Dictionary = {}
+	for kind: String in by_kind:
+		var idx := RomLibrary.index_by_basename(by_kind[kind] as Array[Dictionary], exts)
+		for stem: String in idx:
+			keyed[stem if kind.is_empty() else "%s|%s" % [stem, kind]] = idx[stem]
+	_local_scan_cache[systemid] = keyed
+	return keyed
+
+
+## The local file a server entry `stem`.`ext` is: by its kind as well as its name on a system
+## whose games are more than one kind (MediaForm.match_key). A server file no row names (a
+## .zip, unpacked here to Game.d64) takes the local file of its name of whatever kind.
+static func _local_for(systemid: String, local_by_name: Dictionary, stem: String, ext: String) -> Dictionary:
+	var key := MediaForm.match_key(systemid, stem, ext)
+	if local_by_name.has(key) or key == stem.to_lower() and not MediaForm.has_rows(systemid):
+		return local_by_name.get(key, {})
+	if key != stem.to_lower():
+		return {}
+	for kind: String in MediaForm.kinds_of(systemid):
+		var hit: Dictionary = local_by_name.get("%s|%s" % [stem.to_lower(), kind], {})
+		if not hit.is_empty():
+			return hit
+	return local_by_name.get(stem.to_lower(), {})
 
 
 ## Mint a blank pack into the broadcast folder and show it straight away.
@@ -2836,7 +2926,9 @@ func _bind_rom_row(row: Control, index: int) -> void:
 	if has_case:
 		case_btn.pressed.connect(spawn_case_requested.emit.bind(local_path, label, systemid))
 	# A NAOMI GD-ROM game (its zip with its disc image beside it): its key chip, its own button.
-	var gd_game := not local_path.is_empty() and NaomiGdRom.is_gd_game(systemid, local_path)
+	# In simple mode the cabinet comes with it, so no button.
+	var gd_game := not local_path.is_empty() and NaomiGdRom.is_gd_game(systemid, local_path) \
+		and not (AppPrefs.arcade_simple and CabinetAssembly.applies(systemid))
 	key.text = String.chr(MenuIcons.CHIP)
 	key.visible = gd_game
 	key.tooltip_text = "This game's key chip, for the DIMM board"
@@ -3192,12 +3284,37 @@ static func _disconnect_all(sig: Signal) -> void:
 		sig.disconnect(c["callable"])
 
 
+## The Books tab's servers, in chip order: the pref that names the side, its name,
+## its mark, the browser's script. A server's config says whether it is set up.
+func _book_servers() -> Array[Dictionary]:
+	return [
+		{"source": AppPrefs.BOOKS_KAVITA, "name": "Kavita", "mark": MenuIcons.kavita_mark(),
+			"script": "res://Scripts/UI/spawn_menu/kavita_browser.gd", "config": KavitaConfig.new()},
+		{"source": AppPrefs.BOOKS_KOMGA, "name": "Komga", "mark": MenuIcons.komga_mark(),
+			"script": "res://Scripts/UI/spawn_menu/komga_browser.gd", "config": KomgaConfig.new()},
+	]
+
+
+func _browser_of(source: String) -> Node:
+	return _kavita_browser if source == AppPrefs.BOOKS_KAVITA else _komga_browser
+
+
+func _set_browser_of(source: String, browser: Node) -> void:
+	if source == AppPrefs.BOOKS_KAVITA:
+		_kavita_browser = browser
+	else:
+		_komga_browser = browser
+
+
 func _populate_books_tab() -> void:
 	if not _books_vbox:
 		return
-	# Kept across rebuilds, so a Kavita download carries on while the tab repopulates.
-	if is_instance_valid(_kavita_browser) and _kavita_browser.get_parent() == _books_vbox:
-		_books_vbox.remove_child(_kavita_browser)
+	var servers := _book_servers()
+	# Kept across rebuilds, so a download carries on while the tab repopulates.
+	for server: Dictionary in servers:
+		var kept := _browser_of(str(server.source))
+		if is_instance_valid(kept) and kept.get_parent() == _books_vbox:
+			_books_vbox.remove_child(kept)
 	# Out now, not at the frame's end: the new row is found by this name.
 	# Above the list where the tab has a head (a suite's bare list has none).
 	var head: Control = _books_head if is_instance_valid(_books_head) else _books_vbox
@@ -3206,22 +3323,32 @@ func _populate_books_tab() -> void:
 		head.remove_child(old_chips)
 		old_chips.queue_free()
 	_clear_vbox(_books_vbox)
-	# With Kavita set up the tab has two sides, picked on a row of chips under
-	# the media's own: the books folder, and the server. Each has the page to
-	# itself (Kavita was under every book of the folder, a long scroll away).
-	var kavita := KavitaConfig.new()
-	kavita.load_config()
-	var two_sides := kavita.is_configured()
-	var on_kavita := two_sides and AppPrefs.books_source == AppPrefs.BOOKS_KAVITA
+	# With a server set up (Kavita, Komga) the tab has a side for each, picked on
+	# a row of chips under the media's own: the books folder, and the servers. Each
+	# has the page to itself (Kavita was under every book of the folder, a long
+	# scroll away).
+	var sides: Array[Dictionary] = []
+	for server: Dictionary in servers:
+		server.config.load_config()
+		if server.config.is_configured():
+			sides.append(server)
+	var two_sides := not sides.is_empty()
+	# The side shown: the last one picked, if it is still set up, else the folder.
+	var shown_source := AppPrefs.BOOKS_LOCAL
+	for server: Dictionary in sides:
+		if AppPrefs.books_source == str(server.source):
+			shown_source = str(server.source)
 	if two_sides:
 		var chips := HBoxContainer.new()
 		chips.name = "BookSources"
 		chips.add_theme_constant_override("separation", int(MenuTheme.metric(&"gap")))
-		for side: Array in [[AppPrefs.BOOKS_LOCAL, "On this device", null],
-				[AppPrefs.BOOKS_KAVITA, "Kavita", MenuIcons.kavita_mark()]]:
+		var chip_rows: Array = [[AppPrefs.BOOKS_LOCAL, "On this device", null]]
+		for server: Dictionary in sides:
+			chip_rows.append([server.source, server.name, server.mark])
+		for side: Array in chip_rows:
 			var chip := ChipBar.plain_chip(str(side[1]), side[2] as Texture2D, true)
 			chip.name = str(side[0])
-			chip.set_pressed_no_signal((side[0] == AppPrefs.BOOKS_KAVITA) == on_kavita)
+			chip.set_pressed_no_signal(str(side[0]) == shown_source)
 			chip.pressed.connect(func() -> void:
 				# Pressed again on the side showing: it stays on, nothing is built again.
 				if AppPrefs.books_source == str(side[0]):
@@ -3233,9 +3360,9 @@ func _populate_books_tab() -> void:
 		head.add_child(chips)
 		head.move_child(chips, 0)
 	var books: Array[Dictionary] = []
-	if not on_kavita:
+	if shown_source == AppPrefs.BOOKS_LOCAL:
 		books = RomLibrary.scan_books()
-	if on_kavita:
+	if shown_source != AppPrefs.BOOKS_LOCAL:
 		pass
 	elif books.is_empty():
 		var hint := Label.new()
@@ -3253,24 +3380,29 @@ func _populate_books_tab() -> void:
 			btn.add_theme_font_size_override("font_size", 24)
 			btn.pressed.connect(spawn_manual_requested.emit.bind(book["path"]))
 			_books_vbox.add_child(btn)
-	# Kavita's side. The browser is in the tree on either side (hidden on the
-	# folder's), so a download and its covers carry on; hidden too while Kavita
-	# is not set up.
-	if not is_instance_valid(_kavita_browser):
-		_kavita_browser = KavitaBrowser.new()
-		# A book downloaded from Kavita stands in its tile as a book of this tab does.
-		_kavita_browser.tile_host = self
-		_kavita_browser.book_selected.connect(spawn_kavita_book_requested.emit)
-		_kavita_browser.shown = on_kavita
-		_books_vbox.add_child(_kavita_browser)
-	else:
-		_kavita_browser.shown = on_kavita
-		_books_vbox.add_child(_kavita_browser)
-		_kavita_browser.refresh()
-	if is_instance_valid(_books_head):
-		_kavita_browser.pin_head(_books_head)
-	print("[SpawnView] Books: %s" % ("Kavita's side" if on_kavita else
-		("the books folder, Kavita on the other chip" if two_sides else "the books folder")))
+	# Each server's side. A browser is in the tree on either side (hidden on the
+	# folder's and on another server's), so a download and its covers carry on;
+	# hidden too while its server is not set up.
+	for server: Dictionary in servers:
+		var source := str(server.source)
+		var on_it := source == shown_source
+		var browser := _browser_of(source)
+		if not is_instance_valid(browser):
+			browser = (load(str(server.script)) as GDScript).new() as Node
+			_set_browser_of(source, browser)
+			# A book downloaded from a server stands in its tile as a book of this tab does.
+			browser.set("tile_host", self)
+			browser.connect("book_selected", spawn_server_book_requested.emit)
+			browser.set("shown", on_it)
+			_books_vbox.add_child(browser)
+		else:
+			browser.set("shown", on_it)
+			_books_vbox.add_child(browser)
+			browser.call("refresh")
+		if is_instance_valid(_books_head):
+			browser.call("pin_head", _books_head)
+	print("[SpawnView] Books: %s" % (("%s's side" % shown_source.capitalize()) if shown_source != AppPrefs.BOOKS_LOCAL else
+		("the books folder, a server on the other chips" if two_sides else "the books folder")))
 
 
 func _populate_videos_tab() -> void:
@@ -4233,6 +4365,8 @@ func _as_spawn_tile(btn: Button) -> void:
 		btn.tooltip_text = note_text
 
 	var token := str(btn.get_meta(META_SPAWN_TOKEN, ""))
+	# (here as well as at the end: a tile with no picture to make is finished here)
+	_place_stack_buttons(btn)
 	if token.is_empty() or _thumbs == null:
 		return
 	# What the loading screen calls it while its preview is baked (prebuild).
@@ -4298,6 +4432,79 @@ func _as_spawn_tile(btn: Button) -> void:
 		if art.is_visible_in_tree() and art.texture == null:
 			art.texture = _thumbs.get_or_request_token(now.call(), _bake_shipped)
 			blank.visible = art.texture == null)
+	_place_stack_buttons(btn)
+
+
+## The sizes a coin's row offers as a stack in the hand, and the node each button is ("Stack5", "Stack10").
+const COIN_STACKS: Array[int] = [5, 10]
+const STACK_BUTTON := Vector2(46, 34)
+
+
+## A coin's row (SpawnCatalog: the token, the quarter, the 100 yen coin, a mod's "coin:<kind>").
+static func is_coin_token(token: String) -> bool:
+	return token == "arcade_token" or token == "coin_us_quarter" or token == "coin_jp_100yen" \
+		or token.begins_with(ArcadeCoins.MOD_SPAWN_PREFIX)
+
+
+## "5" and "10" at the bottom of a coin's row: that many of it, stacked, in the hand (the owner, 2026-12-08: "add a button
+## label 5 and 10 on the bottom of coins to spawn 5 or 10 coins in stack thag are held"). Buttons of their own INSIDE the
+## row's: a press on one is theirs and never the row's (a child that stops the pointer), so the row still gives one coin
+## and, held, its designs. The stack is of the design the row shows.
+func _add_stack_buttons(btn: Button, systemid: String, item: Dictionary, token: String) -> void:
+	var i := 0
+	for n: int in COIN_STACKS:
+		var b := Button.new()
+		b.name = "Stack%d" % n
+		b.text = str(n)
+		b.tooltip_text = "A stack of %d in your hand" % n
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = STACK_BUTTON
+		b.add_theme_font_size_override("font_size", 20)
+		var plate := MenuStyle.rounded(Color(0.05, 0.055, 0.07, 0.72), 8)
+		var lit := MenuStyle.rounded(MenuTheme.color(&"accent"), 8)
+		b.add_theme_stylebox_override("normal", plate)
+		b.add_theme_stylebox_override("hover", lit)
+		b.add_theme_stylebox_override("pressed", lit)
+		btn.add_child(b)
+		# As a row (no tiles): at its right-hand end, side by side. _as_spawn_tile moves them. By offsets from the
+		# anchors, not a position: the row has no size yet, and a position is turned into offsets against the size it has.
+		b.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+		b.offset_right = -18.0 - (STACK_BUTTON.x + 10.0) * (COIN_STACKS.size() - 1 - i)
+		b.offset_left = b.offset_right - STACK_BUTTON.x
+		b.offset_top = -STACK_BUTTON.y * 0.5
+		b.offset_bottom = STACK_BUTTON.y * 0.5
+		# What stands in the tile flies out to the hand, as for a press on the tile itself.
+		b.button_down.connect(func() -> void:
+			var stage := _spawn_stage_for(btn)
+			if stage != null:
+				stage.note_press(btn))
+		b.button_up.connect(func() -> void:
+			if not b.is_hovered():
+				MenuTileStage.forget_press(btn))
+		b.pressed.connect(func() -> void:
+			var colors: Array = item.get("variants", [])
+			var asked := token if colors.is_empty() \
+				else SpawnCatalog.spawn_token(systemid, item, _row_default(_default_key(systemid, token), colors))
+			spawn_stack_requested.emit(asked, n))
+		i += 1
+
+
+## The stack buttons of a row that is now a tile: in the picture's bottom corners, on the name's top edge, over everything
+## else in the tile.
+func _place_stack_buttons(btn: Button) -> void:
+	var i := 0
+	for n: int in COIN_STACKS:
+		var b := btn.get_node_or_null("Stack%d" % n) as Button
+		if b == null:
+			continue
+		btn.move_child(b, -1)
+		var right := i == COIN_STACKS.size() - 1
+		b.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT if right else Control.PRESET_BOTTOM_LEFT)
+		b.offset_left = -8.0 - STACK_BUTTON.x if right else 8.0
+		b.offset_right = b.offset_left + STACK_BUTTON.x
+		b.offset_bottom = -SPAWN_TILE_NAME - 2.0
+		b.offset_top = b.offset_bottom - STACK_BUTTON.y
+		i += 1
 
 
 ## A token's picture was baked: show it on every tile that stands for it.
@@ -4464,7 +4671,10 @@ func _show_region_spawn_options(row: Dictionary) -> void:
 			chosen["v"] = v
 			show_default.call())
 		list.add_child(tile)
-	vbox.add_child(MenuStyle.spacer(6))
+	# In the card's foot, never scrolled out of sight under the models.
+	var foot := _spawn_options_foot(vbox)
+	if foot == vbox:
+		vbox.add_child(MenuStyle.spacer(6))
 	show_default.call()
 	make_default.pressed.connect(func() -> void:
 		AppPrefs.set_spawn_default(key, str((chosen["v"] as Dictionary).get("id", "")))
@@ -4473,16 +4683,17 @@ func _show_region_spawn_options(row: Dictionary) -> void:
 		refresh_power_tab()
 		if _systems_browser != null:
 			_systems_browser.refresh_detail())
-	vbox.add_child(make_default)
+	foot.add_child(make_default)
 	var go := MenuStyle.row_button("  +  SPAWN", 26, 0, 80, false)
 	go.name = "SpawnVariant"
 	go.add_theme_stylebox_override("normal", MenuStyle.rounded(MenuStyle.COLOR_BTN_DL, 8))
 	go.pressed.connect(func() -> void:
 		var v: Dictionary = chosen["v"]
+		print("[Menu] region card SPAWN: %s -> %s" % [key, v.get("token", "")])
 		_close_spawn_options_panel()
 		if not v.is_empty():
 			spawn_requested.emit(str(v["token"])))
-	vbox.add_child(go)
+	foot.add_child(go)
 
 
 ## The Objects tab's rows: its own and the mods', then every case when the option is on.
@@ -5827,7 +6038,12 @@ func _show_model_spawn_options(systemid: String, item: Dictionary, base: String 
 		swatch.button_pressed = asked == chosen["variant"]
 		grid.add_child(swatch)
 
-	vbox.add_child(MenuStyle.spacer(6))
+	# MAKE DEFAULT and SPAWN in the card's foot, under the colors and never
+	# scrolled away with them: on a card of 34 DS Lite colors they were at the end
+	# of the list, out of sight, and the wheel scrolled the menu behind the card.
+	var foot := _spawn_options_foot(vbox)
+	if foot == vbox:
+		vbox.add_child(MenuStyle.spacer(6))
 	var make_default := MenuStyle.row_button("  MAKE DEFAULT", 22, 0, 64, false)
 	make_default.name = "MakeDefault"
 	var show_default := func() -> void:
@@ -5846,16 +6062,18 @@ func _show_model_spawn_options(systemid: String, item: Dictionary, base: String 
 		# The row behind the panel shows the new default's swatch.
 		if _systems_browser != null:
 			_systems_browser.refresh_detail())
-	vbox.add_child(make_default)
+	foot.add_child(make_default)
 	var go := MenuStyle.row_button("  +  SPAWN", 26, 0, 80, false)
 	go.name = "SpawnVariant"
 	go.add_theme_stylebox_override("normal", MenuStyle.rounded(MenuStyle.COLOR_BTN_DL, 8))
 	go.pressed.connect(func() -> void:
 		var variant: String = chosen["variant"]
+		var token := _in_color(base, variant) if not base.is_empty() \
+			else SpawnCatalog.spawn_token(systemid, item, variant)
+		print("[Menu] color card SPAWN: %s -> %s" % [row_token, token])
 		_close_spawn_options_panel()
-		spawn_requested.emit(_in_color(base, variant) if not base.is_empty()
-			else SpawnCatalog.spawn_token(systemid, item, variant)))
-	vbox.add_child(go)
+		spawn_requested.emit(token))
+	foot.add_child(go)
 
 
 ## How long a lead is and what colour its plugs are. Two choices, so they are
@@ -5897,7 +6115,9 @@ func _show_lead_spawn_options(label: String, token: String) -> void:
 		swatch.pressed.connect(func() -> void: chosen["color"] = String(id))
 		grid.add_child(swatch)
 
-	vbox.add_child(MenuStyle.spacer(6))
+	var foot := _spawn_options_foot(vbox)
+	if foot == vbox:
+		vbox.add_child(MenuStyle.spacer(6))
 	var go := MenuStyle.row_button("  +  SPAWN", 26, 0, 80, false)
 	go.add_theme_stylebox_override("normal", MenuStyle.rounded(MenuStyle.COLOR_BTN_DL, 8))
 	go.pressed.connect(func() -> void:
@@ -5911,7 +6131,7 @@ func _show_lead_spawn_options(label: String, token: String) -> void:
 		spawn_requested.emit("%s:%s:%s" % [token,
 			"" if colour == CompositeCable.SHIPPED_PLUG_COLOR else colour,
 			"" if is_equal_approx(metres, CompositeCable.SHIPPED_LENGTH) else str(metres)]))
-	vbox.add_child(go)
+	foot.add_child(go)
 
 
 ## A game's saves and achievements, without going and finding the cartridge.

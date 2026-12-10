@@ -96,6 +96,12 @@ const SCRIPT_DRAWER := "res://Scripts/Objects/widgets/vr_drawer.gd"
 ## given, in place of `solid_boxes`. Boxes level with the axes stood out in steps round anything that leans (the legs, a sloping
 ## top, a monitor's cover: the owner, 2026-11-14). Made from the model's Body by the models repo's convex decomposition.
 @export var solid_hulls: Array[PackedVector3Array] = []
+## The mains inlet's socket face, in the model's frame (meters), where the model draws one and carries no marker for it: the
+## machine's mains inlet is seated there, facing back out of the cabinet (an "ACIn" marker, SystemPower.MODEL_INLETS). Unset
+## (INF), the inlet stands where the generic rule puts it, low on the back toward the right of the cabinet's bounds, which on a
+## cabinet whose deck is wider than its body is beside the body, in the air (the owner, 2026-12-08: "the power port is just
+## flowing off to the side").
+@export var power_inlet := Vector3.INF
 ## Which of the model's variants this cabinet is (a regional build: the NAOMI Universal's JP coin entry on its panel, or its US
 ## coin door): the model's Variant<name> meshes other than this one are hidden, and a marker is looked for as <name>_<marker>
 ## first (JP_CoinSlot1), then as itself. Empty: the model as drawn.
@@ -106,6 +112,9 @@ const SCRIPT_DRAWER := "res://Scripts/Objects/widgets/vr_drawer.gd"
 @export var coin_insert_dir := Vector3.DOWN
 @export var coin_slot_long := Vector3(0, 0, 1)
 @export var coin_slot_length := 0.03
+## The currency the cabinet's coin entry units are set for as it comes (ArcadeCoins kind: a US cabinet's "us_quarter"); each
+## CoinEntry<n> mesh of the model, with its CoinEntry<n>Seat, is a slot one stands in (_build_coin_entries).
+@export var coin_entry := ArcadeCoins.TOKEN
 
 var _model: Node3D = null
 ## The bodies riding the cabinet that are not it (its doors', its hatches', its tray's): the World layer while it stands, none
@@ -215,7 +224,7 @@ func _ready() -> void:
 			root.set_meta(RetroSystemModelArcadeCabinet.SHELL_BOXES_META, shell)
 		elif half > 0.40 + 0.01:
 			var solid: Array = root.get_meta(ArcadeCabinetBuilder.SOLID_BOXES_META, [])
-			solid.append(AABB(Vector3(-ab.size.x * 0.5, 0.0, -half), Vector3(ab.size.x, ab.size.y, half - 0.40)))
+			solid.append_array(_rear_steps(ab, half))
 			root.set_meta(ArcadeCabinetBuilder.SOLID_BOXES_META, solid)
 	# The main switch where the model has it: the cabinet's power button goes there (configure_buttons).
 	var sw := _part("PowerSwitchAnchor")
@@ -235,17 +244,50 @@ func _ready() -> void:
 	var body := _model.find_child("Body", true, false) as MeshInstance3D
 	if root != null and body != null:
 		root.set_meta(RetroSystemModelArcadeCabinet.POINTER_MESH_META, body)
+	if power_inlet.is_finite() and _model.find_child("ACIn", true, false) == null:
+		var mouth := Node3D.new()
+		mouth.name = "ACIn"
+		mouth.position = power_inlet
+		mouth.set_meta(&"out", Vector3.FORWARD)
+		_model.add_child(mouth)
 	_build_screen(root)
 	for n in range(1, players + 1):
 		_build_panel(n)
 		_build_coin(n)
+	_tilt_shell()
 	_build_bay()
 	_build_leads()
 	_build_drive_mount()
 	_build_converter_mount()
 	_build_doors()
+	_coins_ride_doors()
 	_build_lift_offs.call_deferred()
+	_build_coin_entries.call_deferred()
 	_watch_held.call_deferred()
+
+
+## The coin entry units' slots (ArcadeCoinEntries): one behind each lit entry the model has (CoinEntry<n>, its back's middle
+## CoinEntry<n>Seat), on the door that carries it, so it swings with the door; the model's own entry hidden, the unit standing in its
+## place. The slot is the module's (CoinP<n>), at the model's CoinSlot<n>, which the unit's slit lines up with. Deferred, as the
+## lift-offs: the cabinet must be in its machine. None in a preview.
+func _build_coin_entries() -> void:
+	if not is_inside_tree() or get_viewport() != get_tree().root:
+		return
+	var host := CoverSlots.host_of(self)
+	if host == null:
+		return
+	var entries := ArcadeCoinEntries.on(host)
+	entries.default_kind = coin_entry if ArcadeCoins.has_kind(coin_entry) else ArcadeCoins.TOKEN
+	for n in range(1, players + 1):
+		# the entry rides its door's pivot, which _build_doors has moved out of the model into its hinge
+		var part := _door_part("CoinEntry%d" % n)
+		var seat := _part("CoinEntry%dSeat" % n)
+		if part == null or seat == null:
+			continue
+		var parent := part.get_parent() as Node3D
+		entries.build(n - 1, parent, parent.global_transform.affine_inverse() * seat.global_transform,
+			_coin_modules.get(n - 1) as ArcadeCoinModule, false)
+		part.visible = false
 
 
 ## The model's lift-off panels (<Name>LiftOff meshes): each a cover slot round the panel, the panel hidden there and worn by the
@@ -372,6 +414,11 @@ static func _wear_panel(cover: PortCover, part: MeshInstance3D, out: Vector3) ->
 	CoverSlots.wear(cover, copy, out)
 
 
+## Where each player's coins went, newest last: [box, token] per coin (the cash box it was banked in, or the loose token it
+## dropped as with no box there). A coin given back comes out of where it went.
+var _deposits := {}
+
+
 ## An accepted coin drops at the deposit position even when the box is absent.
 func _bank_coin(player: int) -> void:
 	var key := _box_for(player)
@@ -380,17 +427,43 @@ func _bank_coin(player: int) -> void:
 	var state := _cash_state(box)
 	var door := _coin_modules.get(player) as Node
 	var coin_key := str(door.get("landed_key")) if door != null else ""
+	if not _deposits.has(player):
+		_deposits[player] = []
+	var record: Array = _deposits[player]
 	if state != null:
 		state.call("bank", coin_key)
-		return
-	var source := _cash_sources.get(key) as MeshInstance3D if _cash_sources.size() > 1 else _cash_source
-	if is_instance_valid(source):
-		var room := get_tree().current_scene if get_tree().current_scene != null else get_tree().root
-		ArcadeToken.make(_cash_drop_pose(source), room, coin_key)
+		record.append([box, null])
+	else:
+		var source := _cash_sources.get(key) as MeshInstance3D if _cash_sources.size() > 1 else _cash_source
+		var token: ArcadeToken = null
+		if is_instance_valid(source):
+			var room := get_tree().current_scene if get_tree().current_scene != null else get_tree().root
+			token = ArcadeToken.make(_cash_drop_pose(source), room, coin_key)
+		record.append([null, token])
+	# (only what a coin return could still give back is kept: the escrow holds a handful at most)
+	while record.size() > 32:
+		record.pop_front()
 
 
-## Refund from the box actually seated under that player's slot, including banked overflow.
+## A coin given back comes out of where it went: the box it was banked in (another box seated since kept its coins: taken
+## from whatever was seated, it lost one and the first kept the deposit), or the loose token it dropped as with no box there
+## (left, the refund made a second: one coin, two tokens). With no record, the box seated under the slot.
 func _unbank_coin(player: int) -> void:
+	var record: Array = _deposits.get(player, [])
+	while not record.is_empty():
+		var dep: Array = record.pop_back()
+		var token := dep[1] as ArcadeToken
+		if dep[0] == null and dep[1] != null:
+			if is_instance_valid(token) and not token.is_picked_up():
+				token.queue_free()
+				return
+			continue
+		var was := dep[0] as PortCover
+		if is_instance_valid(was):
+			var st := _cash_state(was)
+			if st != null:
+				st.call("unbank")
+				return
 	var zone := _zone_for(_box_for(player))
 	var box := zone.picked_up_object as PortCover if zone != null else null
 	var state := _cash_state(box)
@@ -568,6 +641,10 @@ func _watch_held() -> void:
 	_carry_from = p.global_transform
 	p.picked_up.connect(func(_by: Variant = null) -> void: _set_riding_solid(false))
 	p.dropped.connect(func(_by: Variant = null) -> void: _set_riding_solid(true))
+	# held on a ray too: XRToolsFunctionPickup says so by its own pair of signals, and a cabinet carried that way kept its doors
+	# and its tray solid, catching and shoving what it was carried past
+	p.ray_grabbed.connect(func(_p: Variant = null, _by: Variant = null) -> void: _set_riding_solid(false))
+	p.ray_dropped.connect(func(_p: Variant = null) -> void: _set_riding_solid(true))
 	set_physics_process(true)
 
 
@@ -588,6 +665,12 @@ func _collect_carried(was: Transform3D) -> void:
 			if not box.has_point(to_me * q):
 				all_in = false
 				break
+		# and inside the cabinet's shape, not only its box (its ends and every fourth point between)
+		if all_in:
+			for i in range(0, pts.size(), 4) + [pts.size() - 1]:
+				if not _enclosed(to_me * pts[i]):
+					all_in = false
+					break
 		if all_in:
 			_carried.append(r as Node3D)
 	for b in get_tree().root.find_children("*", "RigidBody3D", true, false):
@@ -596,9 +679,108 @@ func _collect_carried(was: Transform3D) -> void:
 		# while it was still going into its socket was left out of it)
 		var held := body is CablePlug or (body is XRToolsPickable and (body as XRToolsPickable).is_picked_up())
 		if body.freeze and not held and body != _pickable and not _pickable.is_ancestor_of(body) \
-				and not _rides_another_body(body) and box.has_point(to_me * body.global_position):
+				and not _rides_another_body(body) and box.has_point(to_me * body.global_position) \
+				and _enclosed(to_me * body.global_position):
 			_carried.append(body)
 			print("[Arcade] %s carries %s (frozen inside it as it moved)" % [name, body.name])
+
+
+## A model with no collision of its own: what of it is deeper than the generic shell's 0.40 behind the middle, as a box for
+## each of REAR_BANDS heights, each as deep and as wide as the model's own surface is in that band. One box the model's full
+## width and height filled the air behind a sloped or stepped back (the Atomiswave's) solid.
+const REAR_BANDS := 12
+
+
+func _rear_steps(ab: AABB, half: float) -> Array:
+	var bands: Array = []
+	for i in REAR_BANDS:
+		bands.append([INF, INF, -INF])  # rearmost z, x min, x max
+	var h := maxf(ab.size.y, 0.001)
+	var frame := _model.get_parent() as Node3D
+	for n in [_model] + _model.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi == null or mi.mesh == null or not mi.is_visible_in_tree():
+			continue
+		var xf := frame.global_transform.affine_inverse() * mi.global_transform
+		# By triangle, each over every band its heights span: by vertex, a flat back panel with corners only at its top and
+		# bottom left the bands between them empty, air where the back stands.
+		for si in mi.mesh.get_surface_count():
+			var arrays := mi.mesh.surface_get_arrays(si)
+			var verts := arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+			var idx := arrays[Mesh.ARRAY_INDEX] as PackedInt32Array
+			var count := idx.size() if not idx.is_empty() else verts.size()
+			for t in range(0, count - 2, 3):
+				var a := xf * verts[idx[t] if not idx.is_empty() else t]
+				var b := xf * verts[idx[t + 1] if not idx.is_empty() else t + 1]
+				var c := xf * verts[idx[t + 2] if not idx.is_empty() else t + 2]
+				var zmin := minf(a.z, minf(b.z, c.z))
+				if zmin >= -0.40:
+					continue
+				var b0 := clampi(int((minf(a.y, minf(b.y, c.y)) - ab.position.y) / h * REAR_BANDS), 0, REAR_BANDS - 1)
+				var b1 := clampi(int((maxf(a.y, maxf(b.y, c.y)) - ab.position.y) / h * REAR_BANDS), 0, REAR_BANDS - 1)
+				for bi in range(b0, b1 + 1):
+					var bd: Array = bands[bi]
+					bd[0] = minf(bd[0], zmin)
+					bd[1] = minf(bd[1], minf(a.x, minf(b.x, c.x)))
+					bd[2] = maxf(bd[2], maxf(a.x, maxf(b.x, c.x)))
+	var out: Array = []
+	for bi in REAR_BANDS:
+		var bd: Array = bands[bi]
+		if bd[0] == INF:
+			continue
+		var y0 := ab.position.y + h * bi / REAR_BANDS
+		out.append(AABB(Vector3(bd[1], y0, bd[0]), Vector3(maxf(bd[2] - bd[1], 0.01), h / REAR_BANDS, -0.40 - bd[0])))
+	if out.is_empty():
+		out.append(AABB(Vector3(-ab.size.x * 0.5, 0.0, -half), Vector3(ab.size.x, ab.size.y, half - 0.40)))
+	return out
+
+
+static var _tri_cache := {}
+
+
+## Whether `at` (this node's frame) is inside the cabinet: what it sees in six directions, along the axes, is the cabinet's own
+## shown meshes at least ENCLOSE_HITS times. The box round every mesh alone took in the air of its corners, recesses and
+## hidden variants: a frozen thing standing beside the cabinet, under its control panel, was carried off with it.
+const ENCLOSE_HITS := 4
+const ENCLOSE_REACH := 3.0
+
+
+func _enclosed(at: Vector3) -> bool:
+	if _model == null:
+		return false
+	var meshes: Array = []
+	for n in _model.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.mesh != null and mi.is_visible_in_tree():
+			meshes.append(mi)
+	var hits := 0
+	var misses := 0
+	var to_me := global_transform.affine_inverse()
+	for dir: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.FORWARD, Vector3.BACK]:
+		var hit := false
+		var end := at + dir * ENCLOSE_REACH
+		for mi: MeshInstance3D in meshes:
+			var local_to := to_me * mi.global_transform
+			if not (local_to * mi.get_aabb()).intersects_segment(at, end):
+				continue
+			var tm := _tri_cache.get(mi.mesh) as TriangleMesh
+			if tm == null:
+				tm = mi.mesh.generate_triangle_mesh()
+				_tri_cache[mi.mesh] = tm
+			if tm == null:
+				continue
+			var inv := local_to.affine_inverse()
+			var o := inv * at
+			if not tm.intersect_ray(o, (inv.basis * dir).normalized()).is_empty():
+				hit = true
+				break
+		if hit:
+			hits += 1
+		else:
+			misses += 1
+			if misses > 6 - ENCLOSE_HITS:
+				return false
+	return hits >= ENCLOSE_HITS
 
 
 ## True for a body parented under ANOTHER physics body: it already rides that one, the way a poster stuck to the floor,
@@ -755,7 +937,10 @@ func _build_leads() -> void:
 			if captive:
 				# A cabinet's own cord comes out of a grommet: its socket sits ON the surface the plug would go into (the base's
 				# ceiling), not where the marker floats a few centimetres short of it, which left the cord's end in the air.
-				var face: Variant = _surface_along(spot, -facing.z, CAPTIVE_REACH)
+				# From a little in front of the marker: one placed ON the wall's inner face (the TMNT cabinets' JammaLead) cast
+				# from there missed that face and found the wall's OUTER one, and the cord's end showed through the cabinet's
+				# side, in its art (the owner, 2026-12-08).
+				var face: Variant = _surface_along(spot + facing.z.normalized() * 0.01, -facing.z, CAPTIVE_REACH + 0.01)
 				if face != null:
 					spot = face as Vector3
 				else:
@@ -795,6 +980,8 @@ func _build_board_edge() -> void:
 	var along := global_basis.z.normalized()
 	var x := (along - z * along.dot(z)).normalized()
 	port.global_transform = Transform3D(Basis(x, z.cross(x), z), edge.global_position)
+	# Pulled out, the board takes the socket and the harness's plug in it along (BoardEdgeFollow).
+	BoardEdgeFollow.attach(self, port)
 
 
 ## The cabinet end of one of its own cords seated: out of sight in the grommet, and fixed there (neither it nor the
@@ -805,16 +992,66 @@ func _captive_seated(what: Node3D, port: Port) -> void:
 	# The plug sinks into the surface by its own length, so its cord comes out AT the grommet: seated at the surface, its
 	# hidden body hung below it and the cord began that far down in the air (50 mm for the VGA plug). Once per socket: a
 	# save brings the plug back seated and calls this again.
+	# Where the cord leaves the plug (RcaPlug.cable_anchor) is put on the grommet itself: a plug whose cord leaves its side
+	# (the JAMMA plug's, 55 mm off its middle) sunk by its length had its cord go into the wall 6 cm from the grommet,
+	# and a JAMMA harness rose to it from the board (the owner, 2026-12-08: "make the wire come out the right place").
 	if not port.has_meta(&"captive_sunk"):
-		var back := maxf(_mesh_bounds_in(what, port).end.z, 0.0)
-		port.set_meta(&"captive_sunk", back)
-		if back > 0.0:
-			port.global_position -= port.global_basis.z.normalized() * back
+		port.set_meta(&"captive_sunk", 0.0)
+		# Measured from where the plug IS in its socket: taken at once, a lead moved across from another cabinet (a morph)
+		# was still where that cabinet had it, and its cord went into the wall 10 cm off the grommet.
+		for i in 2:
+			await get_tree().physics_frame
+			if not is_instance_valid(what) or not is_instance_valid(port):
+				return
+		var anchor: Variant = what.get("cable_anchor")
+		var shift := Vector3.ZERO
+		if anchor is Vector3 and (anchor as Vector3) != Vector3.ZERO:
+			# Turned first so the cord leaves the plug straight out of the wall (the socket's +Z): the plug's body then lies
+			# in the wall behind the grommet, not beside it in the cabinet, where its hidden shadow still fell.
+			var grommet := port.global_position
+			# Kept in the cabinet's frame: a cabinet just rebuilt (a morph) still settles on the floor while this runs.
+			if not port.has_meta(&"captive_grommet"):
+				port.set_meta(&"captive_grommet", global_transform.affine_inverse() * grommet)
+				port.set_meta(&"captive_aim", global_basis.inverse() * port.global_basis.z.normalized())
+			var center := what.global_position
+			var out_dir := what.global_basis * (anchor as Vector3)
+			var aim := port.global_basis.z.normalized()
+			if out_dir.length() > 0.0001 and absf(out_dir.normalized().dot(aim)) < 0.9999:
+				var turn := Basis(Quaternion(out_dir.normalized(), aim))
+				port.global_transform = Transform3D(turn * port.global_basis, center + turn * (port.global_position - center))
+				what.global_transform = Transform3D(turn * what.global_basis, center)
+			shift = grommet - what.global_transform * (anchor as Vector3)
+		else:
+			shift = -port.global_basis.z.normalized() * maxf(_mesh_bounds_in(what, port).end.z, 0.0)
+		port.set_meta(&"captive_sunk", shift.length())
+		port.global_position += shift
+		what.global_position += shift
+		# Then checked where the cord really ends once the plug has settled in the moved socket, and set right: its end is
+		# just behind the inner face of the wall at the grommet. Measured once, it ended 19 mm into the wall, and on a
+		# cabinet side that thin the cord's end showed through the outside, in the side art (the owner, 2026-12-08: "it
+		# should just come out wall of that inner area").
+		if anchor is Vector3 and (anchor as Vector3) != Vector3.ZERO and port.has_meta(&"captive_grommet"):
+			for k in 4:
+				for i in 2:
+					await get_tree().physics_frame
+					if not is_instance_valid(what) or not is_instance_valid(port):
+						return
+				var target := global_transform * (port.get_meta(&"captive_grommet") as Vector3) 					- (global_basis * (port.get_meta(&"captive_aim") as Vector3)).normalized() * CAPTIVE_CORD_INSET
+				var miss := target - what.global_transform * (anchor as Vector3)
+				if miss.length() < 0.0005:
+					break
+				port.global_position += miss
+				what.global_position += miss
 	for m in what.find_children("*", "MeshInstance3D", true, false):
 		(m as MeshInstance3D).visible = false
 	if what is XRToolsPickable:
 		(what as XRToolsPickable).enabled = false
 	port.enabled = false
+
+
+## How far behind the wall's inner face a captive lead's cord ends: out of sight in the grommet, well short of the wall's far
+## face (a cabinet side is 15-19 mm).
+const CAPTIVE_CORD_INSET := 0.002
 
 
 ## The first of the model's own surfaces from `from` along `dir` (world), within `reach` metres; null when none.
@@ -916,11 +1153,90 @@ func _build_doors() -> void:
 		turn.add_child(grab)
 		_door_body(turn, db)
 		grab.position = db.get_center()
-		var col := CollisionShape3D.new()
-		var shape := BoxShape3D.new()
-		shape.size = db.size.max(Vector3(0.03, 0.03, 0.03))
-		col.shape = shape
-		grab.add_child(col)
+		# The grab box is the door's bounds less its return cups' mouths: on the pointer's layer, it stood in front of a coin
+		# lying in a cup, and the pointer took the door (the owner, 2026-12-08: "the open glyph is appearing so it seems that
+		# is clouding over it"). A ray into a cup goes on to what lies there.
+		var grab_box := AABB(db.position, db.size.max(Vector3(0.03, 0.03, 0.03)))
+		var pieces: Array[AABB] = [grab_box]
+		# (the cups' markers stand on the model's root, not under their door, or have gone into their coin doors' modules:
+		# every one in the cabinet within the door's bounds)
+		for cup in find_children("ReturnCup*", "Node3D", true, false):
+			var at := turn.to_local((cup as Node3D).global_position)
+			if not grab_box.grow(0.02).has_point(at):
+				continue
+			var mouth := AABB(Vector3(at.x - CUP_MOUTH.x * 0.5, at.y - 0.005, at.z - CUP_MOUTH.z),
+				Vector3(CUP_MOUTH.x, CUP_MOUTH.y, grab_box.end.z + 0.05 - (at.z - CUP_MOUTH.z)))
+			var next: Array[AABB] = []
+			for pc in pieces:
+				next.append_array(_carve(pc, mouth))
+			pieces = next
+		for pc in pieces:
+			if pc.size.x < 0.002 or pc.size.y < 0.002 or pc.size.z < 0.002:
+				continue
+			var col := CollisionShape3D.new()
+			var shape := BoxShape3D.new()
+			shape.size = pc.size
+			col.shape = shape
+			col.position = pc.get_center() - db.get_center()
+			grab.add_child(col)
+
+
+## Each coin door's module (its slot, its return button and cup) onto the door it is set in, so it swings out with the door; and
+## its slot takes no coin while that door stands open (the owner, 2026-12-08: "the coin slot should move with the door and you
+## shouldn't be able to put a coin in when it's open"). Built on the cabinet, it stayed in the doorway with the door open, the
+## coin glyph floating in the hole. The door is the one whose meshes hold the slot.
+func _coins_ride_doors() -> void:
+	var turns: Array[Node] = find_children("DoorPivot", "Node3D", true, false)
+	for n: int in _coin_modules:
+		var m := _coin_modules[n] as Node3D
+		var slot := m.find_child("CoinSlot", false, false) as Node3D if m != null else null
+		if slot == null:
+			continue
+		for t: Node in turns:
+			var turn := t as Node3D
+			if turn.is_ancestor_of(m):
+				break
+			if not _mesh_bounds_in(turn, turn).grow(0.03).has_point(turn.to_local(slot.global_position)):
+				continue
+			m.reparent(turn, true)
+			var grab: Node = null
+			for c in turn.get_children():
+				if c.has_signal("rotation_changed"):
+					grab = c
+			if grab != null and m.has_method("set_door_shut"):
+				grab.connect("rotation_changed", func(deg: float) -> void: m.call("set_door_shut", absf(deg) < DOOR_SHUT_DEG))
+				m.call("set_door_shut", absf(float(grab.call("get_rotation_deg"))) < DOOR_SHUT_DEG)
+			break
+
+
+## How far a coin door may stand open and still be shut, for its slot.
+const DOOR_SHUT_DEG := 2.0
+
+
+## A return cup's mouth, across, up from its floor and back from its floor's middle: what is cut out of its door's grab box.
+const CUP_MOUTH := Vector3(0.07, 0.07, 0.04)
+
+
+## `box` less `hole`: up to six boxes, none overlapping, the parts of `box` outside `hole`.
+static func _carve(box: AABB, hole: AABB) -> Array[AABB]:
+	if not box.intersects(hole):
+		return [box]
+	var out: Array[AABB] = []
+	var b := box
+	var cut := box.intersection(hole)
+	if cut.position.y > b.position.y:
+		out.append(AABB(b.position, Vector3(b.size.x, cut.position.y - b.position.y, b.size.z)))
+	if cut.end.y < b.end.y:
+		out.append(AABB(Vector3(b.position.x, cut.end.y, b.position.z), Vector3(b.size.x, b.end.y - cut.end.y, b.size.z)))
+	if cut.position.x > b.position.x:
+		out.append(AABB(Vector3(b.position.x, cut.position.y, b.position.z), Vector3(cut.position.x - b.position.x, cut.size.y, b.size.z)))
+	if cut.end.x < b.end.x:
+		out.append(AABB(Vector3(cut.end.x, cut.position.y, b.position.z), Vector3(b.end.x - cut.end.x, cut.size.y, b.size.z)))
+	if cut.position.z > b.position.z:
+		out.append(AABB(Vector3(cut.position.x, cut.position.y, b.position.z), Vector3(cut.size.x, cut.size.y, cut.position.z - b.position.z)))
+	if cut.end.z < b.end.z:
+		out.append(AABB(Vector3(cut.position.x, cut.position.y, cut.end.z), Vector3(cut.size.x, cut.size.y, b.end.z - cut.end.z)))
+	return out
 
 
 ## A NAOMI GD-ROM drive's place, at the model's GdDriveAnchor (its origin on the floor under the drive's body, its
@@ -1002,6 +1318,19 @@ func _io_board(lead: Node3D) -> Node3D:
 	return anchor
 
 
+## A part of the model that may have been moved with a door out of the model (_build_doors): looked for in the whole cabinet.
+func _door_part(part_name: String) -> Node3D:
+	var own := _part(part_name)
+	if own != null:
+		return own
+	var root := get_parent() if get_parent() != null else self
+	if not variant.is_empty():
+		var v := root.find_child(variant + "_" + part_name, true, false) as Node3D
+		if v != null:
+			return v
+	return root.find_child(part_name, true, false) as Node3D
+
+
 func _part(part_name: String) -> Node3D:
 	if not variant.is_empty():
 		var own := _model.find_child(variant + "_" + part_name, true, false) as Node3D
@@ -1068,6 +1397,11 @@ func _build_panel(n: int) -> void:
 	# The deck: its plane under the controls, from rays straight down onto the cabinet's own surfaces (the caps' bottoms
 	# are under it). A panel can slope (the NAOMI Universal's does, in its meshes, not in its nodes).
 	var deck := _deck_frame(m, box)
+	var host := get_parent() as Node3D
+	if host != null:
+		# The deck and its controls' footprint, in the machine's frame, for the shell's boxes (_tilt_shell).
+		var to_host := host.global_transform.affine_inverse() * m.global_transform
+		_decks.append([to_host * deck, to_host * box])
 	# A cap sinks into the deck, along the deck's own up.
 	var press := deck.basis.z * -ArcadeControlModule.CAP_PRESS * 0.5
 	for p: Node3D in parts:
@@ -1109,6 +1443,79 @@ func _build_panel(n: int) -> void:
 	col.shape = shape
 	col.position = deck.affine_inverse() * box.get_center()
 	grip.add_child(col)
+
+
+## Each panel's deck ([its frame, its controls' box], in the machine's frame), as _build_panel found it.
+var _decks: Array = []
+## How far round its controls a deck reaches, across and front to back, for which of the shell's boxes it tops.
+const DECK_REACH := Vector2(0.10, 0.25)
+
+
+## The deck's slope in the cabinet's collision (the owner, 2026-12-08: "get the collision of the play deck to follow the
+## tilt"): a shell box under a deck that its plane runs through (the boxes are level, made from the mesh, and a sloping
+## deck's stood as a level slab at its highest, the front of the deck in the air) is cut along the plane, the part over it
+## thrown away; the rest is a convex piece, following the deck. Every other box stays a box. Only for `solid_boxes` (convex
+## `solid_hulls` follow the surfaces already).
+func _tilt_shell() -> void:
+	var host := get_parent()
+	if host == null or _decks.is_empty() or not host.has_meta(RetroSystemModelArcadeCabinet.SHELL_BOXES_META):
+		return
+	var boxes: Array = host.get_meta(RetroSystemModelArcadeCabinet.SHELL_BOXES_META)
+	var kept: Array[AABB] = []
+	var cut: Array[PackedVector3Array] = []
+	for bx: AABB in boxes:
+		var piece := PackedVector3Array()
+		for d: Array in _decks:
+			var frame := d[0] as Transform3D
+			var reach := (d[1] as AABB).grow(0.0)
+			reach.position -= Vector3(DECK_REACH.x, 0.0, DECK_REACH.y)
+			reach.size += Vector3(DECK_REACH.x, 0.0, DECK_REACH.y) * 2.0
+			var c := bx.get_center()
+			if c.x < reach.position.x or c.x > reach.end.x or c.z < reach.position.z or c.z > reach.end.z:
+				continue
+			piece = clip_box(bx, Plane(frame.basis.z.normalized(), frame.origin))
+			if not piece.is_empty():
+				break
+		if piece.is_empty():
+			kept.append(bx)
+		else:
+			cut.append(piece)
+	if cut.is_empty():
+		return
+	print("[ArcadeCabinet] %d of the shell's boxes cut to the deck's slope" % cut.size())
+	host.set_meta(RetroSystemModelArcadeCabinet.SHELL_BOXES_META, kept)
+	host.set_meta(RetroSystemModelArcadeCabinet.SHELL_HULLS_META, cut)
+
+
+## The part of `bx` under `plane` (its normal up) as a convex cloud: the box's corners under it and where its edges cross it.
+## Empty when the plane does not run through the box (all of it is under, or all over).
+static func clip_box(bx: AABB, plane: Plane) -> PackedVector3Array:
+	var corners: Array[Vector3] = []
+	for i in 8:
+		corners.append(bx.get_endpoint(i))
+	var under := 0
+	for c in corners:
+		if plane.distance_to(c) <= 0.0:
+			under += 1
+	if under == 0 or under == 8:
+		return PackedVector3Array()
+	var out := PackedVector3Array()
+	for c in corners:
+		if plane.distance_to(c) <= 0.0:
+			out.append(c)
+	for i in 8:
+		for j in range(i + 1, 8):
+			var a := corners[i]
+			var b := corners[j]
+			# an edge: two corners that differ along one axis
+			var diff := (b - a).abs()
+			if int(diff.x > 1e-6) + int(diff.y > 1e-6) + int(diff.z > 1e-6) != 1:
+				continue
+			var da := plane.distance_to(a)
+			var db := plane.distance_to(b)
+			if (da < 0.0 and db > 0.0) or (da > 0.0 and db < 0.0):
+				out.append(a.lerp(b, da / (da - db)))
+	return out
 
 
 ## The deck under a panel's controls, in `m`'s frame: its origin on the deck under the middle of `box`, +Z the deck's up,

@@ -146,6 +146,17 @@ func _ready():
 			_grab_points.push_back(grab_point)
 
 
+# LOCAL PATCH (RetroXR): back in the tree while still in a hand (MediaSlot hands a disk
+# taken from a drive's mouth to the room by reparenting it), the hold is noted again:
+# _exit_tree below let it go, and with nothing else held the snap zones stopped watching
+# half a second later, so the disk put straight back in fell through the drive.
+func _enter_tree():
+	if is_picked_up():
+		var by: Node3D = get_picked_up_by()
+		if is_instance_valid(by) and not (by is XRToolsSnapZone):
+			XRToolsSnapZone.note_hold(self, true)
+
+
 # Called when the node exits the tree
 func _exit_tree():
 	# LOCAL PATCH (RetroXR): a pickable freed in a hand is no longer held.
@@ -459,8 +470,7 @@ func let_go(by: Node3D, p_linear_velocity: Vector3, p_angular_velocity: Vector3)
 			PhysicsServer3D.BODY_STATE_TRANSFORM,
 			global_transform)
 
-	# LOCAL PATCH (RetroXR): a thing too big to throw (an arcade cabinet, `throw_scale()` 0) is set down where the hand let go of it, at no speed and no
-	# turn: released with the arm swinging it left at the hand's velocity and tumbled across the room into whatever stood there.
+	# Apply the release velocity scale supplied by the hardware model.
 	var throw := float(call("throw_scale")) if has_method("throw_scale") else 1.0
 	p_linear_velocity *= throw
 	p_angular_velocity *= throw
