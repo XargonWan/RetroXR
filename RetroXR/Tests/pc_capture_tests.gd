@@ -14,7 +14,7 @@
 ##   "$godot" --headless --path RetroXR res://Tests/pc_capture_tests.tscn
 extends "res://Tests/test_suite.gd"
 
-const EXPECTED_CASES := 204
+const EXPECTED_CASES := 209
 
 
 ## A machine that records the keys it hears. is_computer() is what PcCapture.eligible asks.
@@ -374,6 +374,19 @@ func _group_capture() -> void:
 	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/a capture already running is the hub's")
 	_ok(PhysicalKeyboard.desktop_toggle(_ev(KEY_F3, true), null) == false, "point/no machine pointed at: nothing")
 	PcCapture.exit(sys, "cleanup")
+	# The long press of F3 is still the way out of a capture that F3 began: the starting key's own release is swallowed (not typed on the
+	# PC), a quick tap later is the PC's F3, and holding it for the ring lets go.
+	sys.keys.clear()
+	_ok(PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "hold/F3 pointed at begins the capture")
+	var hub0 := _hub(sys)
+	hub0._input(_ev(KEY_F3, false))
+	_eq(sys.keys.size(), 0, "hold/the key that began it comes up without reaching the PC")
+	_ok(PcCapture.is_on(sys), "hold/and the capture goes on")
+	hub0._input(_ev(KEY_F3, true))
+	hub0._process(PcExitGesture.HOLD_SECONDS * 0.5)
+	_ok(PcCapture.is_on(sys), "hold/half the ring does not let go")
+	hub0._process(PcExitGesture.HOLD_SECONDS * 0.6)
+	_ok(not PcCapture.is_on(sys), "hold/F3 held for the ring lets go of the PC")
 	_ok(not PhysicalKeyboard.bound_to(sys), "point/no keyboard-only binding was made")
 	PcCapture.unregister(sys, kb2, &"keyboard")
 	var plain := NotAComputer.new()
