@@ -620,3 +620,16 @@ configured properly", the Add Hardware wizard and an illegal operation in Explor
 98 takes ~60 s to finish its startup under the core, so input sent earlier lands on a busy guest. What is NOT measured: the VR half
 (a grip on the mouse that sticks to a desk within `stick_distance`, a fingertip or the laser on a cap), which has no log from a
 headset yet. `PcCapture.eligible` is false in XR on purpose, so a headset never sets the mouse's `_pc_on` (which would ignore the hand).
+
+### Two keyboard paths, one verb (2026-12-12, after the upstream PhysicalKeyboard)
+Upstream's `PhysicalKeyboard` (the real keyboard bound to ONE machine, keyboard only, headset or desktop; Ctrl+F12 unbinds; F3 on a
+POINTED machine binds it) and this branch's `PcCapture` (a desktop PC's keyboard AND mouse, grabbed or aimed at; hold F3 / chord to
+leave) reach the same machine. They are kept apart by who needs what: **a headset has only `PhysicalKeyboard`** (`PcCapture.eligible`
+is false in XR, so the hub, its system keyboard and the mouse's `_pc_on` never run there -- the VR mouse is the hand-on-desk path
+alone), **a desktop PC with a keyboard or mouse plugged in gets `PcCapture`** whichever way F3 is pressed
+(`PhysicalKeyboard.desktop_toggle` hands the key to `PcCapture.pointed_toggle` first; a PC with nothing plugged in is still bound
+keyboard-only), the two never type at once (`PhysicalKeyboard._want_live` is false while any PC capture is on; the hub also consumes
+keys in `_input`, ahead of the binding), and the F3 / Scroll Lock list is `ScrollLockCapture.TOGGLE_KEYS`, once.
+Still two translators, on purpose or not yet: the hub's `_deliver` (via the board's `_handle_os_key`, with `PcVirtualKeys`) and
+`PhysicalKeyboard.handle_key` each map an `InputEventKey` to a RETROK and track what is down; a virtual keyboard's character-only key
+is expanded by the first and dropped by the second. `pc_boot_tests keys/`, `pc_capture_tests point/`.

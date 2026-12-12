@@ -188,7 +188,7 @@ func is_live() -> bool:
 ## Whether keys should go to the target right now (see the header).
 func _want_live() -> bool:
 	return is_inside_tree() and not ScrollLockCapture.is_suspended() \
-		and not ScrollLockCapture.any_active() and _target_ready()
+		and not ScrollLockCapture.any_active() and not PcCapture.any_on() and _target_ready()
 
 
 func _target_ready() -> bool:
@@ -346,6 +346,11 @@ static func desktop_toggle(key: InputEventKey, pointed: RetroSystem) -> bool:
 	if in_xr(pointed) or ScrollLockCapture.is_suspended() or ScrollLockCapture.any_eligible():
 		return false
 	if not key.is_pressed() or key.is_echo():
+		return true
+	# A PC with its keyboard or mouse plugged in is given both (PcCapture): a keyboard alone cannot drive Windows.
+	if not bound_to(pointed) and PcCapture.pointed_toggle(pointed, key):
+		return true
+	if PcCapture.is_on(pointed):
 		return true
 	if bound_to(pointed):
 		print("[Keyboard] %s pointed at, %s -- unbinding" % [of(pointed).label, OS.get_keycode_string(key.keycode)])

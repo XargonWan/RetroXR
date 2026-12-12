@@ -18,7 +18,8 @@ class_name PcCapture
 extends RefCounted
 
 ## F3 and Scroll Lock start a capture the player ended (Ctrl+Alt, hold Scroll Lock), as they toggle a controller's.
-const TOGGLE_KEYS: Array[int] = [KEY_SCROLLLOCK, KEY_F3]
+## One list for every F3 / Scroll Lock verb (the controllers' capture, PhysicalKeyboard's pointed binding and this one).
+const TOGGLE_KEYS: Array[int] = ScrollLockCapture.TOGGLE_KEYS
 
 ## system instance id -> {system: WeakRef, holders: {device iid: WeakRef}, hub: WeakRef}
 static var _states: Dictionary = {}
@@ -59,6 +60,22 @@ static func aimed_toggle(system: Object, device: Node, aimed: bool, key: InputEv
 	if is_on(system):
 		return false
 	return begin(system, device, "aimed at + toggle key")
+
+
+## The crosshair on the PC ITSELF (not on its keyboard or mouse) and the toggle key: a computer with a keyboard or a mouse plugged in
+## gives them both to the player, which PhysicalKeyboard's keyboard-only binding would not (a PC needs the pointer). Called by
+## PhysicalKeyboard.desktop_toggle before it binds; a computer with neither plugged in is left to that binding. True when it took the key.
+static func pointed_toggle(system: Object, key: InputEventKey) -> bool:
+	if key == null or not key.pressed or key.is_echo() or not is_toggle_key(key.keycode) or not eligible(system):
+		return false
+	var device := keyboard_of(system)
+	if device == null:
+		device = mouse_of(system)
+	if device == null:
+		return false
+	if is_on(system):
+		return false
+	return begin(system, device, "pointed at + toggle key")
 
 
 ## `holder` took the PC in its hand. Returns whether the capture is on for it now.

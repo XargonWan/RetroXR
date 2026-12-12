@@ -14,7 +14,7 @@
 ##   "$godot" --headless --path RetroXR res://Tests/pc_capture_tests.tscn
 extends "res://Tests/test_suite.gd"
 
-const EXPECTED_CASES := 197
+const EXPECTED_CASES := 204
 
 
 ## A machine that records the keys it hears. is_computer() is what PcCapture.eligible asks.
@@ -365,6 +365,17 @@ func _group_capture() -> void:
 	PcCapture.exit(sys, "cleanup")
 	_ok(PcCapture.aimed_toggle(sys, kb2, true, _ev(KEY_SCROLLLOCK, true)), "aim/Scroll Lock does it too")
 	PcCapture.exit(sys, "cleanup")
+	# The crosshair on the PC itself (PhysicalKeyboard's desktop verb defers to this for a computer with a keyboard or mouse plugged in).
+	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/nothing plugged in: left to the keyboard binding")
+	PcCapture.register(sys, kb2, &"keyboard")
+	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_A, true)), "point/an ordinary key is not the toggle")
+	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, false)), "point/a key coming up is not the toggle")
+	_ok(PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)) and PcCapture.is_on(sys), "point/F3 on the PC with a keyboard plugged in captures keyboard and mouse")
+	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/a capture already running is the hub's")
+	_ok(PhysicalKeyboard.desktop_toggle(_ev(KEY_F3, true), null) == false, "point/no machine pointed at: nothing")
+	PcCapture.exit(sys, "cleanup")
+	_ok(not PhysicalKeyboard.bound_to(sys), "point/no keyboard-only binding was made")
+	PcCapture.unregister(sys, kb2, &"keyboard")
 	var plain := NotAComputer.new()
 	add_child(plain)
 	_ok(not PcCapture.aimed_toggle(plain, kb2, true, _ev(KEY_F3, true)), "aim/not on a machine that is not a computer")
