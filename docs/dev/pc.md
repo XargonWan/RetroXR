@@ -633,3 +633,21 @@ keys in `_input`, ahead of the binding), and the F3 / Scroll Lock list is `Scrol
 Still two translators, on purpose or not yet: the hub's `_deliver` (via the board's `_handle_os_key`, with `PcVirtualKeys`) and
 `PhysicalKeyboard.handle_key` each map an `InputEventKey` to a RETROK and track what is down; a virtual keyboard's character-only key
 is expanded by the first and dropped by the second. `pc_boot_tests keys/`, `pc_capture_tests point/`.
+
+## The mouse in a headset: tilted holds, fingertips, the wheel (2026-12-13)
+
+The report: "dragged on the desk, with a hand or a controller, it does not move and the cursor does not follow; I expect a hand on it to
+move it, a finger on a button to press it, a finger pushing the wheel up or down to roll it" (the hand on a real mouse: index on the left
+button and the wheel, middle on the right).
+
+- **Why a held mouse did nothing (the likely cause, not seen on a headset yet).** The mouse sends motion only while it is STUCK to a
+  surface (`_update_sticky`), and the surface was found by a ray along the body's own -Y. A hand holds the mouse at the tilt it was taken
+  with, wrist angle included, so the ray pointed past the desk and it never stuck. The look is now straight down IN THE WORLD
+  (`RetroMouse._surface_below`/`_try_stick`), `stick_distance` defaults to 5 cm (was 3.5), and **every decision is logged**
+  (`[RetroMouse] on the surface (gap, tilt)` / `held but not on a surface: <why>` every 3 s / `lifted off the surface`): the next
+  headset report names the reason. `mouse_vr_tests stick/` (a 70 degree tilt is the case that failed; the control prints the angle).
+- **A fingertip sinks the buttons** (LEFT / RIGHT, `ControlPoke` targets with the libretro mouse masks) **and rolls the wheel**
+  (`ControlPoke.scroller`, forward is up; control-poke.md). The hand holding the mouse never pokes it (its trigger is LEFT, A is RIGHT,
+  B is MIDDLE); the other hand does, and a loose mouse can be clicked. The wheel mesh turns about its own middle.
+- **Not done:** a hand laid on a loose mouse (not grabbed) does not push it, and a finger press on the wheel is not the middle button.
+  Headset feel, hand tracking and a real session OWED (the suite drives fake tips; no photo of the wheel turning yet).
