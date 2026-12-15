@@ -111,12 +111,33 @@ var _desktop_held := false
 var _aimed := false
 var _aimed_hl := false
 var _aimed_ray := false
+var _pc_captured := false
 
 
 ## The desktop crosshair is on this object (any part of it, which the highlight is not for the key field): PcCapture's aimed toggle.
 func set_desktop_aimed(on: bool) -> void:
 	_aimed_ray = on
 	_aimed = _aimed_hl or _aimed_ray
+	if not _held and PcCapture.eligible(_connected_system):
+		if on:
+			_hint.show_unheld()
+		else:
+			_hint.hide_now()
+
+
+func _refresh_pc_hint() -> void:
+	PcCapture.undress_hint(_hint)
+	_hint.remove_row(&"pc_bind")
+	if _pc_captured or _held:
+		PcCapture.dress_hint(_hint, [&"capture"])
+	else:
+		_hint.remove_row(&"capture")
+		_hint.add_row(&"pc_bind", HeldHint.PLATFORM_DESKTOP, PhysicalKeyboard.HINT_GLYPHS,
+			"or F3 — bind keyboard", HeldHint.WHEN_PLACED)
+	if _aimed_ray and not _held and is_inside_tree():
+		_hint.show_unheld()
+
+
 var _port_index: int = -1
 
 
@@ -465,8 +486,10 @@ func on_plugged_in(system: RetroSystem, port_index: int) -> void:
 		_capture.refresh()
 	# A computer's keyboard is the PC's whole input (PcCapture), not a controller's.
 	PcCapture.register(system, self, &"keyboard")
-	if PcCapture.eligible(system):
-		PcCapture.dress_hint(_hint, [&"capture"])
+	if PcCapture.is_on(system):
+		pc_capture_changed(true)
+	elif PcCapture.eligible(system):
+		_refresh_pc_hint()
 	if _desktop_held and AppPrefs.pc_auto_capture:
 		PcCapture.begin(system, self, "keyboard plugged in while held")
 
@@ -479,6 +502,10 @@ func on_unplugged() -> void:
 	_release_all()
 	_set_capture(false)
 	PcCapture.unregister(_connected_system, self, &"keyboard")
+	if _pc_captured:
+		pc_capture_changed(false)
+	_hint.hide_now()
+	_hint.remove_row(&"pc_bind")
 	PcCapture.undress_hint(_hint)
 	_hint.add_row(&"capture", HeldHint.PLATFORM_DESKTOP,
 		["keyboard_scroll_lock_outline"], "or F3 — send keys here")
@@ -491,6 +518,8 @@ func _on_grabbed_signal(_pickable: Node3D, by: Node3D) -> void:
 	_desktop_held = by != null and by.is_in_group("desktop_hand")
 	if _desktop_held and _connected_system != null and AppPrefs.pc_auto_capture:
 		PcCapture.begin(_connected_system, self, "keyboard grabbed")
+	if PcCapture.eligible(_connected_system):
+		_refresh_pc_hint()
 	if _hint:
 		_hint.on_grabbed(by)
 	if _capture:
@@ -503,6 +532,8 @@ func _on_dropped_signal(_pickable: Node3D) -> void:
 	PcCapture.end(_connected_system, self)
 	if _hint:
 		_hint.on_dropped()
+	if PcCapture.eligible(_connected_system):
+		_refresh_pc_hint()
 	# Capture never outlives the grip — otherwise WASD stays blocked with no way
 	# to walk back to the board and press Scroll Lock (or F3) again.
 	_set_capture(false)
@@ -853,9 +884,15 @@ func pc_release_keys() -> void:
 
 ## The PC capture began or ended: Scroll Lock's lamp shows it, as it shows a controller capture.
 func pc_capture_changed(on: bool) -> void:
+	_pc_captured = on
 	_light_scroll_lock(on)
-	if not on:
-		_release_all()
+	_release_all()
+	_hover_pointer = null
+	_set_hover_key(-1)
+	var field := _key_root.get_node_or_null("KeyPointerField") as KeyboardKeyField
+	if field != null:
+		field.set_captured(on)
+	_refresh_pc_hint()
 
 
 ## Route one real-keyboard transition. Returns true when consumed.
