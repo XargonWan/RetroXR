@@ -4,7 +4,7 @@
 ##   "$godot" --headless --path RetroXR res://Tests/pc_post_tests.tscn
 extends "res://Tests/test_suite.gd"
 
-const EXPECTED_CASES := 167
+const EXPECTED_CASES := 159
 const SYSTEM_SCENE := preload("res://Scenes/Objects/system.tscn")
 
 var _spawned: Array[Node] = []
@@ -311,27 +311,6 @@ func _group_sound() -> void:
 	_eq(_playing(PcSfx.of(kb)), 1, "sound/the same key held down is not heard again")
 	kb._set_key(0, false)
 	_eq(_playing(PcSfx.of(kb)), 1, "sound/and letting go is silent")
-	kb.on_plugged_in(pc, 0)
-	kb.set_desktop_aimed(true)
-	_ok(kb._hint._rows.any(func(row: Array) -> bool: return row[0] == &"pc_bind"), "capture/pointing offers keyboard binding")
-	var field := kb.get_node("Keys/KeyPointerField") as KeyboardKeyField
-	var pos := (kb._keys[0]["mesh"] as MeshInstance3D).global_position
-	var press := XRToolsPointerEvent.new(XRToolsPointerEvent.Type.PRESSED, null, field, pos, pos)
-	field.pointer_event(press)
-	_eq(kb._pointer_key, 0, "capture/a pointer can press the first cap")
-	_ok(PcCapture.begin(pc, kb), "capture/the whole keyboard takes over")
-	field.pointer_event(press)
-	_ok(kb._hover_key == -1 and kb._pointer_key == -1, "capture/no hover or pointer presses during passthrough")
-	kb._os_key(97, true, 97)
-	var a: Dictionary = kb._keys[kb._key_index_by_code[97]]
-	_ok((a["mesh"] as MeshInstance3D).position.y < float(a["base_y"]), "capture/the typed A cap sinks")
-	_eq((kb._keys[0]["mesh"] as MeshInstance3D).position.y, kb._keys[0]["base_y"], "capture/the aimed cap stays up")
-	kb._os_key(97, false, 97)
-	PcCapture.end(pc, kb)
-	field.pointer_event(XRToolsPointerEvent.new(XRToolsPointerEvent.Type.MOVED, null, field, pos, pos))
-	_eq(kb._hover_key, 0, "capture/hover resumes")
-	_eq(kb._pointer_key, -1, "capture/the old drag stays released")
-	kb.on_unplugged()
 	var mouse := (load("res://Scenes/Objects/peripherals/retro_mouse.tscn") as PackedScene).instantiate() as RetroMouse
 	add_child(mouse)
 	_spawned.append(mouse)

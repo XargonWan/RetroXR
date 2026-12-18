@@ -55,58 +55,8 @@ So the "dynamic hard disk" the PC needs already exists and RetroXR writes no ima
 
 ## Phase 2: the desktop's keyboard and mouse are the PC's (2026-12-09)
 
-Grabbing a PC's keyboard or mouse with the desktop hand gives the machine the REAL keyboard and mouse: every key (WASD
-and F3 included), the pointer as relative counts, its buttons and wheel; the crosshair hides, walking is blocked and the
-mouse-look stands still. It is the controller's F3 capture (`ScrollLockCapture`) taken further, because a PC reads the whole
-keyboard and a pointer. Headsets are untouched (`PcCapture.eligible` is false under XR).
-
-| piece | job |
-|---|---|
-| `PcCapture` (static) | one state per SYSTEM: the keyboard and mouse plug into the same machine and either one held keeps it. `begin/end/exit`, `register/unregister` (what is plugged in, held or not), `dress_hint/undress_hint` |
-| `PcCaptureHub` (a child of the PC while captured) | reads `_input`, AHEAD of every `_unhandled_input` (the hand's clicks and wheel, the mouse-look), and consumes what it takes. Blocks `CHANNEL_DESKTOP_MOVE` (WASD is polled, not an event) |
-| `PcExitGesture` (pure) | the way out: see below |
-| `RetroKeyboard` / `RetroMouse` | register on plug, `begin` on a desktop grab (`AppPrefs.pc_auto_capture`), `end` on drop/unplug/free; `pc_os_key`, `pc_raw_motion`, `pc_set_button`, `pc_wheel`, `pc_capture_changed` are the hub's doors |
-
-**No grab needed (2026-12-10)**: a keyboard or mouse plugged into a computer and merely AIMED AT (the desktop crosshair's highlight, `highlight_updated`) takes the toggle key (F3 / Scroll Lock) as the capture for that computer (`PcCapture.aimed_toggle`; an arcade panel is attached to the same way), so the mouse, if one is plugged into the same machine, slides over the desk with the motion as before. The view stands still while captured (mouse-look and WASD are the PC's) -- except while ALT IS HELD: the real mouse's motion is the look then and nothing is sent to the PC (`PcCaptureHub._alt_down`; the Alt key itself still reaches it). A pad's right stick keeps looking.
-
-**The way out (both on by default, Options > General, desktop)**: F3 is a key a DOS shell wants (recall the last line), so it
-is always the PC's. **HOLD F3 or SCROLL LOCK** (the two keys that toggle a controller's capture; Scroll Lock's lamp shows the capture) one second (the ring round the crosshair the long grab draws; the
-crosshair comes back while it fills) lets go; a QUICK tap of either is held back until it comes up and then sent as a press of
-`TAP_SECONDS`, so the core sees it. **The chord** (Ctrl+Alt, Right Ctrl alone, or none; `pc_exit_chord`) acts when it is let
-go with NOTHING typed between, so Ctrl+Alt+Del and Ctrl+C reach the PC and only a clean tap lets go: a key already down, a
-key typed meanwhile and a mouse click each make it the PC's (`other_input`). F3 and Scroll Lock start the capture again.
-A gamepad's R3 is a synthetic F3 (`DesktopPad`, a press-and-release): a PC's own F3, it cannot hold, so a pad has no way out of a PC capture of its own yet (the chord and the hold are keyboard ones).
-
-Things that cost something to find: the grabbing click's RELEASE must reach the hand, so the hub takes no mouse event
-until every button is up after `begin` (`_armed`); the mouse is taken only when a mouse is PLUGGED IN, otherwise the pointer
-stays the player's (look and clicks); with no keyboard plugged in the hub types straight to the machine and keeps its own
-list of keys down; everything the PC saw go down is let go of at the end (`release_all`), including on a lost window focus;
-the ring and the toggle keys are skipped while `ScrollLockCapture.is_suspended()` (a focused text field).
-
-`pc_capture_tests` (163 checks, mutation-tested: a swallowed tap, a typed key not spoiling the chord, no `release_all`, no
-re-arming each turn a case red). OWED: a real DOS/Windows session at a desk (the feel of the mouse speed against the OS
-pointer, an actual F3 in a DOS prompt), the ring's look (windowed probe), a headset (not eligible, so nothing changes there).
-
-### Capture, part 2: virtual keyboards, what is seen in the room, the pad (2026-12-10)
-
-- **A key with a character and no keycode** (what a virtual keyboard may send: Android's overlay, Steam's on-screen one) is
-  mapped to the US key by `PcVirtualKeys.expand` (capitals and shifted symbols come as Shift down, key down, and the reverse
-  on release; a character with no key on a US layout is logged and dropped). Both doors use it: `PcCaptureHub._on_key` and
-  `RetroKeyboard._handle_os_key`.
-- **A cap must be seen to sink**: a release that comes before `PcCaptureHub.KEY_DWELL` (80 ms) is held back until then
-  (`_deliver`), and a strike of the same key while its release is held back sends the release first. `release_all` flushes.
-- **The mouse on the desk moves with the real one** (`RetroMouse._desk_follow`, Options "Mouse Moves on the Desk",
-  `AppPrefs.pc_mouse_desk_travel`): the visual slides by counts / `sensitivity` metres in its own frame, within
-  `DESK_TRAVEL_LIMIT` (15 cm, a mat) and only where a ray finds the desk (it slides along an edge), and drifts back to the
-  hand after a second still. The counts the core gets are unchanged. Only while stuck to a surface.
-- **The pad as the mouse** (`AppPrefs.pc_pad_mouse`, default `left`): the left stick points (`PcCaptureHub.pad_counts`, the
-  pad's own curve), RT / LT click left / right, the right stick still looks (the hub does not consume the pad's synthetic
-  mouse events, `SYNTH_DEVICE`), LB lends the right stick to the pointer. `off`: the pad's mouse events (right stick, RT, LT) are
-  the PC's mouse as they were.
-- **A headset's keyboard** (`AppPrefs.pc_system_keyboard`, Android only): the hub raises Godot's overlay keyboard while it
-  lives and puts it away after.
-- OWED, on hardware: what Meta's overlay keyboard really sends (keycode? unicode? both? **spike Q1**), Steam Deck's trackpad
-  in game mode (it should arrive as relative mouse motion; **spike D1**), the feel of the pad pointer's speed, and a real PC session.
+Moved out of the PC: the keyboard and mouse passthrough is its own system now, for every keyboard and keyboard machine
+(`KeyboardCapture`, branch `feat/keyboard-passthrough`, `docs/dev/keyboard-capture.md`). The PC uses it like any machine.
 
 ## Phase 3: the PC built from parts (2026-12-09)
 
@@ -294,14 +244,6 @@ reads 0 (Linux only, read once, one `[Core]` warning): slower, and it runs. The 
 suite checks the pin FOLLOWS it, not that it is on). OWED: a Windows 98 install through the interpreter at 500000 cycles (speed
 unmeasured), and the same install with the boolean on.
 
-## Aiming at the keyboard or mouse and pressing F3 / Scroll Lock (2026-12-10)
-
-`PcCapture.aimed_toggle` needs "aimed at", and that was the board's HIGHLIGHT: the crosshair on a keyboard is on its KEY FIELD, a
-pointer target that is never a grab target, so `DesktopPickup._update_reticle_highlight` set no highlight and the toggle never fired
-(`pc_capture_tests` had only faked the aim). Now the hand asks what the ray is on and tells it: `DesktopPickup._aim_owner` walks up
-from the hit to the first node with `set_desktop_aimed(on)` (RetroKeyboard, RetroMouse), `_aimed` is that OR the highlight. A toggle
-key refused says why in the log (`[PcCapture] F3 pressed, ... is not aimed at` / `cannot be captured`). `pc_capture_tests aimray/`.
-
 ## The floppy drives' faces (2026-12-10)
 
 A drive part's faceplate is the beige of the shell's own drive faces (`PcPartLook.FACE_BEIGE`, the CD-ROM's), not the grey body. The 5.25
@@ -312,13 +254,6 @@ a shaded beige, and go dark only while a disk is in, whose back end is then what
 with a disk). **The eject springs a disk out to HALF its length** (`_pop_of`, a hook the classic tower leaves at its old constants).
 Drives stand 1 mm proud of the case front (`PcCaseLayout.BAYS`, the spare bay's `EXTRA_FRONT_Z` 0.2315). `pc_modular_tests floppy/`.
 **The case is dumb, the drive has and does everything (2026-12-10):** the floppy drives' faces, eject button (3.5 in) and turning latch (5.25 in) are the PART's (`PcPart._build_face_buttons`: VRButtons that call `RetroSystemModelPCModular.drive_button_pressed(kind)`; the shell's floppy faces and levers are never shown, `_build_floppy_controls` is a no-op), and **the disk slot follows the seated floppy drive wherever it is** (`_sync_floppy_zone`: its own bay or the spare one; no drive, no slot). Before, the slot stood at the main bay's height whatever held the drive, so a disk could not be put into a drive in the spare bay. The CD tray is still the case's (`TrayPivot`): the same move for the CD would take the tray model, `MediaTray` and the EJECT anchor into the part.
-
-## Why the passthrough never started (2026-12-10)
-
-`PcCapture.eligible` asks the machine `is_computer()`, and **`RetroSystem` had no such method** (it lived on its `SystemPorts` child): `has_method`
-was false on every real machine, so no PC ever took the real keyboard and mouse, by grab, aim or Scroll Lock. The suites only used
-fakes that answered. `RetroSystem.is_computer()` forwards now; `pc_modular_tests capture/` asks the REAL machine (mutation: rename it, both go red).
-The aim bug above was real too but hid behind this one.
 
 ## The CD-ROM drive is a part of its own (2026-12-10)
 
@@ -332,18 +267,13 @@ case keeps that pivot as an invisible CARRIER (the disc rides on it; the shell's
 its rig put back at rest, and EJECT is placed at the part's anchor. Not done: a CD drive in the spare bay (no tray logic there).
 
 
-## A floppy drive in the spare bay, and the ring that stayed (2026-12-10)
+## A floppy drive in the spare bay (2026-12-10)
 
 **The media gate counts the spare bay.** `accepted_media_kinds()` asked `has_drive(kind)`, which looks at the drive's OWN bay only, so a
 floppy drive seated in `ExtraBay` was a drive the slot (which follows it, see above) stood at and the machine's gate still refused every
 disk: `_accepts_secondary` said no, the log said only "its own test refused it". `_has_floppy(kind)` looks in the own bay and the spare
 one. A real zone was driven with a held disk to find it (the main bay took it, the spare one did not): a `[Snap] ... _accepts_secondary
 refused it` line with no `[Media]` line after it is this gate. `pc_modular_tests extra/`.
-
-**The exit ring is told to go.** Leaving a captured PC by holding F3 / Scroll Lock freed the hub (`PcCapture._finish`), which set the
-static progress to 0 without telling the crosshair, and the hub's own `_exit_tree` only did when the progress was still above 0: the
-filled circle stayed in the middle of the screen. `PcCapture._clear_ring()` is now the one place that zeroes it AND calls
-`desktop_reticle.set_hold_progress(0)`. `pc_capture_tests keys/`.
 
 ## The disk is linked when its image appears (2026-12-10)
 
@@ -638,20 +568,7 @@ showed: the preset must match the video card Windows was installed with (the `do
 configured properly", the Add Hardware wizard and an illegal operation in Explorer; `win9x_pc`'s S3 Trio64 boots clean), and Windows
 98 takes ~60 s to finish its startup under the core, so input sent earlier lands on a busy guest. What is NOT measured: the VR half
 (a grip on the mouse that sticks to a desk within `stick_distance`, a fingertip or the laser on a cap), which has no log from a
-headset yet. `PcCapture.eligible` is false in XR on purpose, so a headset never sets the mouse's `_pc_on` (which would ignore the hand).
-
-### Two keyboard paths, one verb (2026-12-12, after the upstream PhysicalKeyboard)
-Upstream's `PhysicalKeyboard` (the real keyboard bound to ONE machine, keyboard only, headset or desktop; Ctrl+F12 unbinds; F3 on a
-POINTED machine binds it) and this branch's `PcCapture` (a desktop PC's keyboard AND mouse, grabbed or aimed at; hold F3 / chord to
-leave) reach the same machine. They are kept apart by who needs what: **a headset has only `PhysicalKeyboard`** (`PcCapture.eligible`
-is false in XR, so the hub, its system keyboard and the mouse's `_pc_on` never run there -- the VR mouse is the hand-on-desk path
-alone), **a desktop PC with a keyboard or mouse plugged in gets `PcCapture`** whichever way F3 is pressed
-(`PhysicalKeyboard.desktop_toggle` hands the key to `PcCapture.pointed_toggle` first; a PC with nothing plugged in is still bound
-keyboard-only), the two never type at once (`PhysicalKeyboard._want_live` is false while any PC capture is on; the hub also consumes
-keys in `_input`, ahead of the binding), and the F3 / Scroll Lock list is `ScrollLockCapture.TOGGLE_KEYS`, once.
-Still two translators, on purpose or not yet: the hub's `_deliver` (via the board's `_handle_os_key`, with `PcVirtualKeys`) and
-`PhysicalKeyboard.handle_key` each map an `InputEventKey` to a RETROK and track what is down; a virtual keyboard's character-only key
-is expanded by the first and dropped by the second. `pc_boot_tests keys/`, `pc_capture_tests point/`.
+headset yet.
 
 ## The mouse in a headset: tilted holds, fingertips, the wheel (2026-12-13)
 

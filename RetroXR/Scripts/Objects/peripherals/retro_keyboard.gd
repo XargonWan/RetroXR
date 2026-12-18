@@ -105,39 +105,6 @@ var device_type: int = RETRO_DEVICE_KEYBOARD
 
 # Port connection state
 var _connected_system: RetroSystem = null
-## Held by the desktop hand (not a controller): what lets a PC take the real keyboard (PcCapture).
-var _desktop_held := false
-## The desktop crosshair is on this board (highlighted): a toggle key gives its computer the keyboard and mouse without picking it up.
-var _aimed := false
-var _aimed_hl := false
-var _aimed_ray := false
-var _pc_captured := false
-
-
-## The desktop crosshair is on this object (any part of it, which the highlight is not for the key field): PcCapture's aimed toggle.
-func set_desktop_aimed(on: bool) -> void:
-	_aimed_ray = on
-	_aimed = _aimed_hl or _aimed_ray
-	if not _held and PcCapture.eligible(_connected_system):
-		if on:
-			_hint.show_unheld()
-		else:
-			_hint.hide_now()
-
-
-func _refresh_pc_hint() -> void:
-	PcCapture.undress_hint(_hint)
-	_hint.remove_row(&"pc_bind")
-	if _pc_captured or _held:
-		PcCapture.dress_hint(_hint, [&"capture"])
-	else:
-		_hint.remove_row(&"capture")
-		_hint.add_row(&"pc_bind", HeldHint.PLATFORM_DESKTOP, PhysicalKeyboard.HINT_GLYPHS,
-			"or F3 — bind keyboard", HeldHint.WHEN_PLACED)
-	if _aimed_ray and not _held and is_inside_tree():
-		_hint.show_unheld()
-
-
 var _port_index: int = -1
 
 
@@ -214,9 +181,6 @@ func _ready() -> void:
 	super._ready()
 	press_to_hold = false
 	add_to_group("spawned")
-	highlight_updated.connect(func(_p: Variant, on: bool) -> void:
-		_aimed_hl = on
-		_aimed = _aimed_hl or _aimed_ray)
 	_build_layout()
 	_build_keys()
 	for led_name: String in LED_NAMES:
@@ -484,14 +448,6 @@ func on_plugged_in(system: RetroSystem, port_index: int) -> void:
 	# Plugging in only makes capture *possible*; the player still opts in.
 	if _capture:
 		_capture.refresh()
-	# A computer's keyboard is the PC's whole input (PcCapture), not a controller's.
-	PcCapture.register(system, self, &"keyboard")
-	if PcCapture.is_on(system):
-		pc_capture_changed(true)
-	elif PcCapture.eligible(system):
-		_refresh_pc_hint()
-	if _desktop_held and AppPrefs.pc_auto_capture:
-		PcCapture.begin(system, self, "keyboard plugged in while held")
 
 
 func on_unplugged() -> void:
@@ -501,25 +457,12 @@ func on_unplugged() -> void:
 		bound.release_all("unplugged")
 	_release_all()
 	_set_capture(false)
-	PcCapture.unregister(_connected_system, self, &"keyboard")
-	if _pc_captured:
-		pc_capture_changed(false)
-	_hint.hide_now()
-	_hint.remove_row(&"pc_bind")
-	PcCapture.undress_hint(_hint)
-	_hint.add_row(&"capture", HeldHint.PLATFORM_DESKTOP,
-		["keyboard_scroll_lock_outline"], "or F3 — send keys here")
 	_connected_system = null
 	_port_index = -1
 
 
 func _on_grabbed_signal(_pickable: Node3D, by: Node3D) -> void:
 	_held = true
-	_desktop_held = by != null and by.is_in_group("desktop_hand")
-	if _desktop_held and _connected_system != null and AppPrefs.pc_auto_capture:
-		PcCapture.begin(_connected_system, self, "keyboard grabbed")
-	if PcCapture.eligible(_connected_system):
-		_refresh_pc_hint()
 	if _hint:
 		_hint.on_grabbed(by)
 	if _capture:
@@ -528,12 +471,8 @@ func _on_grabbed_signal(_pickable: Node3D, by: Node3D) -> void:
 
 func _on_dropped_signal(_pickable: Node3D) -> void:
 	_held = false
-	_desktop_held = false
-	PcCapture.end(_connected_system, self)
 	if _hint:
 		_hint.on_dropped()
-	if PcCapture.eligible(_connected_system):
-		_refresh_pc_hint()
 	# Capture never outlives the grip — otherwise WASD stays blocked with no way
 	# to walk back to the board and press Scroll Lock (or F3) again.
 	_set_capture(false)
@@ -847,19 +786,6 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if key == null or key.is_echo():
 		return
 
-	# Aimed at and not held: the same toggle key hands the computer the real keyboard and mouse.
-	if not _desktop_held and PcCapture.aimed_toggle(_connected_system, self, _aimed, key):
-		get_viewport().set_input_as_handled()
-		return
-
-	# On a PC the toggle keys (re)start the PC capture; the keys it is already running on are
-	# the hub's (it reads them ahead of this node), so only the OFF -> ON edge arrives here.
-	if _desktop_held and _connected_system != null and key.pressed \
-			and PcCapture.is_toggle_key(key.keycode) and PcCapture.eligible(_connected_system):
-		PcCapture.begin(_connected_system, self, "toggle key")
-		get_viewport().set_input_as_handled()
-		return
-
 	# Scroll Lock and F3 both toggle capture. Tested BEFORE the capture
 	# gate below — behind it, the toggle could only ever switch capture off.
 	if _capture != null and _capture.handle_key(key):
@@ -872,42 +798,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## PcCaptureHub's door: one real key from the captured desktop, typed on this board.
-func pc_os_key(event: InputEventKey, pressed: bool) -> void:
-	_handle_os_key(event, pressed)
-
-
-## PcCaptureHub let go of the keys it typed (capture over, window out of focus).
-func pc_release_keys() -> void:
-	_release_all()
-
-
-## The PC capture began or ended: Scroll Lock's lamp shows it, as it shows a controller capture.
-func pc_capture_changed(on: bool) -> void:
-	_pc_captured = on
-	_light_scroll_lock(on)
-	_release_all()
-	_hover_pointer = null
-	_set_hover_key(-1)
-	var field := _key_root.get_node_or_null("KeyPointerField") as KeyboardKeyField
-	if field != null:
-		field.set_captured(on)
-	_refresh_pc_hint()
-
-
 ## Route one real-keyboard transition. Returns true when consumed.
 ## Takes the whole event: GodotKeyToRetroKey reads its `location` to tell the
 ## left and right Shift/Ctrl/Alt/Super apart, which a bare keycode cannot.
 func _handle_os_key(event: InputEventKey, pressed: bool) -> bool:
-	# A virtual keyboard sends a character and no key: it becomes the key (and the Shift) a real one would have sent.
-	if PcVirtualKeys.is_virtual(event):
-		var expanded := PcVirtualKeys.expand(event)
-		if expanded.is_empty():
-			print("[Keyboard] virtual key U+%04X has no key on a US layout: not typed" % event.unicode)
-			return false
-		for e: InputEventKey in expanded:
-			_handle_os_key(e, e.pressed)
-		return true
 	var lib: Libretro = _connected_system.get_libretro_node()
 	if lib == null:
 		return false
@@ -979,5 +873,4 @@ func _exit_tree() -> void:
 		_cable_instance.queue_free()
 	if _capture:
 		_capture.release()
-	PcCapture.end(_connected_system, self)
 	super._exit_tree()
