@@ -14,7 +14,7 @@
 ##   "$godot" --headless --path RetroXR res://Tests/keyboard_capture_tests.tscn
 extends "res://Tests/test_suite.gd"
 
-const EXPECTED_CASES := 216
+const EXPECTED_CASES := 221
 
 
 ## A machine that records the keys it hears. has_keyboard() is what KeyboardCapture.eligible asks (with a keyboard plugged in).
@@ -412,6 +412,26 @@ func _group_capture() -> void:
 	hub1._process(KeyboardExitGesture.HOLD_SECONDS * 1.1)
 	_ok(not KeyboardCapture.is_on(sys), "builtin/F3 held lets go of it")
 	_ok(not PhysicalKeyboard.bound_to(sys), "builtin/and no keyboard-only binding was made")
+	# What is taken is what is plugged in: a mouse alone takes the mouse and leaves the keys to the player; F3 lets go.
+	sys.own_keys = false
+	var m2 := FakeMouse.new()
+	add_child(m2)
+	KeyboardCapture.register(sys, m2, &"mouse")
+	_ok(KeyboardCapture.eligible(sys) and not KeyboardCapture.takes_keys(sys) and KeyboardCapture.takes_mouse(sys),
+		"devices/a mouse alone is eligible and takes the mouse only")
+	sys.keys.clear()
+	_ok(KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "devices/F3 on it begins the mouse capture")
+	var hub2 := _hub(sys)
+	hub2._input(_ev(KEY_F3, false))
+	hub2._input(_ev(KEY_W, true))
+	hub2._input(_ev(KEY_W, false))
+	_eq(sys.keys.size(), 0, "devices/no key reaches a machine with no keyboard")
+	hub2._input(_ev(KEY_F3, true))
+	_ok(not KeyboardCapture.is_on(sys), "devices/F3 pressed lets go of a mouse-only capture")
+	KeyboardCapture.unregister(sys, m2, &"mouse")
+	m2.queue_free()
+	_ok(not KeyboardCapture.eligible(sys), "devices/nothing at all: nothing to capture")
+	sys.own_keys = true
 	var plain := NotAComputer.new()
 	add_child(plain)
 	_ok(not KeyboardCapture.aimed_toggle(plain, kb2, true, _ev(KEY_F3, true)), "aim/not on a machine with no keyboard, own or plugged in")

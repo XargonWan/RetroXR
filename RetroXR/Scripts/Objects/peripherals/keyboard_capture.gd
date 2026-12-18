@@ -31,14 +31,25 @@ static var _plugged: Dictionary = {}
 
 
 ## Whether a capture can happen on this system at all: a desktop session (a headset has its own
-## paired keyboard and a hand) and a machine with a keyboard: its own (has_keyboard) or one plugged in.
+## paired keyboard and a hand) and something on the machine to pass through (takes_keys / takes_mouse).
 static func eligible(system: Object) -> bool:
 	if system == null or not is_instance_valid(system):
 		return false
 	var node := system as Node
 	if node == null or not node.is_inside_tree() or node.get_viewport().use_xr:
 		return false
+	return takes_keys(system) or takes_mouse(system)
+
+
+## The capture passes through what the machine has, nothing more: the real KEYBOARD when it has keys
+## (its own, has_keyboard, or a keyboard plugged in), the real MOUSE when a mouse is plugged in, both
+## when both. Asked live, so plugging or pulling a device mid-capture changes what is taken.
+static func takes_keys(system: Object) -> bool:
 	return has_keyboard(system) or keyboard_of(system) != null
+
+
+static func takes_mouse(system: Object) -> bool:
+	return mouse_of(system) != null
 
 
 ## Whether `obj` has keys of its own: a keyboard object, or a machine with an integrated keyboard.
@@ -63,7 +74,7 @@ static func aimed_toggle(system: Object, device: Node, aimed: bool, key: InputEv
 			OS.get_keycode_string(key.keycode), device.name if device != null else "the device"])
 		return false
 	if system == null or not eligible(system):
-		print("[KeyboardCapture] %s pressed on %s but the machine cannot be captured (no keyboard of its own or plugged in, or a headset)" % [
+		print("[KeyboardCapture] %s pressed on %s but the machine cannot be captured (no keyboard or mouse, own or plugged in, or a headset)" % [
 			OS.get_keycode_string(key.keycode), device.name if device != null else "the device"])
 		return false
 	if is_on(system):
@@ -104,8 +115,9 @@ static func begin(system: Object, holder: Node, why := "grab") -> bool:
 		hub.system = system as Node
 		(system as Node).add_child(hub)
 		state["hub"] = weakref(hub)
-		print("[KeyboardCapture] %s: the keyboard and mouse are the machine's (%s, taken by %s)" % [
-			(system as Node).name, why, holder.name])
+		print("[KeyboardCapture] %s: %s the machine's (%s, taken by %s)" % [(system as Node).name,
+			"the keyboard and mouse are" if takes_keys(system) and takes_mouse(system)
+				else ("the keyboard is" if takes_keys(system) else "the mouse is"), why, holder.name])
 		_tell(system, true)
 	return true
 

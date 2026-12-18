@@ -6,9 +6,11 @@
 ## not an event (the walking providers poll the Input singleton), so walking is blocked through
 ## LocomotionManager for as long as the hub lives.
 ##
-## Keys go to the keyboard plugged into the machine when there is one (its caps sink as typed) and
-## straight to the machine when there is none; the mouse's motion, buttons and wheel go to the
-## mouse plugged in, and are left alone, look and clicks included, when there is none to take them.
+## What is taken is what the machine has (KeyboardCapture.takes_keys / takes_mouse). Keys go to the keyboard
+## plugged into the machine when there is one (its caps sink as typed) and straight to the machine when its
+## keys are its own; a machine with no keys (a mouse alone) leaves them to the player, walking included, and
+## F3 / Scroll Lock pressed lets go. The mouse's motion, buttons and wheel go to the mouse plugged in, and are
+## left alone, look and clicks included, when there is none to take them.
 ## Scroll Lock held and the chord are the way out (KeyboardExitGesture). A mouse button held when the capture starts (the
 ## click that picked the device up) is let through until it comes up, so the hand sees its own release.
 class_name KeyboardCaptureHub
@@ -42,6 +44,8 @@ var _alt_down := false
 var _system_keyboard := false
 var _pad_left := false
 var _pad_right := false
+## Whether walking is blocked now (only while the keys are the machine's).
+var _walk_blocked := false
 
 
 func _ready() -> void:
@@ -50,7 +54,8 @@ func _ready() -> void:
 	_armed = not _button_down()
 	_find_locomotion.call_deferred()
 	_show_system_keyboard()
-	print("[KeyboardCapture] hub up on %s: hold Scroll Lock %s, chord %s, mouse %s, pad pointer %s" % [system.name,
+	print("[KeyboardCapture] hub up on %s: keys %s, hold Scroll Lock %s, chord %s, mouse %s, pad pointer %s" % [system.name,
+		"taken" if KeyboardCapture.takes_keys(system) else "left to the player (no keyboard)",
 		"on" if gesture.hold_enabled else "off", AppPrefs.pc_exit_chord,
 		"taken" if KeyboardCapture.mouse_of(system) != null else "not plugged in (left to the player)",
 		AppPrefs.pc_pad_mouse])
@@ -73,6 +78,7 @@ func _process(delta: float) -> void:
 		KeyboardCapture.exit(system, "Scroll Lock held")
 		return
 	_pad_pointer(delta)
+	_sync_walk_block()
 	var ring := gesture.progress()
 	if not is_equal_approx(ring, _last_ring):
 		_last_ring = ring
@@ -93,8 +99,9 @@ func _notification(what: int) -> void:
 
 func _exit_tree() -> void:
 	_hide_system_keyboard()
-	if _loco != null:
+	if _loco != null and _walk_blocked:
 		_loco.set_block(_block_owner(), LocomotionManager.CHANNEL_DESKTOP_MOVE, false)
+	_walk_blocked = false
 	if KeyboardCapture.exit_progress() > 0.0:
 		KeyboardCapture.set_exit_progress(0.0)
 		get_tree().call_group("desktop_reticle", "set_hold_progress", 0.0)
@@ -144,6 +151,12 @@ func release_all() -> void:
 
 
 func _on_key(ev: InputEventKey) -> void:
+	if not KeyboardCapture.takes_keys(system):
+		# A mouse alone: the keys stay the player's; F3 / Scroll Lock pressed is the way out, as for a controller's capture.
+		if ev.pressed and not ev.is_echo() and KeyboardCapture.is_toggle_key(ev.keycode):
+			get_viewport().set_input_as_handled()
+			KeyboardCapture.exit(system, "toggle key (mouse only)")
+		return
 	get_viewport().set_input_as_handled()
 	if ev.is_echo():
 		return
@@ -345,5 +358,14 @@ func _find_locomotion() -> void:
 	if not is_inside_tree():
 		return
 	_loco = get_tree().root.find_child("LocomotionManager", true, false) as LocomotionManager
-	if _loco != null:
-		_loco.set_block(_block_owner(), LocomotionManager.CHANNEL_DESKTOP_MOVE, true)
+	_sync_walk_block()
+
+
+## WASD is the machine's only while its keys are taken: a mouse-only capture leaves the player walking.
+func _sync_walk_block() -> void:
+	if _loco == null or not is_instance_valid(system):
+		return
+	var want := KeyboardCapture.takes_keys(system)
+	if want != _walk_blocked:
+		_walk_blocked = want
+		_loco.set_block(_block_owner(), LocomotionManager.CHANNEL_DESKTOP_MOVE, want)
