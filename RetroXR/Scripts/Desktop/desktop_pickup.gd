@@ -1168,7 +1168,7 @@ func _held_highlight() -> PickableHighlight:
 
 
 ## The object the crosshair is on, WHATEVER part of it: a keyboard's key field is a pointer target and never a grab one, so it
-## never gets the highlight, yet "aimed at" is what lets F3 / Scroll Lock give a PC its keyboard and mouse (PcCapture.aimed_toggle).
+## never gets the highlight, yet "aimed at" is what lets F3 / Scroll Lock give a PC its keyboard and mouse (KeyboardCapture.aimed_toggle).
 ## Objects that care have `set_desktop_aimed(on)`; the first one up the tree from what the ray hit is the answer.
 func _aim_owner(interaction: InteractionTarget) -> Node:
 	if interaction == null or not interaction.is_valid() or not is_instance_valid(interaction.hit_node):

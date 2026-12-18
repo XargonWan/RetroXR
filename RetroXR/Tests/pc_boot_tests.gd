@@ -620,19 +620,20 @@ func _group_keys() -> void:
 	pc._core_key(97, false)
 	_eq(seen, [[97, true], [97, false]], "keys/an ordinary key passes through untouched")
 	_ok(not pc._in_chord, "keys/the chord guard is released")
-	# F3 with the crosshair on the PC itself: with a keyboard plugged in it is PcCapture's (keyboard AND mouse), else the keyboard binding.
+	# F3 with the crosshair on the PC itself is KeyboardCapture's (keyboard, and the mouse when plugged in), plugged keyboard or not.
 	var f3 := InputEventKey.new()
 	f3.keycode = KEY_F3
 	f3.physical_keycode = KEY_F3
 	f3.pressed = true
 	var dev := Node.new()
 	add_child(dev)
-	PcCapture.register(pc, dev, &"keyboard")
-	_ok(PhysicalKeyboard.desktop_toggle(f3, pc) and PcCapture.is_on(pc), "keys/F3 on a PC with a keyboard plugged in captures keyboard and mouse")
+	KeyboardCapture.register(pc, dev, &"keyboard")
+	_ok(PhysicalKeyboard.desktop_toggle(f3, pc) and KeyboardCapture.is_on(pc), "keys/F3 on a PC with a keyboard plugged in captures keyboard and mouse")
 	_ok(not PhysicalKeyboard.bound_to(pc), "keys/and binds no keyboard-only PhysicalKeyboard")
-	PcCapture.exit(pc, "test")
-	PcCapture.unregister(pc, dev, &"keyboard")
-	_ok(PhysicalKeyboard.desktop_toggle(f3, pc) and PhysicalKeyboard.bound_to(pc), "keys/with nothing plugged in it is the keyboard binding, as before")
-	PhysicalKeyboard.unbind(pc)
-	PcCapture.clear()
+	KeyboardCapture.exit(pc, "test")
+	KeyboardCapture.unregister(pc, dev, &"keyboard")
+	_ok(PhysicalKeyboard.desktop_toggle(f3, pc) and KeyboardCapture.is_on(pc) and not PhysicalKeyboard.bound_to(pc),
+		"keys/with nothing plugged in it is the same capture (a PC has a keyboard), not the keyboard-only binding")
+	KeyboardCapture.exit(pc, "test")
+	KeyboardCapture.clear()
 	dev.queue_free()

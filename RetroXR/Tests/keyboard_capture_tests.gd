@@ -1,4 +1,4 @@
-## pc_capture_tests — a PC (DOS, Windows) that has the player's real keyboard and mouse, and the
+## keyboard_capture_tests — a PC (DOS, Windows) that has the player's real keyboard and mouse, and the
 ## ways to give them back (docs/dev/pc.md, Phase 2).
 ##
 ## Grabbing a computer's keyboard or mouse hands the whole of both to the machine, which is the
@@ -11,19 +11,24 @@
 ## No core, no window: a fake machine records what it was told, and the hub is driven by calling its
 ## handlers with synthetic events.
 ##
-##   "$godot" --headless --path RetroXR res://Tests/pc_capture_tests.tscn
+##   "$godot" --headless --path RetroXR res://Tests/keyboard_capture_tests.tscn
 extends "res://Tests/test_suite.gd"
 
-const EXPECTED_CASES := 209
+const EXPECTED_CASES := 216
 
 
-## A machine that records the keys it hears. is_computer() is what PcCapture.eligible asks.
+## A machine that records the keys it hears. has_keyboard() is what KeyboardCapture.eligible asks (with a keyboard plugged in).
 class FakeSystem extends Node:
 	var keys: Array = []
 	var lib := FakeLibretro.new()
+	## Keys of its own (a C64's, an Amiga's case): false is a machine that only takes a keyboard plugged in.
+	var own_keys := true
 
 	func is_computer() -> bool:
 		return true
+
+	func has_keyboard() -> bool:
+		return own_keys
 
 	func get_libretro_node() -> Object:
 		return lib
@@ -44,6 +49,9 @@ class NotAComputer extends Node:
 	func is_computer() -> bool:
 		return false
 
+	func has_keyboard() -> bool:
+		return false
+
 
 ## What a plugged-in mouse hears from the hub, and what a keyboard hears.
 class FakeMouse extends Node:
@@ -52,19 +60,19 @@ class FakeMouse extends Node:
 	var wheel := 0
 	var changes: Array = []
 
-	func pc_capture_changed(on: bool) -> void:
+	func keyboard_capture_changed(on: bool) -> void:
 		changes.append(on)
 
-	func pc_raw_motion(rel: Vector2) -> void:
+	func capture_raw_motion(rel: Vector2) -> void:
 		motion += rel
 
-	func pc_set_button(bit: int, down: bool) -> void:
+	func capture_set_button(bit: int, down: bool) -> void:
 		if down:
 			buttons |= bit
 		else:
 			buttons &= ~bit
 
-	func pc_wheel(dir: int) -> void:
+	func capture_wheel(dir: int) -> void:
 		wheel += dir
 
 
@@ -73,13 +81,13 @@ class FakeKeyboard extends Node:
 	var released := 0
 	var changes: Array = []
 
-	func pc_capture_changed(on: bool) -> void:
+	func keyboard_capture_changed(on: bool) -> void:
 		changes.append(on)
 
-	func pc_os_key(ev: InputEventKey, pressed: bool) -> void:
+	func capture_os_key(ev: InputEventKey, pressed: bool) -> void:
 		typed.append([ev.keycode, pressed])
 
-	func pc_release_keys() -> void:
+	func capture_release_keys() -> void:
 		released += 1
 
 
@@ -100,7 +108,7 @@ func _ready() -> void:
 	await _group_pad()
 	_group_prefs()
 
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	_eq(_case_count(), EXPECTED_CASES, "suite/every case ran")
 	_finish()
 
@@ -120,32 +128,32 @@ func _codes(events: Array[InputEventKey]) -> Array:
 
 
 func _group_virtual() -> void:
-	_ok(PcVirtualKeys.is_virtual(_vkey(97, true)), "virtual/a character with no keycode is a virtual key")
-	_ok(not PcVirtualKeys.is_virtual(_ev(KEY_A, true)), "virtual/a keycode is a real key")
-	_eq(_codes(PcVirtualKeys.expand(_ev(KEY_A, true))), [[KEY_A, true]], "virtual/a real key is left as it is")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(97, true))), [[KEY_A, true]], "virtual/a lower-case letter is its key")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(65, true))), [[KEY_SHIFT, true], [KEY_A, true]], "virtual/a capital is Shift then its key")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(65, false))), [[KEY_A, false], [KEY_SHIFT, false]], "virtual/and Shift comes up after it")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(33, true))), [[KEY_SHIFT, true], [KEY_1, true]], "virtual/! is Shift+1")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(58, true))), [[KEY_SHIFT, true], [KEY_SEMICOLON, true]], "virtual/: is Shift+;")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(49, true))), [[KEY_1, true]], "virtual/a digit is its key")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(32, true))), [[KEY_SPACE, true]], "virtual/a space is the space bar")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(10, true))), [[KEY_ENTER, true]], "virtual/a newline is Enter")
-	_eq(_codes(PcVirtualKeys.expand(_vkey(8, true))), [[KEY_BACKSPACE, true]], "virtual/a backspace is Backspace")
-	_eq(PcVirtualKeys.expand(_vkey(0x20AC, true)).size(), 0, "virtual/a character with no key here is not typed")
-	_eq(PcVirtualKeys.expand(_vkey(65, true))[1].unicode, 65, "virtual/the key carries its character")
+	_ok(KeyboardVirtualKeys.is_virtual(_vkey(97, true)), "virtual/a character with no keycode is a virtual key")
+	_ok(not KeyboardVirtualKeys.is_virtual(_ev(KEY_A, true)), "virtual/a keycode is a real key")
+	_eq(_codes(KeyboardVirtualKeys.expand(_ev(KEY_A, true))), [[KEY_A, true]], "virtual/a real key is left as it is")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(97, true))), [[KEY_A, true]], "virtual/a lower-case letter is its key")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(65, true))), [[KEY_SHIFT, true], [KEY_A, true]], "virtual/a capital is Shift then its key")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(65, false))), [[KEY_A, false], [KEY_SHIFT, false]], "virtual/and Shift comes up after it")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(33, true))), [[KEY_SHIFT, true], [KEY_1, true]], "virtual/! is Shift+1")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(58, true))), [[KEY_SHIFT, true], [KEY_SEMICOLON, true]], "virtual/: is Shift+;")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(49, true))), [[KEY_1, true]], "virtual/a digit is its key")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(32, true))), [[KEY_SPACE, true]], "virtual/a space is the space bar")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(10, true))), [[KEY_ENTER, true]], "virtual/a newline is Enter")
+	_eq(_codes(KeyboardVirtualKeys.expand(_vkey(8, true))), [[KEY_BACKSPACE, true]], "virtual/a backspace is Backspace")
+	_eq(KeyboardVirtualKeys.expand(_vkey(0x20AC, true)).size(), 0, "virtual/a character with no key here is not typed")
+	_eq(KeyboardVirtualKeys.expand(_vkey(65, true))[1].unicode, 65, "virtual/the key carries its character")
 
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	var sys := _machine()
 	var holder := Node.new()
 	add_child(holder)
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.begin(sys, holder, "test")
 	var hub := _hub(sys)
 	hub._input(_vkey(72, true))
 	_eq(sys.keys, [[KEY_SHIFT, true, 0], [KEY_H, true, 72]], "virtual/a capital H typed through the hub is Shift down, H down")
 	hub._input(_vkey(72, false))
 	_eq(sys.keys.size(), 2, "virtual/a release in the same frame is held for its dwell")
-	hub._process(PcCaptureHub.KEY_DWELL + 0.01)
+	hub._process(KeyboardCaptureHub.KEY_DWELL + 0.01)
 	_eq(sys.keys.slice(2), [[KEY_H, false, 72], [KEY_SHIFT, false, 0]], "virtual/then H comes up, then Shift")
 	# A key struck again before its release went out: up first, then down.
 	sys.keys.clear()
@@ -154,12 +162,12 @@ func _group_virtual() -> void:
 	hub._input(_ev(KEY_Z, true))
 	_eq(sys.keys.map(func(k: Array) -> bool: return k[1]), [true, false, true], "virtual/a quick second strike is up, then down")
 	hub._input(_ev(KEY_Z, false))
-	hub._process(PcCaptureHub.KEY_DWELL + 0.01)
+	hub._process(KeyboardCaptureHub.KEY_DWELL + 0.01)
 	_eq(sys.last()[1], false, "virtual/and it ends up")
 	# A key held longer than the dwell is let go at once.
 	sys.keys.clear()
 	hub._input(_ev(KEY_Q, true))
-	await get_tree().create_timer(PcCaptureHub.KEY_DWELL + 0.05).timeout
+	await get_tree().create_timer(KeyboardCaptureHub.KEY_DWELL + 0.05).timeout
 	hub._input(_ev(KEY_Q, false))
 	_eq(sys.last(), [KEY_Q, false, KEY_Q], "virtual/a key held past the dwell comes up at once")
 	# Letting go of the capture lets go of what is still held back.
@@ -167,18 +175,18 @@ func _group_virtual() -> void:
 	hub._input(_ev(KEY_E, false))
 	hub.release_all()
 	_eq(sys.last()[1], false, "virtual/release_all flushes a held-back release")
-	PcCapture.clear()
+	KeyboardCapture.clear()
 
 
 # ── gesture/ ──────────────────────────────────────────────────────────────────
 
-func _key(g: PcExitGesture, code: int, pressed: bool, right := false) -> int:
+func _key(g: KeyboardExitGesture, code: int, pressed: bool, right := false) -> int:
 	return g.key(code, pressed, right)
 
 
 func _group_gesture() -> void:
-	var O := PcExitGesture.Out
-	var g := PcExitGesture.new()
+	var O := KeyboardExitGesture.Out
+	var g := KeyboardExitGesture.new()
 	# A quick Scroll Lock is the PC's own key.
 	_eq(_key(g, KEY_SCROLLLOCK, true), O.SWALLOW, "gesture/Scroll Lock down is held back")
 	_eq(g.update(0.2), O.FORWARD, "gesture/a short hold has not let go yet")
@@ -192,13 +200,13 @@ func _group_gesture() -> void:
 	_eq(g.update(0.5), O.FORWARD, "gesture/it lets go once, not every frame after")
 	_eq(_key(g, KEY_SCROLLLOCK, false), O.SWALLOW, "gesture/the Scroll Lock that let go is not also typed")
 	# F3 is a toggle key of the controllers too: the same hold lets go, and a tap is the PC's F3.
-	g = PcExitGesture.new()
+	g = KeyboardExitGesture.new()
 	_eq(_key(g, KEY_F3, true), O.SWALLOW, "gesture/F3 down is held back like Scroll Lock")
 	_eq(_key(g, KEY_F3, false), O.TAP, "gesture/a quick F3 is the PC's own")
 	_key(g, KEY_F3, true)
 	_eq(g.update(1.1), O.EXIT, "gesture/a held F3 lets go")
 	_eq(_key(g, KEY_SCROLLLOCK, true), O.FORWARD, "gesture/a second toggle key while one is held is the PC's")
-	g = PcExitGesture.new()
+	g = KeyboardExitGesture.new()
 	# Off: Scroll Lock is just a key.
 	g.hold_enabled = false
 	_eq(_key(g, KEY_SCROLLLOCK, true), O.FORWARD, "gesture/with the hold off Scroll Lock reaches the PC")
@@ -245,7 +253,7 @@ func _group_gesture() -> void:
 	_key(g, KEY_C, false)
 	_eq(_key(g, KEY_CTRL, false), O.FORWARD, "gesture/Ctrl+C does not let go of the PC")
 	# Right Ctrl, the other chord.
-	g.chord = PcExitGesture.chord_from_name("right_ctrl")
+	g.chord = KeyboardExitGesture.chord_from_name("right_ctrl")
 	g.reset()
 	_key(g, KEY_CTRL, true, true)
 	_eq(_key(g, KEY_CTRL, false, true), O.EXIT, "gesture/Right Ctrl alone lets go with that chord")
@@ -256,15 +264,15 @@ func _group_gesture() -> void:
 	_key(g, KEY_ALT, false)
 	_eq(_key(g, KEY_CTRL, false, false), O.FORWARD, "gesture/Ctrl+Alt is the PC's with that chord")
 	# No chord.
-	g.chord = PcExitGesture.chord_from_name("none")
+	g.chord = KeyboardExitGesture.chord_from_name("none")
 	g.reset()
 	_key(g, KEY_CTRL, true)
 	_key(g, KEY_ALT, true)
 	_eq(_key(g, KEY_ALT, false), O.FORWARD, "gesture/with no chord Ctrl+Alt is always the PC's")
-	_eq(PcExitGesture.chord_from_name("nonsense"), PcExitGesture.Chord.CTRL_ALT,
+	_eq(KeyboardExitGesture.chord_from_name("nonsense"), KeyboardExitGesture.Chord.CTRL_ALT,
 		"gesture/an unknown chord name falls back to Ctrl+Alt")
 	# The ring is cleared by a reset (a capture that ended mid-hold).
-	g.chord = PcExitGesture.Chord.CTRL_ALT
+	g.chord = KeyboardExitGesture.Chord.CTRL_ALT
 	_key(g, KEY_SCROLLLOCK, true)
 	g.update(0.5)
 	g.reset()
@@ -281,12 +289,12 @@ func _machine() -> FakeSystem:
 	return sys
 
 
-func _hub(sys: Node) -> PcCaptureHub:
-	return sys.get_node_or_null(PcCaptureHub.NODE_NAME) as PcCaptureHub
+func _hub(sys: Node) -> KeyboardCaptureHub:
+	return sys.get_node_or_null(KeyboardCaptureHub.NODE_NAME) as KeyboardCaptureHub
 
 
 func _group_capture() -> void:
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	var sys := _machine()
 	var kb := FakeKeyboard.new()
 	var mouse := FakeMouse.new()
@@ -295,106 +303,127 @@ func _group_capture() -> void:
 
 	var other := NotAComputer.new()
 	add_child(other)
-	_ok(not PcCapture.eligible(other), "capture/a machine that is not a computer is not eligible")
-	_ok(not PcCapture.begin(other, kb), "capture/begin refuses a machine that is not a computer")
-	_ok(not PcCapture.eligible(null), "capture/nothing is not eligible")
+	_ok(not KeyboardCapture.eligible(other), "capture/a machine that is not a computer is not eligible")
+	_ok(not KeyboardCapture.begin(other, kb), "capture/begin refuses a machine that is not a computer")
+	_ok(not KeyboardCapture.eligible(null), "capture/nothing is not eligible")
 	var loose := FakeSystem.new()
-	_ok(not PcCapture.eligible(loose), "capture/a machine outside the tree is not eligible")
+	_ok(not KeyboardCapture.eligible(loose), "capture/a machine outside the tree is not eligible")
 	loose.free()
-	_ok(PcCapture.eligible(sys), "capture/a computer in the tree is eligible")
+	_ok(KeyboardCapture.eligible(sys), "capture/a computer in the tree is eligible")
 	other.queue_free()
 
-	PcCapture.register(sys, kb, &"keyboard")
-	PcCapture.register(sys, mouse, &"mouse")
-	_eq(PcCapture.keyboard_of(sys), kb, "capture/the plugged keyboard is found")
-	_eq(PcCapture.mouse_of(sys), mouse, "capture/the plugged mouse is found")
+	KeyboardCapture.register(sys, kb, &"keyboard")
+	KeyboardCapture.register(sys, mouse, &"mouse")
+	_eq(KeyboardCapture.keyboard_of(sys), kb, "capture/the plugged keyboard is found")
+	_eq(KeyboardCapture.mouse_of(sys), mouse, "capture/the plugged mouse is found")
 
-	_ok(PcCapture.begin(sys, kb, "test"), "capture/grabbing the keyboard starts it")
-	_ok(PcCapture.is_on(sys) and PcCapture.any_on(), "capture/it is on for that machine and for the crosshair")
+	_ok(KeyboardCapture.begin(sys, kb, "test"), "capture/grabbing the keyboard starts it")
+	_ok(KeyboardCapture.is_on(sys) and KeyboardCapture.any_on(), "capture/it is on for that machine and for the crosshair")
 	_ok(_hub(sys) != null, "capture/the machine got a hub")
 	_eq(mouse.changes, [true], "capture/the mouse is told, though it is not the one held")
 	_eq(kb.changes, [true], "capture/the keyboard is told")
 	var hub := _hub(sys)
-	PcCapture.begin(sys, mouse, "test")
-	_eq(sys.get_children().filter(func(n: Node) -> bool: return n is PcCaptureHub).size(), 1,
+	KeyboardCapture.begin(sys, mouse, "test")
+	_eq(sys.get_children().filter(func(n: Node) -> bool: return n is KeyboardCaptureHub).size(), 1,
 		"capture/a second holder shares the one hub")
-	PcCapture.end(sys, kb)
-	_ok(PcCapture.is_on(sys), "capture/it stays on while one device is still held")
-	PcCapture.end(sys, mouse)
-	_ok(not PcCapture.is_on(sys) and not PcCapture.any_on(), "capture/it ends with the last one let go")
+	KeyboardCapture.end(sys, kb)
+	_ok(KeyboardCapture.is_on(sys), "capture/it stays on while one device is still held")
+	KeyboardCapture.end(sys, mouse)
+	_ok(not KeyboardCapture.is_on(sys) and not KeyboardCapture.any_on(), "capture/it ends with the last one let go")
 	await get_tree().process_frame
 	_ok(not is_instance_valid(hub), "capture/the hub is freed")
 	_eq(kb.changes, [true, false], "capture/the keyboard is told it is over")
 
 	# exit() is the player's way out: it ends it for everyone and the devices stay held.
-	PcCapture.begin(sys, kb, "test")
-	PcCapture.begin(sys, mouse, "test")
-	PcCapture.exit(sys, "test")
-	_ok(not PcCapture.is_on(sys), "capture/exit ends it though both devices are still held")
+	KeyboardCapture.begin(sys, kb, "test")
+	KeyboardCapture.begin(sys, mouse, "test")
+	KeyboardCapture.exit(sys, "test")
+	_ok(not KeyboardCapture.is_on(sys), "capture/exit ends it though both devices are still held")
 	await get_tree().process_frame
 	_ok(_hub(sys) == null, "capture/exit frees the hub")
-	PcCapture.end(sys, kb)
-	PcCapture.end(sys, mouse)
-	_ok(not PcCapture.is_on(sys), "capture/the devices being put down afterwards changes nothing")
+	KeyboardCapture.end(sys, kb)
+	KeyboardCapture.end(sys, mouse)
+	_ok(not KeyboardCapture.is_on(sys), "capture/the devices being put down afterwards changes nothing")
 
 	# A device unplugged is forgotten.
-	PcCapture.unregister(sys, mouse, &"mouse")
-	_ok(PcCapture.mouse_of(sys) == null, "capture/an unplugged mouse is no longer found")
-	_eq(PcCapture.keyboard_of(sys), kb, "capture/the keyboard is still found")
+	KeyboardCapture.unregister(sys, mouse, &"mouse")
+	_ok(KeyboardCapture.mouse_of(sys) == null, "capture/an unplugged mouse is no longer found")
+	_eq(KeyboardCapture.keyboard_of(sys), kb, "capture/the keyboard is still found")
 	# A device freed while the capture is on: the last holder going ends it.
-	PcCapture.begin(sys, kb, "test")
+	KeyboardCapture.begin(sys, kb, "test")
 	kb.free()
-	PcCapture.end(sys, null) if false else null
-	PcCapture.exit(sys, "cleanup")
-	_ok(PcCapture.is_on(sys) == false, "capture/exit with a freed holder still ends it")
-	_ok(PcCapture.is_toggle_key(KEY_F3) and PcCapture.is_toggle_key(KEY_SCROLLLOCK)
-		and not PcCapture.is_toggle_key(KEY_A), "capture/F3 and Scroll Lock are the toggle keys")
+	KeyboardCapture.end(sys, null) if false else null
+	KeyboardCapture.exit(sys, "cleanup")
+	_ok(KeyboardCapture.is_on(sys) == false, "capture/exit with a freed holder still ends it")
+	_ok(KeyboardCapture.is_toggle_key(KEY_F3) and KeyboardCapture.is_toggle_key(KEY_SCROLLLOCK)
+		and not KeyboardCapture.is_toggle_key(KEY_A), "capture/F3 and Scroll Lock are the toggle keys")
 	# Aimed at, not held: a toggle key takes the keyboard and mouse of the computer it is plugged into.
 	var kb2 := FakeKeyboard.new()
 	add_child(kb2)
-	_ok(not PcCapture.aimed_toggle(sys, kb2, false, _ev(KEY_F3, true)), "aim/not aimed at, the toggle key does nothing")
-	_ok(not PcCapture.is_on(sys), "aim/and no capture began")
-	_ok(not PcCapture.aimed_toggle(sys, kb2, true, _ev(KEY_A, true)), "aim/aimed at, an ordinary key is not the toggle")
-	_ok(not PcCapture.aimed_toggle(sys, kb2, true, _ev(KEY_F3, false)), "aim/a key coming up is not the toggle")
+	_ok(not KeyboardCapture.aimed_toggle(sys, kb2, false, _ev(KEY_F3, true)), "aim/not aimed at, the toggle key does nothing")
+	_ok(not KeyboardCapture.is_on(sys), "aim/and no capture began")
+	_ok(not KeyboardCapture.aimed_toggle(sys, kb2, true, _ev(KEY_A, true)), "aim/aimed at, an ordinary key is not the toggle")
+	_ok(not KeyboardCapture.aimed_toggle(sys, kb2, true, _ev(KEY_F3, false)), "aim/a key coming up is not the toggle")
 	var echo := _ev(KEY_F3, true)
 	echo.echo = true
-	_ok(not PcCapture.aimed_toggle(sys, kb2, true, echo), "aim/an auto-repeat is not the toggle")
-	_ok(PcCapture.aimed_toggle(sys, kb2, true, _ev(KEY_F3, true)), "aim/aimed at, F3 gives the computer the keyboard and mouse")
-	_ok(PcCapture.is_on(sys), "aim/the capture is on with nothing picked up")
-	_ok(not PcCapture.aimed_toggle(sys, kb2, true, _ev(KEY_SCROLLLOCK, true)), "aim/a capture already running is the hub's: no second begin")
-	PcCapture.exit(sys, "cleanup")
-	_ok(PcCapture.aimed_toggle(sys, kb2, true, _ev(KEY_SCROLLLOCK, true)), "aim/Scroll Lock does it too")
-	PcCapture.exit(sys, "cleanup")
+	_ok(not KeyboardCapture.aimed_toggle(sys, kb2, true, echo), "aim/an auto-repeat is not the toggle")
+	_ok(KeyboardCapture.aimed_toggle(sys, kb2, true, _ev(KEY_F3, true)), "aim/aimed at, F3 gives the computer the keyboard and mouse")
+	_ok(KeyboardCapture.is_on(sys), "aim/the capture is on with nothing picked up")
+	_ok(not KeyboardCapture.aimed_toggle(sys, kb2, true, _ev(KEY_SCROLLLOCK, true)), "aim/a capture already running is the hub's: no second begin")
+	KeyboardCapture.exit(sys, "cleanup")
+	_ok(KeyboardCapture.aimed_toggle(sys, kb2, true, _ev(KEY_SCROLLLOCK, true)), "aim/Scroll Lock does it too")
+	KeyboardCapture.exit(sys, "cleanup")
 	# The crosshair on the PC itself (PhysicalKeyboard's desktop verb defers to this for a computer with a keyboard or mouse plugged in).
-	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/nothing plugged in: left to the keyboard binding")
-	PcCapture.register(sys, kb2, &"keyboard")
-	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_A, true)), "point/an ordinary key is not the toggle")
-	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, false)), "point/a key coming up is not the toggle")
-	_ok(PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)) and PcCapture.is_on(sys), "point/F3 on the PC with a keyboard plugged in captures keyboard and mouse")
-	_ok(not PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/a capture already running is the hub's")
+	sys.own_keys = false
+	_ok(not KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/no keys of its own, nothing plugged in: nothing to capture")
+	sys.own_keys = true
+	KeyboardCapture.register(sys, kb2, &"keyboard")
+	_ok(not KeyboardCapture.pointed_toggle(sys, _ev(KEY_A, true)), "point/an ordinary key is not the toggle")
+	_ok(not KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, false)), "point/a key coming up is not the toggle")
+	_ok(KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, true)) and KeyboardCapture.is_on(sys), "point/F3 on the PC with a keyboard plugged in captures keyboard and mouse")
+	_ok(not KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "point/a capture already running is the hub's")
 	_ok(PhysicalKeyboard.desktop_toggle(_ev(KEY_F3, true), null) == false, "point/no machine pointed at: nothing")
-	PcCapture.exit(sys, "cleanup")
+	KeyboardCapture.exit(sys, "cleanup")
 	# The long press of F3 is still the way out of a capture that F3 began: the starting key's own release is swallowed (not typed on the
 	# PC), a quick tap later is the PC's F3, and holding it for the ring lets go.
 	sys.keys.clear()
-	_ok(PcCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "hold/F3 pointed at begins the capture")
+	_ok(KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, true)), "hold/F3 pointed at begins the capture")
 	var hub0 := _hub(sys)
 	hub0._input(_ev(KEY_F3, false))
 	_eq(sys.keys.size(), 0, "hold/the key that began it comes up without reaching the PC")
-	_ok(PcCapture.is_on(sys), "hold/and the capture goes on")
+	_ok(KeyboardCapture.is_on(sys), "hold/and the capture goes on")
 	hub0._input(_ev(KEY_F3, true))
-	hub0._process(PcExitGesture.HOLD_SECONDS * 0.5)
-	_ok(PcCapture.is_on(sys), "hold/half the ring does not let go")
-	hub0._process(PcExitGesture.HOLD_SECONDS * 0.6)
-	_ok(not PcCapture.is_on(sys), "hold/F3 held for the ring lets go of the PC")
+	hub0._process(KeyboardExitGesture.HOLD_SECONDS * 0.5)
+	_ok(KeyboardCapture.is_on(sys), "hold/half the ring does not let go")
+	hub0._process(KeyboardExitGesture.HOLD_SECONDS * 0.6)
+	_ok(not KeyboardCapture.is_on(sys), "hold/F3 held for the ring lets go of the PC")
 	_ok(not PhysicalKeyboard.bound_to(sys), "point/no keyboard-only binding was made")
-	PcCapture.unregister(sys, kb2, &"keyboard")
+	KeyboardCapture.unregister(sys, kb2, &"keyboard")
+	# A machine whose keyboard is its own (the C64, the Amiga 500): aimed at with nothing plugged in, F3 captures it, it is its own
+	# holder, every key (F3 and WASD too) reaches its core, and the long press of F3 lets go, as for a keyboard object.
+	sys.keys.clear()
+	_ok(KeyboardCapture.eligible(sys) and KeyboardCapture.keyboard_of(sys) == null, "builtin/a machine with keys of its own is eligible bare")
+	_ok(KeyboardCapture.pointed_toggle(sys, _ev(KEY_F3, true)) and KeyboardCapture.is_on(sys), "builtin/F3 on it captures it")
+	var hub1 := _hub(sys)
+	hub1._input(_ev(KEY_F3, false))
+	hub1._input(_ev(KEY_W, true))
+	_eq(sys.last(), [KEY_W, true, KEY_W], "builtin/W is the machine's, not a step")
+	hub1._input(_ev(KEY_F3, true))
+	hub1._process(KeyboardExitGesture.HOLD_SECONDS * 1.1)
+	_ok(not KeyboardCapture.is_on(sys), "builtin/F3 held lets go of it")
+	_ok(not PhysicalKeyboard.bound_to(sys), "builtin/and no keyboard-only binding was made")
 	var plain := NotAComputer.new()
 	add_child(plain)
-	_ok(not PcCapture.aimed_toggle(plain, kb2, true, _ev(KEY_F3, true)), "aim/not on a machine that is not a computer")
+	_ok(not KeyboardCapture.aimed_toggle(plain, kb2, true, _ev(KEY_F3, true)), "aim/not on a machine with no keyboard, own or plugged in")
+	# Any machine with a keyboard OBJECT plugged in (not only a computer) takes the same capture.
+	KeyboardCapture.register(plain, kb2, &"keyboard")
+	_ok(KeyboardCapture.eligible(plain), "aim/a keyboard plugged into any machine makes it eligible")
+	_ok(KeyboardCapture.aimed_toggle(plain, kb2, true, _ev(KEY_F3, true)) and KeyboardCapture.is_on(plain), "aim/and F3 aimed at that keyboard captures it")
+	KeyboardCapture.exit(plain, "cleanup")
+	KeyboardCapture.unregister(plain, kb2, &"keyboard")
 	plain.queue_free()
 	kb2.queue_free()
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	sys.queue_free()
 	mouse.queue_free()
 	await get_tree().process_frame
@@ -413,17 +442,17 @@ func _ev(code: int, pressed: bool, right := false) -> InputEventKey:
 
 
 func _group_hub_keys() -> void:
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	var sys := _machine()
 	var holder := Node.new()
 	add_child(holder)
-	_ok(PcCapture.begin(sys, holder, "test"), "keys/a bare machine can be captured")
+	_ok(KeyboardCapture.begin(sys, holder, "test"), "keys/a bare machine can be captured")
 	var hub := _hub(sys)
 
 	hub._input(_ev(KEY_A, true))
 	_eq(sys.last(), [KEY_A, true, KEY_A], "keys/a letter reaches the machine, with its character")
 	hub._input(_ev(KEY_A, false))
-	hub._process(PcCaptureHub.KEY_DWELL + 0.01)
+	hub._process(KeyboardCaptureHub.KEY_DWELL + 0.01)
 	_eq(sys.last(), [KEY_A, false, KEY_A], "keys/and its release")
 	# WASD is the PC's, not the player's.
 	hub._input(_ev(KEY_W, true))
@@ -442,8 +471,8 @@ func _group_hub_keys() -> void:
 	_eq(sys.keys.size(), 0, "keys/Scroll Lock down is held back")
 	hub._input(_ev(KEY_SCROLLLOCK, false))
 	_eq(sys.keys, [[KEY_SCROLLLOCK, true, 0]], "keys/a quick Scroll Lock reaches the PC as a press")
-	_ok(PcCapture.is_on(sys), "keys/a quick Scroll Lock does not let go")
-	hub._process(PcExitGesture.TAP_SECONDS + 0.01)
+	_ok(KeyboardCapture.is_on(sys), "keys/a quick Scroll Lock does not let go")
+	hub._process(KeyboardExitGesture.TAP_SECONDS + 0.01)
 	_eq(sys.last(), [KEY_SCROLLLOCK, false, 0], "keys/the tap is released a moment later")
 
 	# Scroll Lock held: the ring, then out.
@@ -452,32 +481,32 @@ func _group_hub_keys() -> void:
 	add_child(reticle)
 	hub._input(_ev(KEY_SCROLLLOCK, true))
 	hub._process(0.5)
-	_ok(PcCapture.exit_progress() > 0.4, "keys/the ring reaches the crosshair (%.2f)" % PcCapture.exit_progress())
+	_ok(KeyboardCapture.exit_progress() > 0.4, "keys/the ring reaches the crosshair (%.2f)" % KeyboardCapture.exit_progress())
 	hub._process(0.6)
-	_ok(not PcCapture.is_on(sys), "keys/a held Scroll Lock lets go of the PC")
-	_eq(PcCapture.exit_progress(), 0.0, "keys/the ring is gone after it")
+	_ok(not KeyboardCapture.is_on(sys), "keys/a held Scroll Lock lets go of the PC")
+	_eq(KeyboardCapture.exit_progress(), 0.0, "keys/the ring is gone after it")
 	_ok(reticle.last > 0.4 and reticle.last_call == 0.0, "keys/the crosshair's ring is told to go too, not left filled (was %.2f, last word %.2f)" % [reticle.last, reticle.last_call])
 	reticle.queue_free()
 	await get_tree().process_frame
 
 	# Ctrl+Alt out.
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.begin(sys, holder, "test")
 	hub = _hub(sys)
 	hub._input(_ev(KEY_CTRL, true))
 	hub._input(_ev(KEY_ALT, true))
 	hub._input(_ev(KEY_ALT, false))
-	_ok(not PcCapture.is_on(sys), "keys/Ctrl+Alt lets go of the PC")
+	_ok(not KeyboardCapture.is_on(sys), "keys/Ctrl+Alt lets go of the PC")
 	await get_tree().process_frame
 
 	# Whatever the PC saw go down is let go of at the end (a key held while Scroll Lock is held).
 	sys.keys.clear()
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.begin(sys, holder, "test")
 	hub = _hub(sys)
 	hub._input(_ev(KEY_SHIFT, true))
 	hub._input(_ev(KEY_D, true))
 	hub._input(_ev(KEY_SCROLLLOCK, true))
 	hub._process(1.1)
-	_ok(not PcCapture.is_on(sys), "keys/Scroll Lock held with keys down still lets go")
+	_ok(not KeyboardCapture.is_on(sys), "keys/Scroll Lock held with keys down still lets go")
 	var downs := sys.keys.filter(func(k: Array) -> bool: return k[1]).map(func(k: Array) -> int: return k[0])
 	var ups := sys.keys.filter(func(k: Array) -> bool: return not k[1]).map(func(k: Array) -> int: return k[0])
 	_eq(downs.size(), 2, "keys/two keys went down in the PC")
@@ -488,21 +517,21 @@ func _group_hub_keys() -> void:
 	# A plugged keyboard types the keys instead, and is told to let go.
 	var kb := FakeKeyboard.new()
 	add_child(kb)
-	PcCapture.register(sys, kb, &"keyboard")
+	KeyboardCapture.register(sys, kb, &"keyboard")
 	sys.keys.clear()
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.begin(sys, holder, "test")
 	hub = _hub(sys)
 	hub._input(_ev(KEY_Q, true))
 	_eq(kb.typed, [[KEY_Q, true]], "keys/a plugged-in keyboard types the key (its caps sink)")
 	_eq(sys.keys.size(), 0, "keys/and the machine is not also told directly")
-	PcCapture.exit(sys, "test")
+	KeyboardCapture.exit(sys, "test")
 	_ok(kb.released >= 1, "keys/the keyboard lets go of its keys when the capture ends")
 	await get_tree().process_frame
 
 	# A suspended capture (TypingGuard: a text field has focus) lets the keys through.
-	PcCapture.clear()
-	PcCapture.register(sys, kb, &"keyboard")
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.clear()
+	KeyboardCapture.register(sys, kb, &"keyboard")
+	KeyboardCapture.begin(sys, holder, "test")
 	hub = _hub(sys)
 	kb.typed.clear()
 	ScrollLockCapture.set_suspended(true)
@@ -510,7 +539,7 @@ func _group_hub_keys() -> void:
 	ScrollLockCapture.set_suspended(false)
 	_eq(kb.typed.size(), 0, "keys/a focused text field keeps its typing while the capture is suspended")
 
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	kb.queue_free()
 	holder.queue_free()
 	sys.queue_free()
@@ -533,14 +562,14 @@ func _click(index: int, pressed: bool) -> InputEventMouseButton:
 
 
 func _group_hub_mouse() -> void:
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	var sys := _machine()
 	var holder := Node.new()
 	add_child(holder)
 	var mouse := FakeMouse.new()
 	add_child(mouse)
-	PcCapture.register(sys, mouse, &"mouse")
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.register(sys, mouse, &"mouse")
+	KeyboardCapture.begin(sys, holder, "test")
 	var hub := _hub(sys)
 
 	hub._input(_motion(Vector2(3, -2)))
@@ -574,7 +603,7 @@ func _group_hub_mouse() -> void:
 	hub._input(_click(MOUSE_BUTTON_LEFT, true))
 	hub._input(_click(MOUSE_BUTTON_LEFT, false))
 	hub._input(_ev(KEY_ALT, false))
-	_ok(PcCapture.is_on(sys), "mouse/Ctrl+Alt with a click between is the PC's (Ctrl+Alt+click)")
+	_ok(KeyboardCapture.is_on(sys), "mouse/Ctrl+Alt with a click between is the PC's (Ctrl+Alt+click)")
 	hub._input(_ev(KEY_CTRL, false))
 
 	# Not armed: a button held when the capture began belongs to the hand until it comes up.
@@ -587,12 +616,12 @@ func _group_hub_mouse() -> void:
 	_eq(mouse.motion, Vector2(5, 5), "mouse/it is taken once no button is down any more")
 
 	# No mouse plugged in: the pointer is the player's, to look round with.
-	PcCapture.unregister(sys, mouse, &"mouse")
+	KeyboardCapture.unregister(sys, mouse, &"mouse")
 	mouse.motion = Vector2.ZERO
 	hub._input(_motion(Vector2(9, 9)))
 	_eq(mouse.motion, Vector2.ZERO, "mouse/with no mouse plugged in nothing goes to the PC")
 
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	mouse.queue_free()
 	holder.queue_free()
 	sys.queue_free()
@@ -606,30 +635,30 @@ func _group_real_mouse() -> void:
 	add_child(mouse)
 	await get_tree().process_frame
 	_eq(mouse._poll_buttons(), 0, "realmouse/nothing is down on a mouse nobody holds")
-	mouse.pc_capture_changed(true)
-	mouse.pc_set_button(RetroMouse.MOUSE_BTN_LEFT, true)
+	mouse.keyboard_capture_changed(true)
+	mouse.capture_set_button(RetroMouse.MOUSE_BTN_LEFT, true)
 	_eq(mouse._poll_buttons(), RetroMouse.MOUSE_BTN_LEFT, "realmouse/a captured mouse reports the real left button")
-	mouse.pc_set_button(RetroMouse.MOUSE_BTN_LEFT, false)
+	mouse.capture_set_button(RetroMouse.MOUSE_BTN_LEFT, false)
 	_eq(mouse._poll_buttons(), 0, "realmouse/and its release")
-	mouse.pc_wheel(1)
+	mouse.capture_wheel(1)
 	_eq(mouse._poll_buttons(), RetroMouse.WHEEL_UP_BIT, "realmouse/a wheel notch up is the core's wheel-up bit")
 	mouse._poll_buttons()
 	_eq(mouse._poll_buttons(), 0, "realmouse/a notch lasts a couple of frames, not for ever")
-	mouse.pc_wheel(-1)
+	mouse.capture_wheel(-1)
 	_eq(mouse._poll_buttons(), RetroMouse.WHEEL_DOWN_BIT, "realmouse/a notch down is the wheel-down bit")
-	mouse.pc_raw_motion(Vector2(7, -3))
+	mouse.capture_raw_motion(Vector2(7, -3))
 	_eq(mouse._pc_motion, Vector2(7, -3), "realmouse/raw counts are kept for the next report")
-	mouse.pc_capture_changed(false)
+	mouse.keyboard_capture_changed(false)
 	_eq(mouse._pc_motion, Vector2.ZERO, "realmouse/a capture ending drops what was pending")
-	mouse.pc_set_button(RetroMouse.MOUSE_BTN_RIGHT, true)
+	mouse.capture_set_button(RetroMouse.MOUSE_BTN_RIGHT, true)
 	_eq(mouse._poll_buttons(), 0, "realmouse/with no capture the real buttons are not read")
 	# The held hint teaches the way out once it is on a computer, and drops it off one.
 	var hint := HeldHint.new()
 	add_child(hint)
-	PcCapture.dress_hint(hint, [&"capture"])
+	KeyboardCapture.dress_hint(hint, [&"capture"])
 	var ids := hint._rows.map(func(r: Array) -> StringName: return r[0])
 	_ok(ids.has(&"pc_exit_hold") and ids.has(&"pc_exit_chord"), "realmouse/the hint names the hold and the chord")
-	PcCapture.undress_hint(hint)
+	KeyboardCapture.undress_hint(hint)
 	ids = hint._rows.map(func(r: Array) -> StringName: return r[0])
 	_ok(not ids.has(&"pc_exit_hold") and not ids.has(&"pc_exit_chord"), "realmouse/and takes them off again")
 	hint.queue_free()
@@ -735,8 +764,8 @@ func _group_desk() -> void:
 	mouse._desk_follow(Vector2(-240, 0), 0.016)
 	_ok(mouse._desk_travel.x < 0.0, "desk/and comes back the other way (%s)" % mouse._desk_travel.x)
 	# The core's counts are what they were.
-	mouse.pc_capture_changed(true)
-	mouse.pc_raw_motion(Vector2(30, -12))
+	mouse.keyboard_capture_changed(true)
+	mouse.capture_raw_motion(Vector2(30, -12))
 	_eq(mouse._pc_motion, Vector2(30, -12), "desk/the counts the core gets are untouched")
 	# Switched off in the options: it stays under the hand.
 	var was := AppPrefs.pc_mouse_desk_travel
@@ -769,23 +798,23 @@ func _pad_read() -> Dictionary:
 func _group_pad() -> void:
 	var was := AppPrefs.pc_pad_mouse
 	AppPrefs.pc_pad_mouse = "left"
-	_eq(PcCaptureHub.pad_counts({}, 0.1), Vector2.ZERO, "pad/a pad at rest points nowhere")
-	_eq(PcCaptureHub.pad_counts({"lx": 0.1, "ly": -0.1}, 0.1), Vector2.ZERO, "pad/a stick inside its dead zone points nowhere")
-	var full := PcCaptureHub.pad_counts({"lx": 1.0}, 0.1)
-	_ok(absf(full.x - PcCaptureHub.PAD_POINTER_SPEED * 0.1) < 0.01 and full.y == 0.0, "pad/the left stick at full tilt is the pointer speed (%s)" % full)
-	_ok(PcCaptureHub.pad_counts({"ly": 1.0}, 0.1).y > 0.0, "pad/stick down is the pointer down")
-	_eq(PcCaptureHub.pad_counts({"rx": 1.0}, 0.1), Vector2.ZERO, "pad/the right stick looks, it does not point")
-	_ok(PcCaptureHub.pad_counts({"rx": 1.0, "lb": true}, 0.1).x > 0.0, "pad/with LB the right stick points too")
-	_ok(PcCaptureHub.pad_counts({"lx": 1.0, "rx": 1.0, "lb": true}, 0.1).length() <= PcCaptureHub.PAD_POINTER_SPEED * 0.1 + 0.01, "pad/both sticks together are no faster than one")
+	_eq(KeyboardCaptureHub.pad_counts({}, 0.1), Vector2.ZERO, "pad/a pad at rest points nowhere")
+	_eq(KeyboardCaptureHub.pad_counts({"lx": 0.1, "ly": -0.1}, 0.1), Vector2.ZERO, "pad/a stick inside its dead zone points nowhere")
+	var full := KeyboardCaptureHub.pad_counts({"lx": 1.0}, 0.1)
+	_ok(absf(full.x - KeyboardCaptureHub.PAD_POINTER_SPEED * 0.1) < 0.01 and full.y == 0.0, "pad/the left stick at full tilt is the pointer speed (%s)" % full)
+	_ok(KeyboardCaptureHub.pad_counts({"ly": 1.0}, 0.1).y > 0.0, "pad/stick down is the pointer down")
+	_eq(KeyboardCaptureHub.pad_counts({"rx": 1.0}, 0.1), Vector2.ZERO, "pad/the right stick looks, it does not point")
+	_ok(KeyboardCaptureHub.pad_counts({"rx": 1.0, "lb": true}, 0.1).x > 0.0, "pad/with LB the right stick points too")
+	_ok(KeyboardCaptureHub.pad_counts({"lx": 1.0, "rx": 1.0, "lb": true}, 0.1).length() <= KeyboardCaptureHub.PAD_POINTER_SPEED * 0.1 + 0.01, "pad/both sticks together are no faster than one")
 
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	var sys := _machine()
 	var holder := Node.new()
 	add_child(holder)
 	var mouse := FakeMouse.new()
 	add_child(mouse)
-	PcCapture.register(sys, mouse, &"mouse")
-	PcCapture.begin(sys, holder, "test")
+	KeyboardCapture.register(sys, mouse, &"mouse")
+	KeyboardCapture.begin(sys, holder, "test")
 	var hub := _hub(sys)
 	hub.pad_source = _pad_read
 	_pad_state = {"lx": 1.0, "rt": 1.0}
@@ -828,15 +857,15 @@ func _group_pad() -> void:
 	_eq(_app_prefs_round_trip({"pc_pad_mouse": "off"}).get("pc_pad_mouse"), "off", "pad/the choice is saved and loaded")
 	_eq(_app_prefs_round_trip({"pc_pad_mouse": "sideways"}).get("pc_pad_mouse"), "left", "pad/an unknown choice loads as left")
 
-	_ok(PcCaptureHub.wants_system_keyboard(true, true, true), "pad/the headset's keyboard comes up on a headset")
-	_ok(not PcCaptureHub.wants_system_keyboard(true, false, true), "pad/not on a desktop")
-	_ok(not PcCaptureHub.wants_system_keyboard(false, true, true), "pad/not where the platform has none")
-	_ok(not PcCaptureHub.wants_system_keyboard(true, true, false), "pad/not when the player turned it off")
+	_ok(KeyboardCaptureHub.wants_system_keyboard(true, true, true), "pad/the headset's keyboard comes up on a headset")
+	_ok(not KeyboardCaptureHub.wants_system_keyboard(true, false, true), "pad/not on a desktop")
+	_ok(not KeyboardCaptureHub.wants_system_keyboard(false, true, true), "pad/not where the platform has none")
+	_ok(not KeyboardCaptureHub.wants_system_keyboard(true, true, false), "pad/not when the player turned it off")
 	_eq(_app_prefs_default("pc_system_keyboard"), true, "pad/the headset keyboard is on by default")
 	_eq(_app_prefs_round_trip({"pc_system_keyboard": false}).get("pc_system_keyboard"), false, "pad/and saved and loaded")
 
 	AppPrefs.pc_pad_mouse = was
-	PcCapture.clear()
+	KeyboardCapture.clear()
 	mouse.queue_free()
 	holder.queue_free()
 	sys.queue_free()

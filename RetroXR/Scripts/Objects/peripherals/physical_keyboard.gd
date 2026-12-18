@@ -29,8 +29,9 @@
 ##
 ## ── On a desktop: point and press F3 / Scroll Lock ──────────────────────────────
 ## Pointing the crosshair at a machine that offers the row (offered_for) and pressing F3 or Scroll Lock
-## (ScrollLockCapture.TOGGLE_KEYS) binds it, as the row does; pressing it again on the bound machine
-## unbinds it. The press is heard by the DesktopKeyboardBind autoload (physical_keyboard_desktop.gd),
+## (ScrollLockCapture.TOGGLE_KEYS) hands it the real keyboard through KeyboardCapture, the one system every
+## keyboard uses on a desktop (every key, hold F3 to let go, Alt to look); a machine bound from its menu
+## is unbound by it. The press is heard by the DesktopKeyboardBind autoload (physical_keyboard_desktop.gd),
 ## which also puts a row on the machine's HeldHint while it is pointed at. What is pointed at is the
 ## Tab menu's object (InteractionResolver.options_host) when that is such a machine: a mod's computer
 ## works as the game's own do. A held device that could capture the keys (ScrollLockCapture.any_eligible)
@@ -168,15 +169,9 @@ static func in_xr(from: Node) -> bool:
 
 
 ## Whether a machine's menu offers "Physical Keyboard": a home computer (SystemInfo `computer`) or a
-## model with keys of its own (RetroSystemModel.builtin_keyboard), in a headset or on a desktop.
+## model with keys of its own (RetroSystemModel.has_keyboard), in a headset or on a desktop.
 static func offered_for(sys: RetroSystem) -> bool:
-	if sys == null:
-		return false
-	var info := SystemInfo.for_system(sys.systemid)
-	if info != null and info.computer:
-		return true
-	var model := sys.get_model()
-	return model != null and model.builtin_keyboard()
+	return sys != null and sys.has_keyboard()
 
 
 # ── Live ──────────────────────────────────────────────────────────────────────
@@ -188,7 +183,7 @@ func is_live() -> bool:
 ## Whether keys should go to the target right now (see the header).
 func _want_live() -> bool:
 	return is_inside_tree() and not ScrollLockCapture.is_suspended() \
-		and not ScrollLockCapture.any_active() and not PcCapture.any_on() and _target_ready()
+		and not ScrollLockCapture.any_active() and not KeyboardCapture.any_on() and _target_ready()
 
 
 func _target_ready() -> bool:
@@ -347,10 +342,15 @@ static func desktop_toggle(key: InputEventKey, pointed: RetroSystem) -> bool:
 		return false
 	if not key.is_pressed() or key.is_echo():
 		return true
-	# A PC with its keyboard or mouse plugged in is given both (PcCapture): a keyboard alone cannot drive Windows.
-	if not bound_to(pointed) and PcCapture.pointed_toggle(pointed, key):
+	# Every machine with a keyboard (its own, or one plugged in) is captured, as a keyboard object is (KeyboardCapture):
+	# every key is its, hold F3 to let go, Alt to look, and its mouse too when one is plugged in. The binding stays the
+	# menu's (and a headset's) verb; F3 on a machine bound from its menu still unbinds it.
+	if not bound_to(pointed) and KeyboardCapture.pointed_toggle(pointed, key):
+		var on := refresh_hint(pointed)
+		if on != null and not pointed.is_picked_up():
+			on.show_unheld()
 		return true
-	if PcCapture.is_on(pointed):
+	if KeyboardCapture.is_on(pointed):
 		return true
 	if bound_to(pointed):
 		print("[Keyboard] %s pointed at, %s -- unbinding" % [of(pointed).label, OS.get_keycode_string(key.keycode)])
@@ -372,8 +372,13 @@ static func refresh_hint(sys: RetroSystem) -> HeldHint:
 		return null
 	hint.remove_row(ROW_BIND)
 	hint.remove_row(ROW_UNBIND)
+	KeyboardCapture.undress_hint(hint)
 	var pk := of(sys)
-	if pk == null:
+	if pk == null and KeyboardCapture.is_on(sys):
+		KeyboardCapture.dress_hint(hint)
+	elif pk == null and KeyboardCapture.eligible(sys):
+		hint.add_row(ROW_BIND, HeldHint.PLATFORM_DESKTOP, HINT_GLYPHS, "or F3 — type on it (hold F3 to let go)")
+	elif pk == null:
 		hint.add_row(ROW_BIND, HeldHint.PLATFORM_DESKTOP, HINT_GLYPHS, "or F3 — bind keyboard")
 	else:
 		var f3 := InputEventKey.new()

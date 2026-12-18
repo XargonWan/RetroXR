@@ -4874,11 +4874,22 @@ func reannounce_port(i: int) -> void:
 	_ports.reannounce_port(i)
 
 
-## Whether this is a home computer (DOS, Windows, Amiga...): SystemPorts' answer, asked of the machine BY NAME because PcCapture
+## Whether this is a home computer (DOS, Windows, Amiga...): SystemPorts' answer, asked of the machine BY NAME because KeyboardCapture
 ## (the keyboard and mouse passthrough) does. It was only on the ports node, so `has_method("is_computer")` was false on every real
 ## machine and no PC ever took the real keyboard and mouse, by grab or by aim: only the suite's fake machines said yes.
 func is_computer() -> bool:
 	return _ports != null and _ports.is_computer()
+
+
+## Whether the machine itself has keys the player can type on: a home computer (SystemInfo `computer`: the C64's, the Amiga's
+## case, a PC's) or a model with a keyboard of its own (RetroSystemModel.has_keyboard: the Odyssey 2's membrane). Such a machine
+## takes the real keyboard the way a keyboard object does (KeyboardCapture: F3 on it, hold F3 to let go, Alt to look), and its
+## menu offers the "Physical Keyboard" binding. A keyboard OBJECT plugged in answers has_keyboard() itself.
+func has_keyboard() -> bool:
+	if is_computer():
+		return true
+	var model := get_model()
+	return model != null and model.has_keyboard()
 
 
 ## The id the RUNNING core understands for a peripheral -- see

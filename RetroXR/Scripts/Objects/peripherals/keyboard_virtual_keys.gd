@@ -1,4 +1,4 @@
-## PcVirtualKeys — what a virtual keyboard's key events mean to a PC (docs/dev/pc.md, Phase 2).
+## KeyboardVirtualKeys — what a virtual keyboard's key events mean to a machine (docs/dev/pc.md, Phase 2).
 ##
 ## A keyboard that is not a keyboard (the Quest's system keyboard, an IME, a remote desktop's text box) sends
 ## each character as an InputEventKey with a `unicode` and NO keycode, so `GodotKeyToRetroKey` has nothing to
@@ -7,7 +7,7 @@
 ## A real event (a keycode, or a physical keycode) is returned as it is.
 ##
 ## Pure functions over events: no node, nothing in the tree.
-class_name PcVirtualKeys
+class_name KeyboardVirtualKeys
 extends RefCounted
 
 ## US layout: the character a shifted key makes -> the key it is on (RETRO_KEYBOARD.SHIFT_MAP's inverse).

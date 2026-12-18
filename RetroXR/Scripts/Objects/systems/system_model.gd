@@ -154,9 +154,10 @@ func core_key_chord(_retrok: int) -> Array[int]:
 
 
 ## True for hardware with a keyboard of its own (the Odyssey 2's membrane, a home computer's
-## case): the machine's menu then offers "Physical Keyboard", to type on it with the player's real
-## one. A SystemInfo `computer` system offers it whatever its model says.
-func builtin_keyboard() -> bool:
+## case): the machine takes the player's real keyboard like any keyboard object (KeyboardCapture on a
+## desktop, the "Physical Keyboard" binding in its menu). A SystemInfo `computer` system has one
+## whatever its model says (RetroSystem.has_keyboard).
+func has_keyboard() -> bool:
 	return false
 
 

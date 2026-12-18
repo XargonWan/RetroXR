@@ -1,23 +1,23 @@
-## PcCaptureHub — the node that reads the real keyboard and mouse for a captured PC.
+## KeyboardCaptureHub — the node that reads the real keyboard and mouse for a captured machine (any with a keyboard).
 ##
-## Made by PcCapture.begin as a child of the PC and freed when the capture ends. It reads `_input`,
+## Made by KeyboardCapture.begin as a child of the machine and freed when the capture ends. It reads `_input`,
 ## ahead of everything that reads `_unhandled_input` (the desktop hand's clicks and wheel, the
 ## mouse-look, the menus' shortcuts), and consumes what it takes, so none of those see it. WASD is
 ## not an event (the walking providers poll the Input singleton), so walking is blocked through
 ## LocomotionManager for as long as the hub lives.
 ##
-## Keys go to the keyboard plugged into the PC when there is one (its caps sink as typed) and
+## Keys go to the keyboard plugged into the machine when there is one (its caps sink as typed) and
 ## straight to the machine when there is none; the mouse's motion, buttons and wheel go to the
 ## mouse plugged in, and are left alone, look and clicks included, when there is none to take them.
-## Scroll Lock held and the chord are the way out (PcExitGesture). A mouse button held when the capture starts (the
+## Scroll Lock held and the chord are the way out (KeyboardExitGesture). A mouse button held when the capture starts (the
 ## click that picked the device up) is let through until it comes up, so the hand sees its own release.
-class_name PcCaptureHub
+class_name KeyboardCaptureHub
 extends Node
 
-const NODE_NAME := "PcCaptureHub"
+const NODE_NAME := "KeyboardCaptureHub"
 
 var system: Node = null
-var gesture := PcExitGesture.new()
+var gesture := KeyboardExitGesture.new()
 
 var _armed := false
 var _loco: LocomotionManager = null
@@ -26,7 +26,7 @@ var _down: Dictionary = {}
 ## Scroll Lock taps held back and now down for the core: [{event, left}]
 var _taps: Array[Dictionary] = []
 var _last_ring := -1.0
-## When each key went down (msec, by PcCaptureHub.key_id), so a key let go too soon is held for its dwell.
+## When each key went down (msec, by KeyboardCaptureHub.key_id), so a key let go too soon is held for its dwell.
 var _down_at: Dictionary = {}
 
 ## A key stays down at least this long on the board (seconds): a virtual keyboard sends the press and the
@@ -37,7 +37,7 @@ const KEY_DWELL := 0.08
 const PAD_POINTER_SPEED := 900.0
 ## Tests: the pad's state in place of the real one, as {lx, ly, rx, ry, lt, rt, lb}; empty = read the pad.
 var pad_source: Callable = Callable()
-## Alt is down: the real mouse's motion is the player's look, not the PC's pointer (the Alt key itself still reaches the PC).
+## Alt is down: the real mouse's motion is the player's look, not the machine's pointer (the Alt key itself still reaches the machine).
 var _alt_down := false
 var _system_keyboard := false
 var _pad_left := false
@@ -46,13 +46,13 @@ var _pad_right := false
 
 func _ready() -> void:
 	gesture.hold_enabled = AppPrefs.pc_exit_hold
-	gesture.chord = PcExitGesture.chord_from_name(AppPrefs.pc_exit_chord)
+	gesture.chord = KeyboardExitGesture.chord_from_name(AppPrefs.pc_exit_chord)
 	_armed = not _button_down()
 	_find_locomotion.call_deferred()
 	_show_system_keyboard()
-	print("[PcCapture] hub up on %s: hold Scroll Lock %s, chord %s, mouse %s, pad pointer %s" % [system.name,
+	print("[KeyboardCapture] hub up on %s: hold Scroll Lock %s, chord %s, mouse %s, pad pointer %s" % [system.name,
 		"on" if gesture.hold_enabled else "off", AppPrefs.pc_exit_chord,
-		"taken" if PcCapture.mouse_of(system) != null else "not plugged in (left to the player)",
+		"taken" if KeyboardCapture.mouse_of(system) != null else "not plugged in (left to the player)",
 		AppPrefs.pc_pad_mouse])
 
 
@@ -69,14 +69,14 @@ func _input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if not _armed and not _button_down():
 		_armed = true
-	if gesture.update(delta) == PcExitGesture.Out.EXIT:
-		PcCapture.exit(system, "Scroll Lock held")
+	if gesture.update(delta) == KeyboardExitGesture.Out.EXIT:
+		KeyboardCapture.exit(system, "Scroll Lock held")
 		return
 	_pad_pointer(delta)
 	var ring := gesture.progress()
 	if not is_equal_approx(ring, _last_ring):
 		_last_ring = ring
-		PcCapture.set_exit_progress(ring)
+		KeyboardCapture.set_exit_progress(ring)
 		get_tree().call_group("desktop_reticle", "set_hold_progress", ring)
 	for tap: Dictionary in _taps.duplicate():
 		tap["left"] = float(tap["left"]) - delta
@@ -95,14 +95,14 @@ func _exit_tree() -> void:
 	_hide_system_keyboard()
 	if _loco != null:
 		_loco.set_block(_block_owner(), LocomotionManager.CHANNEL_DESKTOP_MOVE, false)
-	if PcCapture.exit_progress() > 0.0:
-		PcCapture.set_exit_progress(0.0)
+	if KeyboardCapture.exit_progress() > 0.0:
+		KeyboardCapture.set_exit_progress(0.0)
 		get_tree().call_group("desktop_reticle", "set_hold_progress", 0.0)
 
 
-## The headset's overlay keyboard (Meta's, through Godot's Android keyboard) comes up while a PC has the keyboard,
+## The headset's overlay keyboard (Meta's, through Godot's Android keyboard) comes up while a machine has the keyboard,
 ## for a player with no keyboard to hand: what it types arrives as keys with a character and no keycode
-## (PcVirtualKeys). Whether it should: pure, so the rule is testable.
+## (KeyboardVirtualKeys). Whether it should: pure, so the rule is testable.
 static func wants_system_keyboard(has_virtual: bool, is_android: bool, pref: bool) -> bool:
 	return has_virtual and is_android and pref
 
@@ -114,7 +114,7 @@ func _show_system_keyboard() -> void:
 		return
 	DisplayServer.virtual_keyboard_show("", Rect2(), DisplayServer.KEYBOARD_TYPE_DEFAULT)
 	_system_keyboard = true
-	print("[PcCapture] %s: the system keyboard is up (type on it; keys without a keycode are mapped to a US layout)" % system.name)
+	print("[KeyboardCapture] %s: the system keyboard is up (type on it; keys without a keycode are mapped to a US layout)" % system.name)
 
 
 func _hide_system_keyboard() -> void:
@@ -122,7 +122,7 @@ func _hide_system_keyboard() -> void:
 		return
 	_system_keyboard = false
 	DisplayServer.virtual_keyboard_hide()
-	print("[PcCapture] the system keyboard is put away")
+	print("[KeyboardCapture] the system keyboard is put away")
 
 
 ## Let go of every key this hub pressed on its own and any Scroll Lock tap still down, and forget the gesture.
@@ -135,9 +135,9 @@ func release_all() -> void:
 	_taps.clear()
 	_down_at.clear()
 	_pad_release()
-	var kb := PcCapture.keyboard_of(system)
-	if kb != null and kb.has_method("pc_release_keys"):
-		kb.call("pc_release_keys")
+	var kb := KeyboardCapture.keyboard_of(system)
+	if kb != null and kb.has_method("capture_release_keys"):
+		kb.call("capture_release_keys")
 	gesture.reset()
 	_alt_down = false
 	_last_ring = -1.0
@@ -150,28 +150,28 @@ func _on_key(ev: InputEventKey) -> void:
 	if ev.keycode == KEY_ALT:
 		_alt_down = ev.pressed
 	match gesture.key(ev.keycode, ev.pressed, ev.location == KEY_LOCATION_RIGHT):
-		PcExitGesture.Out.FORWARD:
-			for e: InputEventKey in PcVirtualKeys.expand(ev):
+		KeyboardExitGesture.Out.FORWARD:
+			for e: InputEventKey in KeyboardVirtualKeys.expand(ev):
 				_deliver(e)
-			if PcVirtualKeys.is_virtual(ev) and PcVirtualKeys.expand(ev).is_empty():
-				print("[PcCapture] virtual key U+%04X has no key on a US layout: not typed" % ev.unicode)
-		PcExitGesture.Out.TAP:
-			# Scroll Lock came up before the ring filled: it was a key for the PC after all.
+			if KeyboardVirtualKeys.is_virtual(ev) and KeyboardVirtualKeys.expand(ev).is_empty():
+				print("[KeyboardCapture] virtual key U+%04X has no key on a US layout: not typed" % ev.unicode)
+		KeyboardExitGesture.Out.TAP:
+			# Scroll Lock came up before the ring filled: it was a key for the machine after all.
 			var press := ev.duplicate() as InputEventKey
 			press.pressed = true
 			_send(press, true)
 			var release := ev.duplicate() as InputEventKey
 			release.pressed = false
-			_taps.append({"event": release, "left": PcExitGesture.TAP_SECONDS})
-		PcExitGesture.Out.EXIT:
-			PcCapture.exit(system, "chord")
+			_taps.append({"event": release, "left": KeyboardExitGesture.TAP_SECONDS})
+		KeyboardExitGesture.Out.EXIT:
+			KeyboardCapture.exit(system, "chord")
 
 
 func _on_mouse(event: InputEvent) -> void:
-	# Alt held: the mouse looks round the room instead of moving the PC's pointer (nothing is sent, nothing is taken from the look).
+	# Alt held: the mouse looks round the room instead of moving the machine's pointer (nothing is sent, nothing is taken from the look).
 	if _alt_down and event is InputEventMouseMotion:
 		return
-	var mouse := PcCapture.mouse_of(system)
+	var mouse := KeyboardCapture.mouse_of(system)
 	if mouse == null or not _armed:
 		return
 	if event.device == DesktopPadService.SYNTH_DEVICE and _pad_owns_pointer():
@@ -188,7 +188,7 @@ func _on_mouse(event: InputEvent) -> void:
 			return
 	var motion := event as InputEventMouseMotion
 	if motion != null:
-		mouse.call("pc_raw_motion", motion.relative)
+		mouse.call("capture_raw_motion", motion.relative)
 		get_viewport().set_input_as_handled()
 		return
 	var button := event as InputEventMouseButton
@@ -196,25 +196,25 @@ func _on_mouse(event: InputEvent) -> void:
 		gesture.other_input()
 	match button.button_index:
 		MOUSE_BUTTON_LEFT:
-			mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_LEFT, button.pressed)
+			mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_LEFT, button.pressed)
 		MOUSE_BUTTON_RIGHT:
-			mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_RIGHT, button.pressed)
+			mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_RIGHT, button.pressed)
 		MOUSE_BUTTON_MIDDLE:
-			mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_MIDDLE, button.pressed)
+			mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_MIDDLE, button.pressed)
 		MOUSE_BUTTON_WHEEL_UP:
 			if button.pressed:
-				mouse.call("pc_wheel", 1)
+				mouse.call("capture_wheel", 1)
 		MOUSE_BUTTON_WHEEL_DOWN:
 			if button.pressed:
-				mouse.call("pc_wheel", -1)
+				mouse.call("capture_wheel", -1)
 		_:
 			return
 	get_viewport().set_input_as_handled()
 
 
-## The pad moves the PC's pointer with its left stick, clicks with its triggers (RT left, LT right) and keeps
+## The pad moves the machine's pointer with its left stick, clicks with its triggers (RT left, LT right) and keeps
 ## the look on the right stick; holding LB lends it the right stick as well. Off: the pad's own mouse events
-## (right stick, RT, LT) reach the PC as the mouse's, as they did.
+## (right stick, RT, LT) reach the machine as the mouse's, as they did.
 func _pad_owns_pointer() -> bool:
 	return AppPrefs.pc_pad_mouse == "left" and _pad_device() >= 0
 
@@ -251,34 +251,34 @@ func _pad_pointer(delta: float) -> void:
 	if not _armed or not _pad_owns_pointer():
 		_pad_release()
 		return
-	var mouse := PcCapture.mouse_of(system)
+	var mouse := KeyboardCapture.mouse_of(system)
 	if mouse == null:
 		return
 	var state := _pad_state()
 	var counts := pad_counts(state, delta)
 	if counts != Vector2.ZERO:
-		mouse.call("pc_raw_motion", counts)
+		mouse.call("capture_raw_motion", counts)
 		gesture.other_input()
 	var left := DesktopPadService._trigger(_pad_left, float(state.get("rt", 0.0)))
 	var right := DesktopPadService._trigger(_pad_right, float(state.get("lt", 0.0)))
 	if left != _pad_left:
 		_pad_left = left
-		mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_LEFT, left)
+		mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_LEFT, left)
 	if right != _pad_right:
 		_pad_right = right
-		mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_RIGHT, right)
+		mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_RIGHT, right)
 
 
-## The pad lets go of the buttons it holds on the PC's mouse.
+## The pad lets go of the buttons it holds on the machine's mouse.
 func _pad_release() -> void:
 	if not (_pad_left or _pad_right):
 		return
-	var mouse := PcCapture.mouse_of(system)
+	var mouse := KeyboardCapture.mouse_of(system)
 	if mouse != null:
 		if _pad_left:
-			mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_LEFT, false)
+			mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_LEFT, false)
 		if _pad_right:
-			mouse.call("pc_set_button", RetroMouse.MOUSE_BTN_RIGHT, false)
+			mouse.call("capture_set_button", RetroMouse.MOUSE_BTN_RIGHT, false)
 	_pad_left = false
 	_pad_right = false
 
@@ -288,7 +288,7 @@ static func key_id(ev: InputEventKey) -> int:
 
 
 ## One key transition with its dwell: a release that comes before KEY_DWELL is held back, and a press of a key whose
-## release is still held back sends that release first (the PC sees it up, then down, as it was typed).
+## release is still held back sends that release first (the machine sees it up, then down, as it was typed).
 func _deliver(ev: InputEventKey) -> void:
 	var id := key_id(ev)
 	if ev.pressed:
@@ -309,11 +309,11 @@ func _deliver(ev: InputEventKey) -> void:
 	_send(ev, false)
 
 
-## One key to the PC: the plugged-in keyboard types it (its caps sink), else the machine hears it.
+## One key to the machine: the plugged-in keyboard types it (its caps sink), else the machine hears it.
 func _send(ev: InputEventKey, pressed: bool) -> void:
-	var kb := PcCapture.keyboard_of(system)
-	if kb != null and kb.has_method("pc_os_key"):
-		kb.call("pc_os_key", ev, pressed)
+	var kb := KeyboardCapture.keyboard_of(system)
+	if kb != null and kb.has_method("capture_os_key"):
+		kb.call("capture_os_key", ev, pressed)
 		return
 	var lib: Object = system.call("get_libretro_node")
 	if lib == null:
@@ -338,7 +338,7 @@ func _button_down() -> bool:
 
 
 func _block_owner() -> StringName:
-	return StringName("pc_capture_%d" % system.get_instance_id())
+	return StringName("keyboard_capture_%d" % system.get_instance_id())
 
 
 func _find_locomotion() -> void:

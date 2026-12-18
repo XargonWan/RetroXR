@@ -454,7 +454,7 @@ func _group_tray() -> void:
 	await _wait(3)
 	_ok(dos.accepts_media(disc2), "tray/dos: with a floppy in, a disc is accepted too (each drive has a slot of its own in the core)")
 	# The passthrough asks the REAL machine whether it is a computer: it once could not answer (the suites' fakes could).
-	_ok(dos.has_method("is_computer") and dos.is_computer() and PcCapture.eligible(dos), "capture/a real DOS PC can take the real keyboard and mouse")
+	_ok(dos.has_method("is_computer") and dos.is_computer() and KeyboardCapture.eligible(dos), "capture/a real DOS PC can take the real keyboard and mouse")
 	# The slot is the DRIVE's: it stands at the seated floppy drive wherever that is, and takes nothing where there is none.
 	var bare_dos := await _pc("dos")
 	var bm := _model(bare_dos)
@@ -494,7 +494,7 @@ func _group_tray() -> void:
 	add_child(dos_disc)
 	_spawned.append(dos_disc)
 	await _wait(3)
-	_ok(PcCapture.eligible(win_pc), "capture/and a real Windows PC")
+	_ok(KeyboardCapture.eligible(win_pc), "capture/and a real Windows PC")
 	_ok(win_pc.accepts_media(dos_disc) and not win_pc.accepts_media(_fake_other_system_disc()), "tray/a Windows PC takes the same CD from the DOS list, and not another console's disc")
 	# The drive's own eject button: the disk leaves the drive and is left half out for a hand.
 	var z_in: float = disk.global_position.z

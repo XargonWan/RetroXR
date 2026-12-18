@@ -72,7 +72,7 @@
     "pc_build_tests": 258,
     "pc_boot_tests": 151,
     "pc_blank_disk_tests": 107,
-    "pc_capture_tests": 210,
+    "keyboard_capture_tests": 217,
     "pc_disk_tests": 187,
     "pc_modular_tests": 689,
     "pc_post_tests": 168,

@@ -524,7 +524,7 @@ func _build_comfort_options(vbox: VBoxContainer) -> void:
 		)
 
 		# A PC (DOS, Windows) takes the real keyboard and mouse when its keyboard or mouse is grabbed,
-		# and is let go with F3 or Scroll Lock held or a Ctrl+Alt chord (PcCapture). Read when a capture starts.
+		# and is let go with F3 or Scroll Lock held or a Ctrl+Alt chord (KeyboardCapture). Read when a capture starts.
 		_toggle_row(vbox, "PC Takes Keyboard and Mouse on Grab", AppPrefs.pc_auto_capture,
 			func(on: bool) -> void:
 				AppPrefs.pc_auto_capture = on

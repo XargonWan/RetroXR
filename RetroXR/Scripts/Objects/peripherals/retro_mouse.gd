@@ -116,7 +116,7 @@ var _aimed_hl := false
 var _aimed_ray := false
 
 
-## The desktop crosshair is on this object (any part of it, which the highlight is not for the key field): PcCapture's aimed toggle.
+## The desktop crosshair is on this object (any part of it, which the highlight is not for the key field): KeyboardCapture's aimed toggle.
 func set_desktop_aimed(on: bool) -> void:
 	_aimed_ray = on
 	_aimed = _aimed_hl or _aimed_ray
@@ -227,7 +227,7 @@ func _add_cable_to_scene() -> void:
 ## The cable is not a child, so a despawn would otherwise leave its plug and
 ## rope standing in the room (RetroController._exit_tree).
 func _exit_tree() -> void:
-	PcCapture.end(_connected_system, self)
+	KeyboardCapture.end(_connected_system, self)
 	if is_instance_valid(_cable_instance):
 		_cable_instance.queue_free()
 	super._exit_tree()
@@ -239,17 +239,17 @@ func on_plugged_in(system: RetroSystem, port_index: int) -> void:
 	_connected_system = system
 	_port_index = port_index
 	print("[RetroMouse] plugged into system port %d" % port_index)
-	PcCapture.register(system, self, &"mouse")
-	if PcCapture.eligible(system):
-		PcCapture.dress_hint(_hint)
+	KeyboardCapture.register(system, self, &"mouse")
+	if KeyboardCapture.eligible(system):
+		KeyboardCapture.dress_hint(_hint)
 	if _desktop_held and AppPrefs.pc_auto_capture:
-		PcCapture.begin(system, self, "mouse plugged in while held")
+		KeyboardCapture.begin(system, self, "mouse plugged in while held")
 
 
 func on_unplugged() -> void:
 	print("[RetroMouse] unplugged from port %d" % _port_index)
-	PcCapture.unregister(_connected_system, self, &"mouse")
-	PcCapture.undress_hint(_hint)
+	KeyboardCapture.unregister(_connected_system, self, &"mouse")
+	KeyboardCapture.undress_hint(_hint)
 	_pc_on = false
 	_pc_reset()
 	_connected_system = null
@@ -301,12 +301,12 @@ func _on_grabbed_signal(_pickable: Node3D, by: Node3D) -> void:
 	elif by.is_in_group("desktop_hand"):
 		_desktop_held = true
 		if _connected_system != null and AppPrefs.pc_auto_capture:
-			PcCapture.begin(_connected_system, self, "mouse grabbed")
+			KeyboardCapture.begin(_connected_system, self, "mouse grabbed")
 
 
 ## Aimed at, not held, and the toggle key came: the computer it is plugged into takes the real keyboard and mouse.
 func _unhandled_key_input(event: InputEvent) -> void:
-	if not _desktop_held and PcCapture.aimed_toggle(_connected_system, self, _aimed, event as InputEventKey):
+	if not _desktop_held and KeyboardCapture.aimed_toggle(_connected_system, self, _aimed, event as InputEventKey):
 		get_viewport().set_input_as_handled()
 
 
@@ -315,7 +315,7 @@ func _on_dropped_signal(_pickable: Node3D) -> void:
 		_hint.on_dropped()
 	_holding_ctrl = null
 	_desktop_held = false
-	PcCapture.end(_connected_system, self)
+	KeyboardCapture.end(_connected_system, self)
 	_unstick()
 
 
@@ -452,7 +452,7 @@ func _apply_stick_visual() -> void:
 		Basis(right, n, -fwd).orthonormalized(), pos + n * 0.001)
 
 
-# ── PC capture (PcCapture / PcCaptureHub) ────────────────────────────────────
+# ── Keyboard capture (KeyboardCapture / KeyboardCaptureHub) ────────────────────────────────────
 # A computer takes the real mouse whole: counts, buttons, wheel. The hub reads the events and calls
 # these; the surface travel of a held mouse is ignored for as long as it lasts.
 
@@ -479,7 +479,7 @@ var _pc_wheel := 0
 var _pc_wheel_left := 0
 
 
-func pc_capture_changed(on: bool) -> void:
+func keyboard_capture_changed(on: bool) -> void:
 	_pc_on = on
 	_pc_reset()
 
@@ -495,11 +495,11 @@ func _pc_reset() -> void:
 
 
 ## Relative motion of the real mouse, in counts.
-func pc_raw_motion(rel: Vector2) -> void:
+func capture_raw_motion(rel: Vector2) -> void:
 	_pc_motion += rel
 
 
-func pc_set_button(bit: int, down: bool) -> void:
+func capture_set_button(bit: int, down: bool) -> void:
 	if down:
 		_pc_buttons |= bit
 	else:
@@ -507,7 +507,7 @@ func pc_set_button(bit: int, down: bool) -> void:
 
 
 ## One wheel notch: +1 up, -1 down.
-func pc_wheel(dir: int) -> void:
+func capture_wheel(dir: int) -> void:
 	_pc_wheel = WHEEL_UP_BIT if dir > 0 else WHEEL_DOWN_BIT
 	_pc_wheel_left = WHEEL_FRAMES
 

@@ -1,25 +1,25 @@
-## PcExitGesture — how a player lets go of a PC that has their keyboard and mouse.
+## KeyboardExitGesture — how a player lets go of a machine that has their keyboard and mouse.
 ##
-## While a PC owns the real keyboard (PcCapture) every key is the machine's, F3 included (a DOS shell recalls its last command with it),
-## so a TAP of the toggle keys a controller or a handheld uses (ScrollLockCapture: F3 / Scroll Lock) cannot be the way out: the PC wants
+## While a machine owns the real keyboard (KeyboardCapture) every key is the machine's, F3 included (a DOS shell recalls its last command with it),
+## so a TAP of the toggle keys a controller or a handheld uses (ScrollLockCapture: F3 / Scroll Lock) cannot be the way out: the machine wants
 ## them. The same keys HELD are. Two ways out, both on by default
 ## and both switchable (Options > Desktop):
 ##
 ##   * HOLD F3 or SCROLL LOCK (the keys that toggle a controller's capture) for HOLD_SECONDS, with the ring round the crosshair the long grab draws. A QUICK
-##     tap of either is that key for the PC: it is held back until the key comes up (or the hold
+##     tap of either is that key for the machine: it is held back until the key comes up (or the hold
 ##     completes), and then sent as a press that lasts TAP_SECONDS, so the core sees it.
 ##   * A CHORD, the way a virtual machine lets go: Ctrl+Alt (or Right Ctrl on its own, the
 ##     VirtualBox host key) PRESSED AND LET GO WITH NOTHING TYPED BETWEEN. A third key while they
-##     are down (Ctrl+Alt+Del, Ctrl+Alt+F1...) is the PC's, which is why the chord acts on the way
+##     are down (Ctrl+Alt+Del, Ctrl+Alt+F1...) is the machine's, which is why the chord acts on the way
 ##     UP, not the way down.
 ##
-## Pure state: no node, no input, no clock. PcCaptureHub feeds it events and the frame's delta,
-## and pcsys's sibling suite (pc_capture_tests) drives it directly.
-class_name PcExitGesture
+## Pure state: no node, no input, no clock. KeyboardCaptureHub feeds it events and the frame's delta,
+## and pcsys's sibling suite (keyboard_capture_tests) drives it directly.
+class_name KeyboardExitGesture
 extends RefCounted
 
-## What the caller does with the key it just gave: send it on, keep it from the PC, let go of the
-## PC, or send a quick Scroll Lock (a press and a short release) that was held back.
+## What the caller does with the key it just gave: send it on, keep it from the machine, let go of the
+## machine, or send a quick Scroll Lock (a press and a short release) that was held back.
 enum Out { FORWARD, SWALLOW, EXIT, TAP }
 
 ## Which chord lets go (AppPrefs.pc_exit_chord).
@@ -55,7 +55,7 @@ static func chord_from_name(chord_name: String) -> int:
 ## One key transition (never an auto-repeat). `right` is the key's right-hand location.
 func key(keycode: int, pressed: bool, right := false) -> int:
 	if (keycode == KEY_SCROLLLOCK or keycode == KEY_F3) and hold_enabled:
-		# The two keys a controller's capture toggles on (ScrollLockCapture). One at a time: a second is the PC's.
+		# The two keys a controller's capture toggles on (ScrollLockCapture). One at a time: a second is the machine's.
 		if _f3 and keycode != _f3_code:
 			return Out.FORWARD
 		_f3_code = keycode
@@ -67,7 +67,7 @@ func key(keycode: int, pressed: bool, right := false) -> int:
 
 
 ## Something else was pressed that is not a key (a mouse button, a wheel notch): a chord in the
-## making is the PC's now.
+## making is the machine's now.
 func other_input() -> void:
 	if _ctrl or _alt:
 		_dirty = true
